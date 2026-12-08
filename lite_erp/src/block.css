@@ -588,3 +588,6 @@ a.pill.red { cursor: pointer; }
 @media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }
 #crumbs .dtools a { margin-right: 12px; font-weight: 600; color: var(--sb-red-txt, #a50e26); cursor: pointer; }
 #crumbs .dtools.hide { display: none; }
+/* financial year picker in the breadcrumb bar */
+#fy { height: 28px; border-radius: 99px; border: 1px solid var(--sb-red); padding: 0 10px; margin-right: 8px; font-size: 12px; font-weight: 600; background: var(--sb-red-soft); color: var(--sb-red-txt, #a50e26); cursor: pointer; }
+@media (max-width: 760px) { #fy { font-size: 11px; padding: 0 6px; margin-right: 4px; } }

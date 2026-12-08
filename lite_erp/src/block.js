@@ -30,7 +30,7 @@ const dt = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "")
 const slug = (doctype) => doctype.toLowerCase().replace(/ /g, "-");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const call = (action, args) =>
-	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company }, args || {}) })
+	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company, fy: S.fy || "", fy_from: (S.fyr || [])[0] || "", fy_to: (S.fyr || [])[1] || "" }, args || {}) })
 		.then((r) => (r && r.message) || {});
 const statusPill = (s, docstatus) => {
 	if (docstatus === 0) return `<span class="pill orange">Draft</span>`;
@@ -249,7 +249,7 @@ function crumbs(list, right) {
 	S.crumbs = list;
 	q("#crumbs").innerHTML = list.map((c, i) => (i ? `<span class="sep">›</span>` : "") +
 		(c[1] && i < list.length - 1 ? `<a data-crumb="${i}">${esc(c[0])}</a>` : `<b>${esc(c[0])}</b>`)).join("") +
-		`<span class="right">${right || ""}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
+		`<span class="right">${right || ""}${fyPicker()}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
 }
 
 function showView(html) {
@@ -413,6 +413,14 @@ async function frameGo(args, url, opts) {
 		w.frappe.set_route.apply(w.frappe, args);
 		return w;
 	}
+	if (has && Object.keys(opts).some((k) => Array.isArray(opts[k]))) {
+		// a range filter cannot go in the address: start the desk, then open the route with its filters
+		if (!q("#frame").getAttribute("src")) q("#frame").setAttribute("src", BASE);
+		const w2 = await frameWin();
+		w2.frappe.route_options = Object.assign({}, opts);
+		w2.frappe.set_route.apply(w2.frappe, args);
+		return w2;
+	}
 	const qs = has ? "?" + Object.keys(opts).map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(opts[k])).join("&") : "";
 	q("#frame").setAttribute("src", url + qs);
 	return frameWin();
@@ -424,9 +432,34 @@ function frameForm(doctype, name, back) {
 	return frameGo(["Form", doctype, name], BASE + "/" + slug(doctype) + "/" + encodeURIComponent(name));
 }
 
+// financial year picker on the right of the breadcrumb bar, on every screen
+function fyPicker() {
+	if (!(S.fys || []).length) return "";
+	return `<select id="fy" title="Financial year: lists, reports, CRM and totals show this year">${S.fys.map((f) =>
+		`<option value="${esc(f.name)}" ${f.name === S.fy ? "selected" : ""}>FY ${esc(f.label || f.name)}${f.name === S.curFy ? " (current)" : ""}</option>`).join("")}</select>`;
+}
+function fyLabel() { const f = (S.fys || []).find((x) => x.name === S.fy); return f ? f.label || f.name : ""; }
+function fySet(name) {
+	const f = (S.fys || []).find((x) => x.name === name);
+	S.fy = f ? f.name : "";
+	S.fyr = f ? [f.from, f.to] : null;
+	const el = q("#fy");
+	if (el && f) el.value = f.name;
+	try { sessionStorage.setItem("sbi_lite_fy", S.fy); } catch (x) { /* ignore */ }
+}
+// date field each list is filtered on for the chosen financial year (masters such as Customer or Item are not filtered)
+const FY_FIELD = { "Sales Invoice": "posting_date", "Purchase Invoice": "posting_date", "Payment Entry": "posting_date", "Journal Entry": "posting_date",
+	"Delivery Note": "posting_date", "Purchase Receipt": "posting_date", "Stock Entry": "posting_date", "Expense Claim": "posting_date",
+	"Employee Advance": "posting_date", "Sales Order": "transaction_date", "Purchase Order": "transaction_date", "Quotation": "transaction_date",
+	"Opportunity": "transaction_date", "Material Request": "transaction_date", "Supplier Quotation": "transaction_date", "Lead": "creation",
+	"Attendance": "attendance_date", "Leave Application": "from_date", "Attendance Request": "from_date", "Salary Slip": "start_date",
+	"Daily Work Log": "date" };
 function frameList(doctype, filters, label) {
-	crumbs([[label || doctype, null]], openTabLink());
-	return frameGo(["List", doctype], BASE + "/" + slug(doctype), filters || {});
+	const f = Object.assign({}, filters || {});
+	const fld = FY_FIELD[doctype];
+	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
+	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
+	return frameGo(["List", doctype], BASE + "/" + slug(doctype), f);
 }
 
 // new form inside the page, values set through the form so ERPNext's own triggers run
@@ -533,7 +566,9 @@ function go(key, menuId) {
 	if (kind === "list") return frameList(arg, S.company && NO_COMPANY.indexOf(arg) < 0 ? { company: S.company } : {}, arg);
 	if (kind === "report") {
 		crumbs([[arg, null]], openTabLink());
-		return frameGo(["query-report", arg], BASE + "/query-report/" + encodeURIComponent(arg), S.company ? { company: S.company } : {});
+		const ro = S.company ? { company: S.company } : {};
+		if (S.fyr) { ro.fiscal_year = S.fy; ro.from_date = S.fyr[0]; ro.to_date = S.fyr[1]; ro.period_start_date = S.fyr[0]; ro.period_end_date = S.fyr[1]; }
+		return frameGo(["query-report", arg], BASE + "/query-report/" + encodeURIComponent(arg), ro);
 	}
 	if (kind === "page" || kind === "route") {
 		let lbl = arg;
@@ -1641,11 +1676,22 @@ async function viewCash(p, mode) {
 }
 
 function periodRange(p) {
-	const t = new Date();
+	// the chosen financial year (top bar) sets "this year"; months and quarters count back from today, or from its last day for a past year
+	let t = new Date();
+	const fyr = S.fyr;
+	if (fyr && frappe.datetime.obj_to_str(t) > fyr[1]) t = frappe.datetime.str_to_obj(fyr[1]);
+	if (fyr && frappe.datetime.obj_to_str(t) < fyr[0]) t = frappe.datetime.str_to_obj(fyr[0]);
 	const y = t.getFullYear(), m = t.getMonth();
 	const d = (Y, M, D) => frappe.datetime.obj_to_str(new Date(Y, M, D));
 	const fy = m >= 3 ? y : y - 1;
 	const qs = Math.floor(m / 3) * 3;
+	if (fyr) {
+		const i = (S.fys || []).findIndex((f) => f.name === S.fy);
+		const prev = i >= 0 && S.fys[i + 1] ? [S.fys[i + 1].from, S.fys[i + 1].to] : [(Number(fyr[0].slice(0, 4)) - 1) + fyr[0].slice(4), d(Number(fyr[0].slice(0, 4)), Number(fyr[0].slice(5, 7)) - 1, 0)];
+		if (p === "last_fy") return prev;
+		if (p === "custom") return [S.from || fyr[0], S.to || fyr[1]];
+		if (!p || p === "fy") return fyr.slice();
+	}
 	if (p === "month") return [d(y, m, 1), d(y, m + 1, 0)];
 	if (p === "last_month") return [d(y, m - 1, 1), d(y, m, 0)];
 	if (p === "quarter") return [d(y, qs, 1), d(y, qs + 3, 0)];
@@ -1657,7 +1703,7 @@ function periodRange(p) {
 
 function periodBar(extra) {
 	const opts = [["month", "This month"], ["last_month", "Last month"], ["quarter", "This quarter"], ["last_quarter", "Last quarter"],
-		["fy", "This financial year"], ["last_fy", "Last financial year"], ["custom", "Custom dates"]];
+		["fy", S.fy ? "FY " + fyLabel() : "This financial year"], ["last_fy", "Previous financial year"], ["custom", "Custom dates"]];
 	const r = periodRange(S.period);
 	return `<div class="bar"><select id="period">${opts.map((o) => `<option value="${o[0]}" ${S.period === o[0] ? "selected" : ""}>${o[1]}</option>`).join("")}</select>
 		<span class="${S.period === "custom" ? "" : "hide"}" id="pcustom"><input type="date" id="pfrom" value="${r[0]}"> to <input type="date" id="pto" value="${r[1]}"></span>
@@ -2748,7 +2794,7 @@ async function viewCrm(project) {
 	S.here = () => viewCrm(); S.current = S.here;
 	saveNav({ v: "crm", project: S.crmProject || "" });
 	setMenu("crm");
-	crumbs([["CRM", null], ["CRM board", null]], `<a class="hpill" data-go="new:Lead" data-m="crm">+ New lead</a>`);
+	crumbs([["CRM", null], ["CRM board" + (S.fy ? " · FY " + fyLabel() : ""), null]], `<a class="hpill" data-go="new:Lead" data-m="crm">+ New lead</a>`);
 	loading();
 	const d = await call("crm_board", { project: S.crmProject || "", q: S.crmQ || "", show: S.crmAll ? "all" : "open" });
 	S.crm = d;
@@ -3974,6 +4020,14 @@ R.addEventListener("change", (e) => {
 		S.summary = null;
 		if (S.current) S.current();
 	}
+	else if (id === "fy") {
+		fySet(e.target.value);
+		S.period = "fy";
+		S.from = ""; S.to = "";
+		S.summary = null;
+		const n = readNav();
+		if (n) restoreNav(n); else if (S.current) S.current();
+	}
 	else if (id === "period") {
 		S.period = e.target.value;
 		if (S.period === "custom") { q("#pcustom").classList.remove("hide"); return; }
@@ -4148,6 +4202,13 @@ call("init").then((d) => {
 	try { saved = localStorage.getItem("lite_erp_company") || ""; } catch (x) { /* ignore */ }
 	const def = (saved && S.companies.indexOf(saved) >= 0 && saved) || frappe.defaults.get_user_default("Company") || d.default_company || S.companies[0] || "";
 	q("#company").innerHTML = S.companies.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+	// financial year: the current one by default; a year chosen in this browser tab stays until the tab is closed
+	S.fys = d.fys || [];
+	let fyPick = "";
+	try { fyPick = sessionStorage.getItem("sbi_lite_fy") || ""; } catch (x) { /* ignore */ }
+	if (!S.fys.some((f) => f.name === fyPick)) fyPick = d.current_fy || (S.fys[0] || {}).name || "";
+	S.curFy = d.current_fy || "";
+	fySet(fyPick);
 	S.company = def;
 	if (def) q("#company").value = def;
 	// opened from SBI Office ("Apply leave", "Attendance request"): go straight to that screen

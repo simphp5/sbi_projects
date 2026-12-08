@@ -82,6 +82,16 @@ JE_INFO = """select je.name, je.posting_date, je.tally_voucher, ifnull(je.user_r
 if act == "init":
     out["companies"] = frappe.get_all("Company", pluck="name", order_by="name asc")
     out["default_company"] = frappe.db.get_default("company") or ""
+    # financial years for the top-bar picker (shown as 2026-27); the one holding today is the default
+    out["fys"] = []
+    out["current_fy"] = ""
+    for fyr in frappe.get_all("Fiscal Year", filters={"disabled": 0}, fields=["name", "year_start_date", "year_end_date"], order_by="year_start_date desc"):
+        fs = str(fyr.year_start_date)
+        fe = str(fyr.year_end_date)
+        lbl = fs[:4] + "-" + fe[2:4] if fs[:4] != fe[:4] else fs[:4]
+        out["fys"].append({"name": fyr.name, "label": lbl, "from": fs, "to": fe})
+        if fs <= frappe.utils.nowdate() <= fe and not out["current_fy"]:
+            out["current_fy"] = fyr.name
     out["logo"] = frappe.db.get_single_value("Navbar Settings", "app_logo") or ""
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
@@ -2879,6 +2889,8 @@ if act == "crm_board":
     cproj = fd.get("project") or ""
     cq = (fd.get("q") or "").strip()
     copen = fd.get("show") != "all"
+    cfy_f = fd.get("fy_from") or ""
+    cfy_t = fd.get("fy_to") or ""
     likeq = "%" + cq + "%"
     has_lp = frappe.get_meta("Lead").has_field("sbi_project")
     has_op = frappe.get_meta("Opportunity").has_field("sbi_project")
@@ -2895,6 +2907,9 @@ if act == "crm_board":
     if cq:
         w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
         args = args + [likeq, likeq, likeq, likeq]
+    if cfy_f and cfy_t:
+        w.append("date(creation) between %s and %s")
+        args = args + [cfy_f, cfy_t]
     lmeta = frappe.get_meta("Lead")
     lsrc = "utm_source" if lmeta.has_field("utm_source") else ("source" if lmeta.has_field("source") else "")
     out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, """ + ("ifnull(" + lsrc + ", '')" if lsrc else "''") + """ source,
@@ -2913,6 +2928,9 @@ if act == "crm_board":
     if cq:
         w.append("(ifnull(customer_name, '') like %s or party_name like %s or ifnull(title, '') like %s or name like %s)")
         args = args + [likeq, likeq, likeq, likeq]
+    if cfy_f and cfy_t:
+        w.append("transaction_date between %s and %s")
+        args = args + [cfy_f, cfy_t]
     out["opps"] = sql("""select name, opportunity_from, party_name, ifnull(customer_name, ifnull(title, '')) customer_name, status,
         ifnull(opportunity_amount, 0) amount, ifnull(sales_stage, '') sales_stage, expected_closing, transaction_date, company, """ +
         ("ifnull(sbi_project, '')" if has_op else "''") + """ project from `tabOpportunity` where docstatus < 2 and """ + " and ".join(w) +
@@ -2929,13 +2947,19 @@ if act == "crm_board":
     if cq:
         w.append("(ifnull(customer_name, '') like %s or party_name like %s or name like %s)")
         args = args + [likeq, likeq, likeq]
+    if cfy_f and cfy_t:
+        w.append("transaction_date between %s and %s")
+        args = args + [cfy_f, cfy_t]
     out["quotes"] = sql("""select name, quotation_to, party_name, ifnull(customer_name, '') customer_name, status, docstatus, grand_total,
         transaction_date, valid_till, company, """ + ("ifnull(sbi_project, '')" if has_qp else "''") + """ project from `tabQuotation` where """ +
         " and ".join(w) + " order by modified desc limit 80", tuple(args), as_dict=1)
     # orders (won)
     w = ["docstatus < 2"]
     args = []
-    if copen:
+    if cfy_f and cfy_t:
+        w.append("transaction_date between %s and %s")
+        args = args + [cfy_f, cfy_t]
+    elif copen:
         w.append("transaction_date >= %s")
         args.append(frappe.utils.add_months(frappe.utils.nowdate(), -12))
     if cproj:
