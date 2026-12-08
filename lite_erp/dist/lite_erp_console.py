@@ -2365,6 +2365,8 @@ if act == "ms_bill":
                     continue
                 d = {}
                 for k in base:
+                    if k[:1] == "_":
+                        continue
                     if k not in ("name", "idx", "parent", "parentfield", "parenttype", "creation", "modified", "owner", "modified_by", "docstatus"):
                         d[k] = base[k]
                 d["qty"] = src.qty
