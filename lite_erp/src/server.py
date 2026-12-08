@@ -1210,18 +1210,33 @@ else:
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
 
-# insert an order / invoice; when the number series points at a number that is already used (for example after the
-# series counter was set back), take the next number instead of stopping with "already exists"
-def insert_free_name(doc, tries=80):
-    for i in range(tries):
-        try:
-            doc.insert(ignore_permissions=True)
-            return doc
-        except frappe.DuplicateEntryError:
-            frappe.clear_messages()
-            doc.name = None
-            doc.flags.name_set = False
-    frappe.throw("No free number found in the naming series. Check Document Naming Settings.")
+# insert an order / invoice. For the SBI/000/FY series: when the series' next number is already used (the counter was
+# set back below numbers that exist), Lite ERP picks the first free number after it instead of failing with "already exists".
+def insert_free_name(doc, date_field=""):
+    series = doc.get("naming_series") or ""
+    if series in ("SBI/", "SBIPPL/"):
+        d = frappe.utils.getdate(doc.get(date_field or ("posting_date" if doc.get("posting_date") else "transaction_date")) or frappe.utils.nowdate())
+        fy = frappe.db.get_value("Fiscal Year", {"year_start_date": ["<=", d], "year_end_date": [">=", d]}, "name") or ""
+        parts = str(fy).replace(" ", "").split("-")
+        if len(parts) == 2 and len(parts[0]) == 4:
+            fy = parts[0] + "-" + parts[1][-2:]
+        elif not fy:
+            st = d.year if d.month >= 4 else d.year - 1
+            fy = str(st) + "-" + str(st + 1)[-2:]
+        cur = frappe.db.sql("select current from `tabSeries` where name=%s", series + fy)
+        n = int(cur[0][0] or 0) if cur else 0
+        # the normal next number is free: let the series give it (the counter moves on as usual)
+        if not frappe.db.exists(doc.doctype, series + str(n + 1).zfill(3) + "/" + fy):
+            n = -1
+        for i in range(2000 if n >= 0 else 0):
+            n = n + 1
+            nm = series + str(n).zfill(3) + "/" + fy
+            if not frappe.db.exists(doc.doctype, nm):
+                doc.name = nm
+                doc.flags.name_set = True
+                break
+    doc.insert(ignore_permissions=True)
+    return doc
 
 
 # the project a sales invoice goes to: the project page it was made from, the order's project, or a project that points to the order –
