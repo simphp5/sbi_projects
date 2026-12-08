@@ -2260,7 +2260,6 @@ if act == "ms_bill":
             frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
         if (term.get("sbi_stage") or "") == MS_PENDING:
             frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
-        terms.append(term)
     have = None
     for t in terms:
         h = sql("select name, docstatus from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + t.name + "%"), as_dict=1)
