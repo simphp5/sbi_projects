@@ -248,6 +248,17 @@ for lf in [{"fieldname": "sbi_protected", "label": "Locked with a password (Lite
         lfd.update(lf)
         frappe.get_doc(lfd).insert(ignore_permissions=True)
         log("File: " + lf["fieldname"] + " field added")
+# sales order milestones grouped by building: the building, its budget and the stage's % of that building
+for bf in [{"fieldname": "sbi_building", "label": "Building", "fieldtype": "Data", "insert_after": "sbi_stage", "in_list_view": 1, "columns": 2},
+           {"fieldname": "sbi_building_percent", "label": "% of building", "fieldtype": "Percent", "insert_after": "sbi_building"},
+           {"fieldname": "sbi_building_budget", "label": "Building budget", "fieldtype": "Currency", "insert_after": "sbi_building_percent"}]:
+    if frappe.db.exists("DocType", "Payment Schedule") and not frappe.db.exists("Custom Field", "Payment Schedule-" + bf["fieldname"]):
+        bfd = {"doctype": "Custom Field", "dt": "Payment Schedule", "allow_on_submit": 1}
+        bfd.update(bf)
+        if bf["insert_after"] == "sbi_stage" and not frappe.get_meta("Payment Schedule").has_field("sbi_stage"):
+            bfd["insert_after"] = "description"
+        frappe.get_doc(bfd).insert(ignore_permissions=True)
+        log("Payment Schedule: " + bf["fieldname"] + " field added")
 # milestone sets typed in Lite ERP and saved for future orders
 ORDER_FIELDS.append({"dt": "Payment Terms Template", "fieldname": "sbi_ms_set", "label": "Lite ERP milestone set", "fieldtype": "Check", "default": "0",
     "insert_after": "template_name", "in_list_view": 1, "in_standard_filter": 1,

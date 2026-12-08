@@ -1669,7 +1669,59 @@ if act == "order_create":
     if ms_net + non_net <= 0:
         frappe.throw("The order total is 0. Fill the cost per unit.")
     ms = []
-    if ms_net > 0:
+    bmode = fd.get("ms_mode") == "bld" and KIND == "sales"
+    if ms_net > 0 and bmode:
+        # milestones by building: each building has its own budget (they add up to the MS work) and its own stages (% of that building)
+        blds = {}
+        border = []
+        for r in json.loads(fd.get("rows") or "[]"):
+            bn = (r.get("building") or "").strip()[:60]
+            nm = (r.get("name") or "").strip()
+            pc = frappe.utils.flt(r.get("percent"))
+            if not bn:
+                frappe.throw("Every building needs a name.")
+            if bn not in blds:
+                blds[bn] = {"budget": frappe.utils.flt(r.get("budget")), "stages": []}
+                border.append(bn)
+            if not nm and not pc:
+                continue
+            if not nm:
+                frappe.throw(bn + ": every stage needs a name.")
+            if pc <= 0:
+                frappe.throw(bn + " - " + nm + ": the % must be more than 0.")
+            if not r.get("due_date"):
+                frappe.throw(bn + " - " + nm + ": give the bill-on date.")
+            for x in blds[bn]["stages"]:
+                if x["name"].lower() == nm[:100].lower():
+                    frappe.throw(bn + ": stage " + nm + " is used twice. Give each stage of a building its own name.")
+            dd = str(r.get("due_date"))
+            if dd < today:
+                dd = today
+            blds[bn]["stages"].append({"name": nm[:100], "pct": pc, "due_date": dd, "desc": (r.get("description") or "").strip()[:240]})
+        if not border:
+            frappe.throw("Add at least one building with its stages.")
+        btot = 0.0
+        for bn in border:
+            b = blds[bn]
+            if b["budget"] <= 0:
+                frappe.throw(bn + ": give the building's budget.")
+            if not b["stages"]:
+                frappe.throw(bn + ": add at least one stage.")
+            sp = 0.0
+            for st in b["stages"]:
+                sp = sp + st["pct"]
+            if abs(sp - 100) > 0.01:
+                frappe.throw(bn + ": the stages add up to " + str(round(sp, 2)) + "%. They must add up to 100% of the building's budget.")
+            btot = btot + b["budget"]
+        if abs(btot - ms_net) > 1:
+            frappe.throw("The building budgets add up to " + frappe.utils.fmt_money(btot) + " but the MS work is " + frappe.utils.fmt_money(ms_net) +
+                ". They must be equal.")
+        for bn in border:
+            b = blds[bn]
+            for st in b["stages"]:
+                ms.append({"name": st["name"], "percent": b["budget"] * st["pct"] / ms_net, "due_date": st["due_date"], "building": bn,
+                    "bpct": st["pct"], "desc": st["desc"], "budget": b["budget"]})
+    if ms_net > 0 and not bmode:
         tot = 0.0
         for r in json.loads(fd.get("rows") or "[]"):
             nm = (r.get("name") or "").strip()
@@ -1737,20 +1789,31 @@ if act == "order_create":
             used = used + portion
             pct = str(int(pc)) if pc == int(pc) else str(round(pc, 2))
             term = m["name"] + " " + pct + "%"
+            mdesc = pct + "% of milestone work - " + m["name"]
+            if m.get("building"):
+                bp = m["bpct"]
+                bps = str(int(bp)) if bp == int(bp) else str(round(bp, 2))
+                term = (m["building"] + " - " + m["name"])[:125] + " " + bps + "%"
+                mdesc = m["building"] + " - " + m["name"] + " (" + bps + "% of the building)" + ((" - " + m["desc"]) if m.get("desc") else "")
             if not frappe.db.exists("Project Stage", m["name"]):
                 top = frappe.db.sql("select max(ifnull(sequence, 0)) from `tabProject Stage`")[0][0] or 0
                 frappe.get_doc({"doctype": "Project Stage", "stage_name": m["name"], "is_active": 1, "sequence": int(top) + 1}).insert(ignore_permissions=True)
             if not frappe.db.exists("Payment Term", term):
-                frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": pc,
+                frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": min(pc, 100),
                     "due_date_based_on": "Day(s) after invoice date", "credit_days": 0,
-                    "description": pct + "% of milestone work - " + m["name"], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
+                    "description": mdesc[:140], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
             elif not frappe.db.get_value("Payment Term", term, "sbi_stage"):
                 frappe.db.set_value("Payment Term", term, "sbi_stage", m["name"])
             days = frappe.utils.date_diff(m["due_date"], today)
             tdet.append({"payment_term": term, "invoice_portion": portion, "due_date_based_on": "Day(s) after invoice date",
-                "credit_days": days if days > 0 else 0, "description": pct + "% of milestone work - " + m["name"]})
-            o.append("payment_schedule", {"payment_term": term, "due_date": m["due_date"], "invoice_portion": portion,
-                "description": pct + "% of milestone work - " + m["name"], "sbi_stage": m["name"], "sbi_ms_percent": pc})
+                "credit_days": days if days > 0 else 0, "description": mdesc})
+            psrow = {"payment_term": term, "due_date": m["due_date"], "invoice_portion": portion,
+                "description": mdesc, "sbi_stage": m["name"], "sbi_ms_percent": pc}
+            if m.get("building") and frappe.get_meta("Payment Schedule").has_field("sbi_building"):
+                psrow["sbi_building"] = m["building"]
+                psrow["sbi_building_percent"] = m["bpct"]
+                psrow["sbi_building_budget"] = m["budget"]
+            o.append("payment_schedule", psrow)
         if non_net > 0:
             rest = round(100 - used, 2)
             if not frappe.db.exists("Payment Term", NON_MS_TERM):
@@ -1845,7 +1908,9 @@ if act == "orders":
                 nmi.append(x)
         o["nonms_invoices"] = nmi
         o["terms"] = sql("select name row_name, idx, ifnull(payment_term, '') payment_term, ifnull(sbi_stage, '') stage, due_date, invoice_portion, " +
-            ("ifnull(sbi_ms_percent, 0)" if has_pct else "0") + " ms_pct, payment_amount, ifnull(sbi_sales_invoice, '') sales_invoice, ifnull(sbi_received_amount, 0) received, ifnull(description, '') description from `tabPayment Schedule` where parenttype=%s and parent=%s order by idx",
+            ("ifnull(sbi_ms_percent, 0)" if has_pct else "0") + " ms_pct, payment_amount, ifnull(sbi_sales_invoice, '') sales_invoice, ifnull(sbi_received_amount, 0) received, ifnull(description, '') description" +
+            (", ifnull(sbi_building, '') building, ifnull(sbi_building_percent, 0) building_pct, ifnull(sbi_building_budget, 0) building_budget" if frappe.get_meta("Payment Schedule").has_field("sbi_building") else ", '' building, 0 building_pct, 0 building_budget") +
+            " from `tabPayment Schedule` where parenttype=%s and parent=%s order by idx",
             (O_DT, o.name), as_dict=1)
         for t in o["terms"]:
             t["non_ms"] = 1 if t.payment_term == NON_MS_TERM else 0
@@ -1940,6 +2005,8 @@ if act == "ms_bill":
         if not pct:
             pct = frappe.utils.flt(term.invoice_portion) * tot / msn if msn else frappe.utils.flt(term.invoice_portion)
         stage = term.get("sbi_stage") or term.description or term.payment_term or ("Milestone " + str(term.idx))
+        if term.get("sbi_building"):
+            stage = term.get("sbi_building") + " - " + stage
         inv = frappe.call(MAKE_INV, source_name=oname)
         keep = []
         for it in inv.items:

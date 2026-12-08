@@ -894,20 +894,35 @@ async function viewOrders(p, kind, mode) {
 				${openTerms.length ? `Which milestone is it for? <select class="ml-row">${openTerms.map((t) => `<option value="${esc(t.row_name)}">${t.idx}. ${esc(t.stage || t.payment_term || t.description)} – ${money(t.amount)}</option>`).join("")}</select>
 				<button class="btn sm pri" data-act="ms-link" data-kind="${kind}" data-o="${esc(o.name)}" data-i="${esc(x.name)}" data-p="${esc(p.name)}">Link</button>` : ""}</div>`;
 		});
-		h += `<div class="cards">`;
+		// milestones grouped by building when the order was made "by building"
+		const groups = [];
 		terms.forEach((t) => {
+			const g = groups.find((x) => x.name === (t.building || ""));
+			if (g) g.terms.push(t); else groups.push({ name: t.building || "", budget: t.building_budget, terms: [t] });
+		});
+		groups.forEach((g) => {
+			if (g.name) {
+				const nb = g.terms.filter((t) => t.invoice).length;
+				const billed = g.terms.filter((t) => t.invoice).reduce((a, t) => a + Number(t.amount || 0), 0);
+				h += `<div class="bldh"><b>🏢 ${esc(g.name)}</b> <span class="muted">budget ${money(g.budget || g.terms.reduce((a, t) => a + Number(t.amount || 0), 0))} · stages billed ${nb} of ${g.terms.length} · billed ${money(billed)}</span></div>`;
+			}
+		h += `<div class="cards">`;
+		g.terms.forEach((t) => {
 			const inv = t.invoice || t.draft_invoice;
 			const state = t.invoice ? `<span class="pill green">Billed</span>` : t.draft_invoice ? `<span class="pill orange">Draft bill</span>` : `<span class="pill blue">Ready to bill</span>`;
 			h += `<div class="card ms ${t.invoice ? "done ms-done" : t.draft_invoice ? "ms-draft" : "ms-ready"}" data-act="${inv ? "open" : "o-bill"}" data-dt="${k.inv}" data-name="${esc(inv || "")}"
 					data-kind="${kind}" data-o="${esc(o.name)}" data-row="${esc(t.row_name)}" data-p="${esc(p.name)}">
-				<div class="n">${t.idx}. ${esc(t.stage || t.payment_term || t.description)}</div>
-				<div class="c">${t.pct}% of MS work${t.due_date ? " · bill on " + dt(t.due_date) : ""}</div>
+				<div class="n">${g.name ? g.terms.indexOf(t) + 1 : t.idx}. ${esc(t.stage || t.payment_term || t.description)}</div>
+				<div class="c">${g.name ? Math.round(Number(t.building_pct) * 100) / 100 + "% of the building" : t.pct + "% of MS work"}${t.due_date ? " · bill on " + dt(t.due_date) : ""}</div>
+				${g.name && (t.description || "").indexOf("of the building) - ") > 0 ? `<div class="c muted">${esc(t.description.slice(t.description.indexOf("of the building) - ") + 19))}</div>` : ""}
 				<div class="f"><b>${money(t.amount)}</b><span>before GST</span></div>
 				<div class="f">${state}<span>${inv ? esc(inv) : "click to create"}</span></div>
 				${t.received ? `<div class="c">received ${money(t.received)}</div>` : ""}
 			</div>`;
 		});
-		h += `</div></div>`;
+		h += `</div>`;
+		});
+		h += `</div>`;
 	});
 	if (kind === "sales" && orders.length) h += `<div class="bar"><button class="btn" data-act="direct-si" data-p="${esc(p.name)}">+ Direct invoice for this project</button></div>`;
 	if ((d.invoices || []).length) {
@@ -1459,6 +1474,8 @@ async function viewOrderForm(p, kind) {
 				<div class="muted small" id="ol-lrate"></div>
 				<div class="muted small">The order gets one line: all the descriptions above (numbered) with this total area and cost.</div></div></div>
 		<div class="fm ${noMs ? "hide" : ""}" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
+			${kind === "sales" ? `<div class="seg msmode"><a class="on" data-act="ms-mode" data-m="list">One list of milestones</a><a data-act="ms-mode" data-m="bld">By building – each with its own budget and stages</a></div>` : ""}
+			<div id="ms-list">
 			<div class="presets imps" id="ms-imps" ${imps.length ? "" : 'style="display:none"'}><span class="muted">Bring in from:</span>${impBtns}</div>
 			<div class="presets"><span class="muted">Or quick start:</span>
 				<button class="btn sm" data-act="ms-preset" data-k="a">Advance + 3 parts</button>
@@ -1472,6 +1489,7 @@ async function viewOrderForm(p, kind) {
 				<button class="btn sm" data-act="ms-blank">Type my own milestones</button>
 				<button class="btn sm" data-act="ms-setsave">💾 Save these milestones for future use</button>
 				<span id="ms-total" class="mstot"></span></div></div>
+			<div id="ms-bld" class="hide"></div></div>
 		${kind === "sales" ? `<div class="fm" id="od-box"><div class="t"><span class="num">4</span> Customer PO and documents <span class="muted">(optional)</span></div>
 			<div class="g g4"><label>Customer PO no.<input id="od-pono" placeholder="as on the customer's PO"></label>
 				<label>Customer PO date<input id="od-podate" type="date"></label><div></div><div></div></div>
@@ -1547,7 +1565,9 @@ function olDraftGet(kind, p) { try { return JSON.parse(sessionStorage.getItem(ol
 function olDraftSave() {
 	if (!S.ms || !S.ms.p || !q("#o-lines")) return;
 	olRead(); msRead();
+	if (S.ms.bmode) bldRead();
 	const d = { party: val("#o-party"), item: val("#o-item"), tax: (q("#o-tax") || {}).value || "", lines: S.ms.lines, rows: S.ms.rows, lump: !!S.ms.lump,
+		bmode: !!S.ms.bmode, blds: S.ms.blds || [],
 		lq: val("#ol-lq"), lu: val("#ol-lu"), lc: val("#ol-lc"), lms: val("#ol-lms") };
 	try { sessionStorage.setItem(olDraftKey(S.ms.kind, S.ms.p.name), JSON.stringify(d)); } catch (x) { /* ignore */ }
 }
@@ -1561,6 +1581,7 @@ function olDraftApply(d) {
 	set("#ol-lq", d.lq); set("#ol-lu", d.lu); set("#ol-lc", d.lc); set("#ol-lms", d.lms);
 	olSetLump(!!d.lump);
 	olRender(); msRender();
+	if (d.bmode) { S.ms.blds = d.blds || []; bldSetMode("bld"); }
 	const t = q("#o-table");
 	if (t) t.insertAdjacentHTML("beforebegin", `<div class="hint" id="o-restored">Restored what you typed before the page was reloaded. <a data-act="o-fresh">Start fresh</a></div>`);
 }
@@ -1616,6 +1637,7 @@ function olTotals() {
 	const box = q("#ms-box");
 	if (box) box.classList.toggle("dim", !msn);
 	msTotals();
+	bldTotals();
 }
 function olFromBoq() {
 	olRead();
@@ -1677,6 +1699,136 @@ function msRender() {
 		<td><button class="btn sm ghost" data-act="ms-del" data-i="${i}" title="Remove">✕</button></td></tr>`).join("");
 	msTotals();
 }
+// ---- milestones by building: each building (block) has its own budget and its own stages (% of that building)
+function bldBlank() { return { name: "", budget: "", stages: [] }; }
+function bldDate(i) { return frappe.datetime.add_days(frappe.datetime.get_today(), 30 * (i + 1)); }
+function bldSetMode(m) {
+	S.ms.bmode = m === "bld";
+	const L = q("#ms-list"), B = q("#ms-bld");
+	if (L) L.classList.toggle("hide", S.ms.bmode);
+	if (B) B.classList.toggle("hide", !S.ms.bmode);
+	R.querySelectorAll('[data-act="ms-mode"]').forEach((x) => x.classList.toggle("on", (x.dataset.m === "bld") === S.ms.bmode));
+	if (S.ms.bmode && !(S.ms.blds || []).length) S.ms.blds = [bldBlank()];
+	if (S.ms.bmode) bldRender();
+}
+function bldRender() {
+	const box = q("#ms-bld");
+	if (!box) return;
+	const B = S.ms.blds || [];
+	box.innerHTML = `<div class="muted small">Give each building its own budget (before GST) – the budgets must add up to the MS work. Then give the number of stages and click <b>Make stages</b>.
+		Each stage's % is of its building's budget and the stages of a building must make 100%. The description is optional.</div>` +
+		B.map((b, bi) => `<div class="bld" data-b="${bi}">
+			<div class="bld-h"><span class="num">${bi + 1}</span>
+				<label class="bn">Building name<input class="b-name" value="${esc(b.name)}" placeholder="e.g. Building 1 – Civil"></label>
+				<label>Budget ₹ (before GST)<input class="b-budget" type="number" min="0" step="any" value="${esc(b.budget)}" placeholder="e.g. 10000000"></label>
+				<label>No. of stages<input class="b-n" type="number" min="1" max="40" value="${b.stages.length || ""}" placeholder="e.g. 8"></label>
+				<button class="btn sm" data-act="b-make" data-b="${bi}">Make stages</button>
+				${B.length > 1 ? `<button class="btn sm ghost" data-act="b-del" data-b="${bi}" title="Remove this building">✕</button>` : ""}</div>
+			${b.stages.length ? `<table class="mst bst"><thead><tr><th>#</th><th>Stage name</th><th class="r">% of building</th><th class="r">Amount</th><th>Bill on date</th><th>Description (optional)</th><th></th></tr></thead><tbody>
+				${b.stages.map((st, si) => `<tr data-s="${si}"><td>${si + 1}</td>
+					<td><input class="ms-in s-name" list="ms-stages" value="${esc(st.name)}" placeholder="e.g. Foundation"></td>
+					<td class="r"><input class="ms-in s-pct q" type="number" min="0" max="100" step="0.01" value="${st.pct === "" || st.pct === undefined ? "" : esc(st.pct)}"></td>
+					<td class="r s-amt">–</td>
+					<td><input class="ms-in s-date" type="date" min="${frappe.datetime.get_today()}" value="${esc(st.date || "")}"></td>
+					<td><input class="ms-in s-desc" value="${esc(st.desc || "")}" placeholder="optional"></td>
+					<td><button class="btn sm ghost" data-act="s-del" data-b="${bi}" data-s="${si}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>` : ""}
+			<div class="bar"><button class="btn sm" data-act="s-add" data-b="${bi}">＋ Add stage</button>
+				${b.stages.length ? `<button class="btn sm" data-act="s-eq" data-b="${bi}">Split 100% equally</button>` : ""}<span class="mstot b-tot"></span></div></div>`).join("") +
+		`<div class="bar"><button class="btn" data-act="b-add">＋ Add building</button><span id="bld-total" class="mstot"></span></div>`;
+	bldTotals();
+}
+function bldRead() {
+	R.querySelectorAll("#ms-bld .bld").forEach((el) => {
+		const b = (S.ms.blds || [])[Number(el.dataset.b)];
+		if (!b) return;
+		b.name = el.querySelector(".b-name").value;
+		b.budget = el.querySelector(".b-budget").value;
+		el.querySelectorAll("tr[data-s]").forEach((tr) => {
+			const st = b.stages[Number(tr.dataset.s)];
+			if (!st) return;
+			st.name = tr.querySelector(".s-name").value;
+			st.pct = tr.querySelector(".s-pct").value;
+			st.date = tr.querySelector(".s-date").value;
+			st.desc = tr.querySelector(".s-desc").value;
+		});
+	});
+}
+function bldTotals() {
+	if (!S.ms || !S.ms.bmode) return;
+	let tb = 0;
+	R.querySelectorAll("#ms-bld .bld").forEach((el) => {
+		const bud = Number(el.querySelector(".b-budget").value || 0);
+		tb += bud;
+		let tp = 0;
+		el.querySelectorAll("tr[data-s]").forEach((tr) => {
+			const p = Number(tr.querySelector(".s-pct").value || 0);
+			tp += p;
+			tr.querySelector(".s-amt").textContent = p && bud ? money(bud * p / 100) : "–";
+		});
+		tp = Math.round(tp * 100) / 100;
+		const t = el.querySelector(".b-tot");
+		if (!el.querySelector("tr[data-s]")) { t.className = "mstot b-tot"; t.textContent = ""; return; }
+		const ok = Math.abs(tp - 100) < 0.01;
+		t.className = "mstot b-tot " + (ok ? "ok" : "bad");
+		t.textContent = ok ? `✔ Stages 100% · ${money(bud)}` : `Stages ${tp}% – must be 100%`;
+	});
+	const ms = Number(S.ms.msNet || 0), el = q("#bld-total");
+	if (!el) return;
+	const diff = Math.round((ms - tb) * 100) / 100, ok = Math.abs(diff) < 1 && tb > 0;
+	el.className = "mstot " + (ok ? "ok" : "bad");
+	el.innerHTML = ok ? `✔ Buildings ${money(tb)} = MS work` : `Buildings ${money(tb)} of MS work ${money(ms)} · ${diff > 0 ? "short by" : "over by"} ${money(Math.abs(diff))}`;
+}
+function bldAct(a, el) {
+	bldRead();
+	const B = S.ms.blds;
+	const bi = Number(el.dataset.b), b = B[bi];
+	if (a === "b-add") B.push(bldBlank());
+	else if (a === "b-del") B.splice(bi, 1);
+	else if (a === "b-make") {
+		const n = Math.max(1, Math.min(40, Number(R.querySelector(`#ms-bld .bld[data-b="${bi}"] .b-n`).value || 0)));
+		if (!n) return frappe.msgprint(__("Give the number of stages."));
+		const eq = Math.floor(10000 / n) / 100;
+		const old = b.stages;
+		b.stages = [];
+		for (let i = 0; i < n; i++) {
+			const o = old[i] || {};
+			b.stages.push({ name: o.name || "", pct: i === n - 1 ? Math.round((100 - eq * (n - 1)) * 100) / 100 : eq, date: o.date || bldDate(i), desc: o.desc || "" });
+		}
+	} else if (a === "s-add") b.stages.push({ name: "", pct: "", date: bldDate(b.stages.length), desc: "" });
+	else if (a === "s-del") b.stages.splice(Number(el.dataset.s), 1);
+	else if (a === "s-eq") {
+		const n = b.stages.length, eq = Math.floor(10000 / n) / 100;
+		b.stages.forEach((st, i) => (st.pct = i === n - 1 ? Math.round((100 - eq * (n - 1)) * 100) / 100 : eq));
+	}
+	bldRender();
+	clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400);
+}
+// the rows sent to the server: one per stage, with its building and budget
+function bldRows() {
+	bldRead();
+	const rows = [], names = {};
+	for (const b of S.ms.blds || []) {
+		const bn = (b.name || "").trim();
+		if (!bn) return { error: __("Step 3: every building needs a name.") };
+		if (names[bn.toLowerCase()]) return { error: __("Step 3: building name {0} is used twice.", [esc(bn)]) };
+		names[bn.toLowerCase()] = 1;
+		if (!(Number(b.budget) > 0)) return { error: __("Step 3: give the budget of {0}.", [esc(bn)]) };
+		if (!b.stages.length) return { error: __("Step 3: {0} has no stages. Give the number of stages and click Make stages.", [esc(bn)]) };
+		let tp = 0;
+		for (const st of b.stages) {
+			if (!(st.name || "").trim()) return { error: __("Step 3: {0} – every stage needs a name.", [esc(bn)]) };
+			if (!(Number(st.pct) > 0)) return { error: __("Step 3: {0} – {1} needs a %.", [esc(bn), esc(st.name)]) };
+			if (!st.date) return { error: __("Step 3: {0} – {1} needs a bill-on date.", [esc(bn), esc(st.name)]) };
+			tp += Number(st.pct);
+			rows.push({ building: bn, budget: Number(b.budget), name: st.name.trim(), percent: Number(st.pct), due_date: st.date, description: (st.desc || "").trim() });
+		}
+		if (Math.abs(tp - 100) > 0.01) return { error: __("Step 3: the stages of {0} add up to {1}% – they must make 100%.", [esc(bn), Math.round(tp * 100) / 100]) };
+	}
+	const tb = (S.ms.blds || []).reduce((a, b) => a + Number(b.budget || 0), 0);
+	if (Math.abs(tb - Number(S.ms.msNet || 0)) >= 1) return { error: __("Step 3: the building budgets ({0}) must add up to the MS work ({1}).", [money(tb), money(S.ms.msNet || 0)]) };
+	return { rows: rows };
+}
+
 async function orderSave(btn) {
 	olRead(); msRead(); olTotals();
 	const { p, kind } = S.ms;
@@ -1701,7 +1853,12 @@ async function orderSave(btn) {
 	if (!lines.length) return frappe.msgprint(__("Step 2: add at least one line."));
 	const bad = lines.find((l) => !(l.description || "").trim() || !(Number(l.qty) > 0));
 	if (bad) return frappe.msgprint(__("Step 2: every line needs a description and an area / quantity."));
-	if (S.ms.msNet && !S.ms.noMs && Math.abs(msTotals() - 100) > 0.01) return frappe.msgprint(__("Step 3: the milestones must add up to 100% of the MS work."));
+	if (S.ms.bmode && S.ms.msNet && !S.ms.noMs) {
+		const br = bldRows();
+		if (br.error) return frappe.msgprint(br.error);
+		args.rows = JSON.stringify(br.rows);
+		args.ms_mode = "bld";
+	} else if (S.ms.msNet && !S.ms.noMs && Math.abs(msTotals() - 100) > 0.01) return frappe.msgprint(__("Step 3: the milestones must add up to 100% of the MS work."));
 	const odBox = q("#od-box");
 	const od = odBox ? filePickRead(odBox) : { picks: [], pw: "" };
 	if (od.error) return frappe.msgprint(__("Step 4: {0}", [od.error]));
@@ -4102,6 +4259,8 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
+	else if (a === "ms-mode") { if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
+	else if (["b-add", "b-del", "b-make", "s-add", "s-del", "s-eq"].indexOf(a) >= 0) bldAct(a, el);
 	else if (a === "ms-link") {
 		const sel = el.parentElement.querySelector(".ml-row");
 		call("ms_link", { kind: el.dataset.kind, order: el.dataset.o, invoice: el.dataset.i, row: sel ? sel.value : "" })
@@ -4353,6 +4512,7 @@ R.addEventListener("drop", (e) => {
 R.addEventListener("input", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
+	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
 	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }

@@ -606,3 +606,15 @@ a.pill.red { cursor: pointer; }
 .rcmrow { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 8px; }
 .rcmrow .fl-lock { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--text-color); flex-direction: row; }
 .rcmrow .fl-lock input { width: auto; }
+/* sales order milestones by building */
+.seg.msmode { margin: 4px 0 10px; }
+.bld { border: 1px solid var(--border-color); border-left: 4px solid var(--sb-red); border-radius: 10px; padding: 10px 12px; margin: 10px 0; background: var(--card-bg, #fff); }
+.bld-h { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.bld-h label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--text-muted); }
+.bld-h label.bn { flex: 1 1 240px; }
+.bld-h label input { min-width: 0; }
+.bld-h .b-n { width: 90px; }
+.bld-h .num { align-self: center; }
+.bst { margin-top: 8px; }
+.bst .s-desc { width: 100%; min-width: 160px; }
+.bldh { margin: 14px 0 6px; padding: 6px 10px; border-radius: 8px; background: var(--sb-red-soft); }
