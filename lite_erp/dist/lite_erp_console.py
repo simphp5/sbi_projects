@@ -11020,6 +11020,22 @@ if eu:
         "document_type": "Attendance Request", "document_name": doc.name}).insert(ignore_permissions=True)
 """],
     # Shiv Bharat has no due-date concept: a sales invoice is due on its own date (keeps ERPNext's due-date checks quiet)
+    # default HSN/SAC for Shiv Bharat's sales lines without one: 995413 (construction services of industrial buildings)
+    ["SBI Default HSN Sales Invoice", "Sales Invoice", "Before Validate", """DEFAULT_HSN = "995413"
+for hrow in doc.get("items") or []:
+    if not (hrow.get("gst_hsn_code") or "").strip():
+        hrow.gst_hsn_code = DEFAULT_HSN
+"""],
+    ["SBI Default HSN Sales Order", "Sales Order", "Before Validate", """DEFAULT_HSN = "995413"
+for hrow in doc.get("items") or []:
+    if not (hrow.get("gst_hsn_code") or "").strip():
+        hrow.gst_hsn_code = DEFAULT_HSN
+"""],
+    ["SBI Default HSN Quotation", "Quotation", "Before Validate", """DEFAULT_HSN = "995413"
+for hrow in doc.get("items") or []:
+    if not (hrow.get("gst_hsn_code") or "").strip():
+        hrow.gst_hsn_code = DEFAULT_HSN
+"""],
     ["SBI Invoice Due Date = Posting Date", "Sales Invoice", "Before Validate", """pd = frappe.utils.getdate(doc.posting_date or frappe.utils.nowdate())
 doc.due_date = pd
 for prow in doc.get("payment_schedule") or []:
@@ -11198,4 +11214,68 @@ nolink = frappe.db.sql("select count(*) from `tabEmployee` where status='Active'
 log("active employees without a login (cannot punch until User ID is set): " + str(nolink))
 
 frappe.db.commit()
+# Sales Invoice: confirm the HSN / SAC (with its description) before submitting
+HSN_CS = "SBI Sales Invoice HSN Confirm"
+if frappe.db.exists("DocType", "GST HSN Code"):
+    if frappe.db.exists("Client Script", HSN_CS):
+        hcs = frappe.get_doc("Client Script", HSN_CS)
+    else:
+        hcs = frappe.new_doc("Client Script")
+        hcs.name = HSN_CS
+        hcs.flags.is_new_doc = True
+    hcs.dt = "Sales Invoice"
+    hcs.view = "Form"
+    hcs.enabled = 1
+    hcs.script = """// Before submitting a sales invoice: show the HSN/SAC of every line with its official description, change it if needed, then submit.
+frappe.ui.form.on("Sales Invoice", {
+	before_submit(frm) {
+		if (frm.doc.is_return) return;
+		const DEF = "995413";
+		const rows = frm.doc.items || [];
+		const codes = [...new Set(rows.map((r) => (r.gst_hsn_code || "").trim() || DEF))];
+		return new Promise((resolve, reject) => {
+			frappe.db.get_list("GST HSN Code", { filters: { name: ["in", codes] }, fields: ["name", "description"], limit: 50 }).then((found) => {
+				const desc = {};
+				(found || []).forEach((h) => (desc[h.name] = h.description || ""));
+				const esc = frappe.utils.escape_html;
+				const lines = rows.map((r) => `<tr><td>${r.idx}</td><td>${esc((r.item_name || r.item_code || "").slice(0, 60))}</td><td><b>${esc((r.gst_hsn_code || "").trim() || DEF)}</b></td></tr>`).join("");
+				const d = new frappe.ui.Dialog({
+					title: __("Check HSN / SAC before submitting"),
+					fields: [
+						{ fieldtype: "HTML", options: `<table class="table table-bordered table-sm"><thead><tr><th>#</th><th>${__("Item")}</th><th>HSN / SAC</th></tr></thead><tbody>${lines}</tbody></table>
+							${codes.map((c) => `<div><b>${esc(c)}</b> – ${esc(desc[c] || __("not found in the HSN list"))}</div>`).join("")}` },
+						{ fieldtype: "Section Break", label: __("Change it for all lines (optional)") },
+						{ fieldname: "hsn", fieldtype: "Link", options: "GST HSN Code", label: __("HSN / SAC for all lines"), default: codes.length === 1 ? codes[0] : "",
+							onchange() {
+								const v = d.get_value("hsn");
+								if (!v) { d.fields_dict.hd.$wrapper.html(""); return; }
+								frappe.db.get_value("GST HSN Code", v, "description").then((r) => d.fields_dict.hd.$wrapper.html(`<div class="text-muted">${esc((r.message || {}).description || "")}</div>`));
+							} },
+						{ fieldname: "hd", fieldtype: "HTML" },
+					],
+					primary_action_label: __("Correct – Submit"),
+					primary_action(v) {
+						if (v.hsn) rows.forEach((r) => frappe.model.set_value(r.doctype, r.name, "gst_hsn_code", v.hsn));
+						else rows.forEach((r) => { if (!(r.gst_hsn_code || "").trim()) frappe.model.set_value(r.doctype, r.name, "gst_hsn_code", DEF); });
+						d.__ok = true;
+						d.hide();
+						resolve();
+					},
+					secondary_action_label: __("Cancel"),
+					secondary_action() { d.hide(); },
+				});
+				d.onhide = () => { if (!d.__ok) { frappe.validated = false; reject(); } };
+				d.show();
+			});
+		});
+	},
+});
+"""
+    if hcs.flags.is_new_doc:
+        hcs.insert(ignore_permissions=True)
+    else:
+        hcs.save(ignore_permissions=True)
+    log("client script saved: " + HSN_CS)
+
 log("DONE. Reload the browser (Ctrl+Shift+R). Lite ERP: " + ROUTE + "   Staff punch app: " + frappe.utils.get_url(OFFICE_ROUTE))
+
