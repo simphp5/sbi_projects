@@ -1415,7 +1415,8 @@ if act == "order_create":
             ms_net = ms_net + qty * rate
         else:
             non_net = non_net + qty * rate
-        lines.append({"sl": str(r.get("sl") or "")[:20], "description": desc, "qty": qty, "uom": uom, "rate": rate, "ms": ms})
+        lines.append({"sl": str(r.get("sl") or "")[:20], "description": desc, "qty": qty, "uom": uom, "rate": rate, "ms": ms,
+            "title": (r.get("title") or frappe.utils.strip_html(desc) or desc)[:140]})
     if not lines:
         frappe.throw("Add at least one line.")
     if ms_net + non_net <= 0:
@@ -1456,7 +1457,7 @@ if act == "order_create":
     if KIND == "sales":
         o.order_type = "Sales"
     for ln in lines:
-        o.append("items", {"item_code": item, "item_name": ln["description"][:140], "description": ln["description"], "qty": ln["qty"],
+        o.append("items", {"item_code": item, "item_name": ln["title"], "description": ln["description"], "qty": ln["qty"],
             "uom": ln["uom"], "conversion_factor": 1, "rate": ln["rate"], "sbi_sl_no": ln["sl"], "sbi_ms": ln["ms"], DATE_F: last_due, "project": project})
     if tmpl and frappe.db.exists(TAX_DT, tmpl):
         o.taxes_and_charges = tmpl

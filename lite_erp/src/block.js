@@ -330,6 +330,7 @@ async function frameGo(args, url, opts) {
 }
 
 function frameForm(doctype, name, back) {
+	saveNav({ v: "form", dt: doctype, name: name, menu: S.menu || "" });
 	crumbs((back || []).concat([[doctype + " " + name, null]]), openTabLink());
 	return frameGo(["Form", doctype, name], BASE + "/" + slug(doctype) + "/" + encodeURIComponent(name));
 }
@@ -412,8 +413,25 @@ function trackView(key) {
 			args: { routes: JSON.stringify([{ route: route, creation: frappe.datetime.now_datetime() }]) }, freeze: false }).catch(() => {});
 	} catch (e) { /* tracking never blocks the page */ }
 }
+// remember the screen, so a browser refresh comes back to it (per browser tab)
+function saveNav(n) { try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ } }
+function readNav() { try { return JSON.parse(sessionStorage.getItem("sbi_lite_nav") || "null"); } catch (x) { return null; } }
+async function restoreNav(n) {
+	try {
+		if (n.v === "order") return await viewOrderForm(findProject(n.p), n.kind);
+		if (n.v === "orders") return await viewOrders(findProject(n.p), n.kind, n.mode);
+		if (n.v === "project") return await viewProject(n.name);
+		if (n.v === "crm") return await viewCrm(n.project || "");
+		if (n.v === "empmonth") return await viewEmpMonth(n.emp);
+		if (n.v === "empform") return await viewEmpForm(n.name || "");
+		if (n.v === "form") { if (n.menu) setMenu(n.menu); return await frameForm(n.dt, n.name); }
+		if (n.v === "go" && n.key) return go(n.key, n.menu);
+	} catch (x) { /* fall back to home */ }
+	go("home", "home");
+}
 function go(key, menuId) {
 	if (S.scope !== "all" && S.scope && key === "home") { key = S.homeKey || "me"; menuId = S.homeMenu || "me"; }
+	if (key.indexOf("ext:") !== 0) saveNav({ v: "go", key: key, menu: menuId || S.menu || "" });
 	helpClose();
 	if (menuId) setMenu(menuId);
 	const [kind, arg] = key.indexOf(":") > 0 ? [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)] : [key, ""];
@@ -502,6 +520,7 @@ function directSales(p) {
 async function viewOrders(p, kind, mode) {
 	const k = KD[kind];
 	S.here = () => viewOrders(p, kind, mode);
+	saveNav({ v: "orders", p: p.name, kind: kind, mode: mode });
 	setMenu(k.menu);
 	crumbs([[k.title, () => go(mode === "nonms" ? k.nonKey : k.msKey, k.menu)], [pLabel(p), null]]);
 	loading();
@@ -736,12 +755,14 @@ function olBlank() { return { sl: "", description: "", qty: "", uom: (S.ms.d.uom
 async function viewOrderForm(p, kind) {
 	const k = KD[kind];
 	S.here = () => viewOrderForm(p, kind);
+	saveNav({ v: "order", p: p.name, kind: kind });
 	setMenu(k.menu);
 	crumbs([[k.title, () => go(k.msKey, k.menu)], [pLabel(p), () => viewOrders(p, kind, "ms")], ["New " + k.word, null]]);
 	loading();
 	const d = await call("order_setup", { kind: kind, project: p.name });
-	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [] };
-	setTimeout(() => partyInfo(true), 50);
+	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [], lump: false };
+	const draft = olDraftGet(kind, p.name);
+	setTimeout(() => partyInfo(!draft), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
@@ -760,11 +781,20 @@ async function viewOrderForm(p, kind) {
 			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
 			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
-			<table class="olt"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
+			<div class="omode"><label><input type="radio" name="o-mode2" value="each" checked> Area and rate for each line</label>
+				<label><input type="radio" name="o-mode2" value="lump"> One total area and cost for all lines</label></div>
+			<table class="olt" id="o-table"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
 			<tbody id="o-lines"></tbody></table>
 			<div class="bar"><button class="btn sm" data-act="ol-add">＋ Add line</button>
 				${(d.boq_lines || []).length ? `<button class="btn sm" data-act="ol-boq">Bring ${d.boq_lines.length} line(s) from the project BOQ</button>` : ""}
-				<span id="o-tot" class="otot"></span></div></div>
+				<span id="o-tot" class="otot"></span></div>
+			<div id="o-lump" class="olump hide"><div class="g g4">
+				<label>Total area / qty<input id="ol-lq" type="number" min="0" step="any" placeholder="e.g. 12500"></label>
+				<label>Unit<select id="ol-lu">${uomOptions((d.uoms || [])[0] || "Nos")}</select></label>
+				<label>Total cost (₹, before GST)<input id="ol-lc" type="number" min="0" step="any" placeholder="e.g. 4500000"></label>
+				<label>MS (milestone)<select id="ol-lms"><option value="1">Yes – billed by milestones</option><option value="0">No – billed separately</option></select></label></div>
+				<div class="muted small" id="ol-lrate"></div>
+				<div class="muted small">The order gets one line: all the descriptions above (numbered) with this total area and cost.</div></div></div>
 		<div class="fm" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
 			${imps.length ? `<div class="presets imps"><span class="muted">Bring in from:</span>${impBtns}</div>` : ""}
 			<div class="presets"><span class="muted">Or quick start:</span>
@@ -779,8 +809,38 @@ async function viewOrderForm(p, kind) {
 		<div class="bar"><button class="btn pri big" data-act="o-save">Create ${k.word}</button>
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
 		<div class="hint">After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”.</div>`);
-	olRender();
-	if (imps.length) msImport(0); else msPreset("b");
+	if (draft) olDraftApply(draft);
+	else { olRender(); if (imps.length) msImport(0); else msPreset("b"); }
+}
+function olDraftKey(kind, p) { return "sbi_lite_draft_" + kind + "_" + p; }
+function olDraftGet(kind, p) { try { return JSON.parse(sessionStorage.getItem(olDraftKey(kind, p)) || "null"); } catch (x) { return null; } }
+function olDraftSave() {
+	if (!S.ms || !S.ms.p || !q("#o-lines")) return;
+	olRead(); msRead();
+	const d = { party: val("#o-party"), item: val("#o-item"), tax: (q("#o-tax") || {}).value || "", lines: S.ms.lines, rows: S.ms.rows, lump: !!S.ms.lump,
+		lq: val("#ol-lq"), lu: val("#ol-lu"), lc: val("#ol-lc"), lms: val("#ol-lms") };
+	try { sessionStorage.setItem(olDraftKey(S.ms.kind, S.ms.p.name), JSON.stringify(d)); } catch (x) { /* ignore */ }
+}
+function olDraftClear() { try { sessionStorage.removeItem(olDraftKey(S.ms.kind, S.ms.p.name)); } catch (x) { /* ignore */ } }
+function olDraftApply(d) {
+	const set = (id, v) => { const x = q(id); if (x && v !== undefined && v !== null && v !== "") x.value = v; };
+	set("#o-party", d.party); set("#o-item", d.item);
+	if (q("#o-tax")) q("#o-tax").value = d.tax || "";
+	S.ms.lines = (d.lines && d.lines.length) ? d.lines : S.ms.lines;
+	S.ms.rows = d.rows || [];
+	set("#ol-lq", d.lq); set("#ol-lu", d.lu); set("#ol-lc", d.lc); set("#ol-lms", d.lms);
+	olSetLump(!!d.lump);
+	olRender(); msRender();
+	const t = q("#o-table");
+	if (t) t.insertAdjacentHTML("beforebegin", `<div class="hint" id="o-restored">Restored what you typed before the page was reloaded. <a data-act="o-fresh">Start fresh</a></div>`);
+}
+function olSetLump(on) {
+	S.ms.lump = on;
+	const t = q("#o-table"), lb = q("#o-lump");
+	if (t) t.classList.toggle("lump", on);
+	if (lb) lb.classList.toggle("hide", !on);
+	R.querySelectorAll('input[name="o-mode2"]').forEach((x) => (x.checked = x.value === (on ? "lump" : "each")));
+	olTotals();
 }
 function olRead() {
 	R.querySelectorAll("#o-lines tr").forEach((tr) => {
@@ -813,6 +873,13 @@ function olTotals() {
 		tr.querySelector(".ol-t").textContent = t ? money(t) : "–";
 		if (isMs) msn += t; else non += t;
 	});
+	if (S.ms.lump) {
+		const lq = Number(val("#ol-lq") || 0), lc = Number(val("#ol-lc") || 0);
+		msn = 0; non = 0;
+		if (val("#ol-lms") === "0") non = lc; else msn = lc;
+		const lr = q("#ol-lrate");
+		if (lr) lr.textContent = lq && lc ? "= " + money(lc / lq) + " per " + (UOM_LABEL[val("#ol-lu")] || val("#ol-lu")) : "";
+	}
 	S.ms.msNet = msn;
 	const el = q("#o-tot");
 	if (el) el.innerHTML = `<span class="chip ms">MS work ${money(msn)}</span><span class="chip non">Non-MS ${money(non)}</span><b>Order ${money(msn + non)}</b> <span class="muted">before GST</span>`;
@@ -884,7 +951,17 @@ async function orderSave(btn) {
 	olRead(); msRead(); olTotals();
 	const { p, kind } = S.ms;
 	const k = KD[kind];
-	const lines = S.ms.lines.filter((l) => (l.description || "").trim() || Number(l.qty) || Number(l.rate));
+	let lines = S.ms.lines.filter((l) => (l.description || "").trim() || Number(l.qty) || Number(l.rate));
+	if (S.ms.lump) {
+		const descs = lines.filter((l) => (l.description || "").trim());
+		if (!descs.length) return frappe.msgprint(__("Step 2: write at least one description."));
+		const lq = Number(val("#ol-lq") || 0), lc = Number(val("#ol-lc") || 0);
+		if (!(lq > 0)) return frappe.msgprint(__("Step 2: give the total area / quantity."));
+		if (!(lc > 0)) return frappe.msgprint(__("Step 2: give the total cost."));
+		lines = [{ sl: "1", title: descs.length === 1 ? descs[0].description.trim() : descs[0].description.trim() + " and " + (descs.length - 1) + " more",
+			description: descs.map((l, i) => (l.sl || i + 1) + ". " + esc(l.description.trim())).join("<br>"),
+			qty: lq, uom: val("#ol-lu"), rate: Math.round(lc / lq * 1000000) / 1000000, ms: val("#ol-lms") === "0" ? 0 : 1, lump_total: lc }];
+	}
 	const args = { kind: kind, project: p.name, party: q("#o-party").value, item: q("#o-item").value, template: q("#o-tax").value,
 		lines: JSON.stringify(lines), rows: JSON.stringify(S.ms.msNet ? S.ms.rows : []) };
 	if (!args.party) return frappe.msgprint(__("Step 1: choose the {0}.", [k.who]));
@@ -896,6 +973,7 @@ async function orderSave(btn) {
 	btn.disabled = true;
 	try {
 		const r = await call("order_create", args);
+		olDraftClear();
 		frappe.show_alert({ message: __("{0} made with {1} line(s) and {2} milestone(s). Check it and click Submit.", [r.name, r.lines, r.milestones]), indicator: "green" }, 8);
 		frameForm(r.doctype, r.name, ordersBack(p, kind, "ms"));
 	} catch (x) { btn.disabled = false; }
@@ -1181,6 +1259,7 @@ async function viewProjects() {
 
 async function viewProject(name) {
 	S.here = () => viewProject(name);
+	saveNav({ v: "project", name: name });
 	setMenu("projects");
 	const list = S.summary || (await summary());
 	const p = list.find((x) => x.name === name) || findProject(name);
@@ -1957,6 +2036,7 @@ function hdList() {
 }
 async function viewEmpMonth(emp) {
 	S.here = () => viewEmpMonth(emp); S.current = S.here;
+	saveNav({ v: "empmonth", emp: emp });
 	setMenu("hr");
 	loading();
 	const d = await call("emp_month", { employee: emp, back: S.mBack || 0 });
@@ -1968,6 +2048,7 @@ async function viewEmpMonth(emp) {
 }
 async function viewEmpForm(name) {
 	S.here = () => viewEmpForm(name); S.current = S.here;
+	saveNav({ v: "empform", name: name || "" });
 	setMenu("hr");
 	crumbs([["HR", () => viewHrDash()], ["Employees", () => viewHrDash()], [name ? "Edit employee" : "Add employee", null]]);
 	loading();
@@ -2192,6 +2273,7 @@ function crmPill(st) {
 async function viewCrm(project) {
 	if (project !== undefined) S.crmProject = project;
 	S.here = () => viewCrm(); S.current = S.here;
+	saveNav({ v: "crm", project: S.crmProject || "" });
 	setMenu("crm");
 	crumbs([["CRM", null], ["CRM board", null]], `<a class="hpill" data-go="new:Lead" data-m="crm">+ New lead</a>`);
 	loading();
@@ -3188,6 +3270,7 @@ window.addEventListener("beforeunload", (e) => { if (boqDirty()) { e.preventDefa
 
 // ------------------------------------------------------------------ events
 R.addEventListener("click", async (e) => {
+	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	const m = e.target.closest(".m-btn");
 	if (m && window.matchMedia("(hover: none)").matches && m.parentElement.querySelector(".m-sub")) {
 		// touch screens: first tap opens the submenu
@@ -3229,6 +3312,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
+	else if (a === "o-fresh") { olDraftClear(); viewOrderForm(S.ms.p, S.ms.kind); }
 	else if (a === "ol-add") { olRead(); const l = olBlank(); l.sl = String(S.ms.lines.length + 1); S.ms.lines.push(l); olRender(); }
 	else if (a === "ol-del") { olRead(); S.ms.lines.splice(Number(el.dataset.i), 1); olRender(); }
 	else if (a === "ol-boq") olFromBoq();
@@ -3377,6 +3461,9 @@ R.addEventListener("click", async (e) => {
 });
 
 R.addEventListener("change", (e) => {
+	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
+	if (e.target.name === "o-mode2") { olRead(); olSetLump(e.target.value === "lump"); return; }
+	if (/^ol-l(u|ms)$/.test(e.target.id)) { olTotals(); return; }
 	const id = e.target.id;
 	if (id === "company") {
 		S.company = e.target.value;
@@ -3430,6 +3517,8 @@ R.addEventListener("drop", (e) => {
 	if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) buFile(e.dataTransfer.files[0]);
 });
 R.addEventListener("input", (e) => {
+	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
+	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }
 	if (e.target.id === "pn-gstin") {
@@ -3560,7 +3649,9 @@ call("init").then((d) => {
 	let goKey = "";
 	try { goKey = sessionStorage.getItem("sbi_lite_go") || ""; sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
 	const goMenu = goKey ? MENUS.find((m) => m.items.some((it) => it[0] === goKey)) : null;
+	const lastNav = readNav();
 	if (goMenu) go(goKey, goMenu.id);
+	else if (lastNav) restoreNav(lastNav);
 	else go("home", "home");
 	setTimeout(fit, 60);
 	setTimeout(fit, 600);

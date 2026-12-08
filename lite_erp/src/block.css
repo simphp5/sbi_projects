@@ -547,3 +547,10 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .warn-t { color: #b45309; font-weight: 600; }
 .pnbox { margin-top: 12px; border: 1px dashed var(--sb-red); border-radius: 10px; padding: 12px; background: rgba(200,16,46,.03); }
 .pnbox > .t { font-weight: 600; margin-bottom: 8px; }
+
+/* order form: one total for all lines */
+.omode { display: flex; gap: 18px; flex-wrap: wrap; margin: 2px 0 10px; font-size: 13px; }
+.omode label { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; cursor: pointer; color: var(--text-color) !important; font-size: 13px !important; margin: 0 !important; }
+.omode input { display: inline-block !important; width: auto !important; height: auto !important; margin: 0 !important; flex: none; }
+.olt.lump th:nth-child(n+3):not(:last-child), .olt.lump td:nth-child(n+3):not(:last-child) { display: none; }
+.olump { margin-top: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-light-gray, #f6f7f9); }
