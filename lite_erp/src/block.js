@@ -310,7 +310,96 @@ function showFrame() {
 }
 
 function openTabLink() {
-	return `<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
+	setTimeout(syncDocTools, 300);
+	return `<span class="dtools hide"><a data-act="doc-print" title="Print or download this document as PDF">🖨 Print</a>
+		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a></span>
+		<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
+}
+// the document open in the embedded desk: [doctype, name] of a saved form, or null
+function frameDoc() {
+	try {
+		const w = q("#frame").contentWindow;
+		const r = w.frappe.get_route();
+		if (r && r[0] === "Form" && r[1] && r[2]) {
+			const d = w.cur_frm && w.cur_frm.doctype === r[1] ? w.cur_frm.doc : null;
+			if (d && (d.__islocal || d.__unsaved && String(d.name || "").startsWith("new-"))) return null;
+			if (String(r[2]).startsWith("new-")) return null;
+			return [r[1], d ? d.name : r[2]];
+		}
+	} catch (e) { /* not loaded */ }
+	return null;
+}
+function syncDocTools() {
+	const box = q("#crumbs .dtools");
+	if (!box) return;
+	const fr = q("#framewrap");
+	box.classList.toggle("hide", !(fr && !fr.classList.contains("hide") && frameDoc()));
+	try {
+		const w = q("#frame").contentWindow;
+		if (w && w.frappe && w.frappe.router && !w.__lx_tools) {
+			w.__lx_tools = true;
+			w.frappe.router.on("change", () => setTimeout(syncDocTools, 400));
+			if (w.$) w.$(w.document).on("form-refresh form-load", () => setTimeout(syncDocTools, 200));
+		}
+	} catch (e) { /* ignore */ }
+}
+async function docPrint() {
+	const d = frameDoc();
+	if (!d) return frappe.msgprint(__("Open a saved document first."));
+	const o = await call("doc_print_opts", { doctype: d[0], name: d[1] });
+	if (Number(o.docstatus) === 0 && !Number(o.draft_ok)) frappe.show_alert({ message: __("This is a draft. It prints with a DRAFT mark, or submit it first."), indicator: "orange" }, 6);
+	const formats = ["Standard"].concat(o.formats.filter((f) => f !== "Standard"));
+	let lastF = "", lastL = "";
+	try { lastF = localStorage.getItem("sbi_lite_pf_" + d[0]) || ""; lastL = localStorage.getItem("sbi_lite_lh") || ""; } catch (x) { /* ignore */ }
+	const dlg = new frappe.ui.Dialog({ title: __("Print {0} {1}", [__(d[0]), d[1]]), fields: [
+		{ fieldname: "format", fieldtype: "Select", label: __("Print format"), options: formats.join("\n"), default: formats.indexOf(lastF) >= 0 ? lastF : (formats.indexOf(o.default_format) >= 0 ? o.default_format : formats[0]) },
+		{ fieldname: "letterhead", fieldtype: "Select", label: __("Letter head"), options: ["", __("No letter head")].concat(o.letterheads).join("\n"),
+			default: lastL && (o.letterheads.indexOf(lastL) >= 0 || lastL === __("No letter head")) ? lastL : (o.default_letterhead || "") },
+	], primary_action_label: __("🖨 Print"), primary_action: (v) => docPrintGo(d, v, "print"), secondary_action_label: __("⬇ Download PDF"),
+		secondary_action: () => docPrintGo(d, dlg.get_values(true), "pdf") });
+	dlg.add_custom_action(__("Preview"), () => docPrintGo(d, dlg.get_values(true), "view"));
+	dlg.show();
+	S.printDlg = dlg;
+}
+function docPrintGo(d, v, how) {
+	v = v || {};
+	try { localStorage.setItem("sbi_lite_pf_" + d[0], v.format || ""); localStorage.setItem("sbi_lite_lh", v.letterhead || ""); } catch (x) { /* ignore */ }
+	const noLh = !v.letterhead || v.letterhead === __("No letter head");
+	const p = new URLSearchParams({ doctype: d[0], name: d[1], format: v.format || "Standard", no_letterhead: noLh ? 1 : 0, _lang: frappe.boot.lang || "en" });
+	if (!noLh) p.set("letterhead", v.letterhead);
+	if (how === "pdf") {
+		window.open("/api/method/frappe.utils.print_format.download_pdf?" + p.toString(), "_blank");
+		return;
+	}
+	p.set("trigger_print", how === "print" ? 1 : 0);
+	window.open("/printview?" + p.toString(), "_blank");
+	if (S.printDlg && how !== "view") S.printDlg.hide();
+}
+async function docRename() {
+	const d = frameDoc();
+	if (!d) return frappe.msgprint(__("Open a saved document first."));
+	const o = await call("doc_print_opts", { doctype: d[0], name: d[1] });
+	if (!Number(o.can_rename)) return frappe.msgprint(__("You cannot rename this {0}.", [__(d[0])]));
+	const si = d[0] === "Sales Invoice";
+	const dlg = new frappe.ui.Dialog({ title: __("Rename {0} {1}", [__(d[0]), d[1]]), fields: [
+		{ fieldtype: "HTML", options: `<div class="text-muted small">${si ? "GST rule: up to 16 characters – letters, digits, / and - only; must not start with 0, / or -. Rename only invoices not yet filed in GSTR-1." : "All links to it (payments, journals, reports) move to the new ID."}</div>` },
+		{ fieldname: "new_name", fieldtype: "Data", label: __("New ID"), reqd: 1, default: d[1] },
+	], primary_action_label: __("Rename"), primary_action: async (v) => {
+		const nn = (v.new_name || "").trim();
+		if (!nn || nn === d[1]) return frappe.msgprint(__("Type the new ID."));
+		if (si && (nn.length > 16 || !/^[A-Za-z1-9][A-Za-z0-9\/-]*$/.test(nn))) return frappe.msgprint(__("For GST, use at most 16 characters: letters, digits, / and - only, not starting with 0, / or -."));
+		dlg.disable_primary_action();
+		frappe.dom.freeze(__("Renaming… links are being updated"));
+		try {
+			const r = await call("doc_rename", { doctype: d[0], name: d[1], new_name: nn });
+			frappe.dom.unfreeze();
+			dlg.hide();
+			frappe.show_alert({ message: __("{0} renamed to {1}", [d[1], r.name]), indicator: "green" }, 6);
+			const last = S.crumbs.slice(0, -1);
+			frameForm(d[0], r.name, last);
+		} catch (e) { frappe.dom.unfreeze(); dlg.enable_primary_action(); }
+	} });
+	dlg.show();
 }
 
 // go to a desk route inside the page: args for frappe.set_route, url for a cold start
@@ -3685,6 +3774,8 @@ R.addEventListener("click", async (e) => {
 		const last = S.crumbs[S.crumbs.length - 1] || ["Back", null];
 		frameForm(el.dataset.dt, el.dataset.name, S.crumbs.slice(0, -1).concat([[last[0], S.here || null]]));
 	}
+	else if (a === "doc-print") docPrint();
+	else if (a === "doc-rename") docRename();
 	else if (a === "newtab") {
 		let url = BASE;
 		try { url = q("#frame").contentWindow.location.href; } catch (x) { /* ignore */ }

@@ -72,7 +72,7 @@ AREA_ACTS = {
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
 if not ok and act != "init":
-    can = False
+    can = act in ("doc_print_opts", "doc_rename")  # checked against the document's own permissions
     for ar in AREAS:
         if act in AREA_ACTS.get(ar, []):
             can = True
@@ -1931,6 +1931,75 @@ if act == "nonms_bill":
         out = {"name": inv.name, "doctype": INV_DT}
     done = True
 
+# ================================================================== any document: print options, rename the ID
+RENAME_DTS = ["Sales Invoice", "Purchase Invoice", "Sales Order", "Purchase Order", "Quotation", "Payment Entry", "Journal Entry",
+    "Delivery Note", "Purchase Receipt", "Material Request", "Lead", "Opportunity", "Project", "Customer", "Supplier", "Expense Claim",
+    "Employee Advance", "Leave Application", "Attendance Request"]
+if act == "doc_print_opts":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if not dtn or not nm or not frappe.db.exists(dtn, nm):
+        frappe.throw("Open a saved document first.")
+    pdoc = frappe.get_doc(dtn, nm)
+    if not pdoc.has_permission("read"):
+        frappe.throw("You cannot open " + nm + ".")
+    meta = frappe.get_meta(dtn)
+    fmts = []
+    for r in frappe.get_all("Print Format", filters={"doc_type": dtn, "disabled": 0}, fields=["name"], order_by="name"):
+        fmts.append(r.name)
+    lhs = []
+    lh_def = ""
+    for r in frappe.get_all("Letter Head", filters={"disabled": 0}, fields=["name", "is_default"], order_by="is_default desc, name"):
+        lhs.append(r.name)
+        if r.is_default and not lh_def:
+            lh_def = r.name
+    ds = frappe.db.get_value(dtn, nm, "docstatus") if meta.is_submittable else 1
+    title = ""
+    if meta.title_field and meta.title_field != "name":
+        title = str(frappe.db.get_value(dtn, nm, meta.title_field) or "")
+    out = {"formats": fmts, "default_format": meta.default_print_format or (fmts[0] if fmts else "Standard"),
+        "letterheads": lhs, "default_letterhead": lh_def, "docstatus": ds, "title": title,
+        "draft_ok": frappe.utils.cint(frappe.db.get_single_value("Print Settings", "allow_print_for_draft")),
+        "cancelled_ok": frappe.utils.cint(frappe.db.get_single_value("Print Settings", "allow_print_for_cancelled")),
+        "can_rename": 1 if (dtn in RENAME_DTS and pdoc.has_permission("write")) else 0}
+    done = True
+
+if act == "doc_rename":
+    dtn = fd.get("doctype") or ""
+    old = fd.get("name") or ""
+    new = (fd.get("new_name") or "").strip()
+    if dtn not in RENAME_DTS:
+        frappe.throw("Renaming " + dtn + " is not allowed here.")
+    if not old or not frappe.db.exists(dtn, old):
+        frappe.throw(dtn + " " + old + " not found.")
+    if not frappe.get_doc(dtn, old).has_permission("write"):
+        frappe.throw("You cannot change " + old + ".")
+    if not new or new == old:
+        frappe.throw("Type the new ID.")
+    if len(new) > 140:
+        frappe.throw("The new ID is too long.")
+    for ch in ["%", "#", "?", "\\", "<", ">", "\"", "'"]:
+        if ch in new:
+            frappe.throw("The new ID cannot contain " + ch)
+    if frappe.db.exists(dtn, new):
+        frappe.throw(dtn + " " + new + " already exists.")
+    if dtn == "Sales Invoice":
+        # GST: invoice number up to 16 characters, letters, digits, / and - only, not starting with 0, / or -
+        okc = True
+        for ch in new:
+            if not (ch.isalnum() or ch in "/-"):
+                okc = False
+        if len(new) > 16 or not okc or new[0] in "0/-":
+            frappe.throw("For GST, a sales invoice number must be at most 16 characters: letters, digits, / and - only, and must not start with 0, / or -.")
+        for fn in ["irn", "ewaybill"]:
+            if frappe.get_meta("Sales Invoice").has_field(fn) and frappe.db.get_value("Sales Invoice", old, fn):
+                frappe.throw(old + " already has an " + ("e-invoice (IRN)" if fn == "irn" else "e-way bill") + " with this number. It cannot be renamed.")
+    newname = frappe.rename_doc(dtn, old, new, merge=False, ignore_permissions=True)
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Edit", "reference_doctype": dtn, "reference_name": newname,
+        "content": "ID changed from " + old + " to " + newname + " in Lite ERP by " + user}).insert(ignore_permissions=True)
+    out = {"name": newname}
+    done = True
+
 # ================================================================== PURCHASE: order -> invoice -> payment / journal entry -> Tally
 # Tally hand-over: a voucher marked "Send" goes to Tally on the connector's next run, even when Tally Settings only brings Tally -> ERPNext
 TALLY_DTS = ["Purchase Invoice", "Payment Entry", "Journal Entry", "Sales Invoice"]
@@ -3530,7 +3599,9 @@ table.pobills tr.pich td { font-size: 12.5px; background: rgba(0,0,0,.015); bord
 table.pobills td.acts { white-space: nowrap; text-align: right; }
 table.pobills td.acts .btn { margin-left: 4px; }
 a.pill.red { cursor: pointer; }
-@media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }'''
+@media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }
+#crumbs .dtools a { margin-right: 12px; font-weight: 600; color: var(--sb-red-txt, #a50e26); cursor: pointer; }
+#crumbs .dtools.hide { display: none; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -3844,7 +3915,96 @@ function showFrame() {
 }
 
 function openTabLink() {
-	return `<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
+	setTimeout(syncDocTools, 300);
+	return `<span class="dtools hide"><a data-act="doc-print" title="Print or download this document as PDF">🖨 Print</a>
+		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a></span>
+		<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
+}
+// the document open in the embedded desk: [doctype, name] of a saved form, or null
+function frameDoc() {
+	try {
+		const w = q("#frame").contentWindow;
+		const r = w.frappe.get_route();
+		if (r && r[0] === "Form" && r[1] && r[2]) {
+			const d = w.cur_frm && w.cur_frm.doctype === r[1] ? w.cur_frm.doc : null;
+			if (d && (d.__islocal || d.__unsaved && String(d.name || "").startsWith("new-"))) return null;
+			if (String(r[2]).startsWith("new-")) return null;
+			return [r[1], d ? d.name : r[2]];
+		}
+	} catch (e) { /* not loaded */ }
+	return null;
+}
+function syncDocTools() {
+	const box = q("#crumbs .dtools");
+	if (!box) return;
+	const fr = q("#framewrap");
+	box.classList.toggle("hide", !(fr && !fr.classList.contains("hide") && frameDoc()));
+	try {
+		const w = q("#frame").contentWindow;
+		if (w && w.frappe && w.frappe.router && !w.__lx_tools) {
+			w.__lx_tools = true;
+			w.frappe.router.on("change", () => setTimeout(syncDocTools, 400));
+			if (w.$) w.$(w.document).on("form-refresh form-load", () => setTimeout(syncDocTools, 200));
+		}
+	} catch (e) { /* ignore */ }
+}
+async function docPrint() {
+	const d = frameDoc();
+	if (!d) return frappe.msgprint(__("Open a saved document first."));
+	const o = await call("doc_print_opts", { doctype: d[0], name: d[1] });
+	if (Number(o.docstatus) === 0 && !Number(o.draft_ok)) frappe.show_alert({ message: __("This is a draft. It prints with a DRAFT mark, or submit it first."), indicator: "orange" }, 6);
+	const formats = ["Standard"].concat(o.formats.filter((f) => f !== "Standard"));
+	let lastF = "", lastL = "";
+	try { lastF = localStorage.getItem("sbi_lite_pf_" + d[0]) || ""; lastL = localStorage.getItem("sbi_lite_lh") || ""; } catch (x) { /* ignore */ }
+	const dlg = new frappe.ui.Dialog({ title: __("Print {0} {1}", [__(d[0]), d[1]]), fields: [
+		{ fieldname: "format", fieldtype: "Select", label: __("Print format"), options: formats.join("\n"), default: formats.indexOf(lastF) >= 0 ? lastF : (formats.indexOf(o.default_format) >= 0 ? o.default_format : formats[0]) },
+		{ fieldname: "letterhead", fieldtype: "Select", label: __("Letter head"), options: ["", __("No letter head")].concat(o.letterheads).join("\n"),
+			default: lastL && (o.letterheads.indexOf(lastL) >= 0 || lastL === __("No letter head")) ? lastL : (o.default_letterhead || "") },
+	], primary_action_label: __("🖨 Print"), primary_action: (v) => docPrintGo(d, v, "print"), secondary_action_label: __("⬇ Download PDF"),
+		secondary_action: () => docPrintGo(d, dlg.get_values(true), "pdf") });
+	dlg.add_custom_action(__("Preview"), () => docPrintGo(d, dlg.get_values(true), "view"));
+	dlg.show();
+	S.printDlg = dlg;
+}
+function docPrintGo(d, v, how) {
+	v = v || {};
+	try { localStorage.setItem("sbi_lite_pf_" + d[0], v.format || ""); localStorage.setItem("sbi_lite_lh", v.letterhead || ""); } catch (x) { /* ignore */ }
+	const noLh = !v.letterhead || v.letterhead === __("No letter head");
+	const p = new URLSearchParams({ doctype: d[0], name: d[1], format: v.format || "Standard", no_letterhead: noLh ? 1 : 0, _lang: frappe.boot.lang || "en" });
+	if (!noLh) p.set("letterhead", v.letterhead);
+	if (how === "pdf") {
+		window.open("/api/method/frappe.utils.print_format.download_pdf?" + p.toString(), "_blank");
+		return;
+	}
+	p.set("trigger_print", how === "print" ? 1 : 0);
+	window.open("/printview?" + p.toString(), "_blank");
+	if (S.printDlg && how !== "view") S.printDlg.hide();
+}
+async function docRename() {
+	const d = frameDoc();
+	if (!d) return frappe.msgprint(__("Open a saved document first."));
+	const o = await call("doc_print_opts", { doctype: d[0], name: d[1] });
+	if (!Number(o.can_rename)) return frappe.msgprint(__("You cannot rename this {0}.", [__(d[0])]));
+	const si = d[0] === "Sales Invoice";
+	const dlg = new frappe.ui.Dialog({ title: __("Rename {0} {1}", [__(d[0]), d[1]]), fields: [
+		{ fieldtype: "HTML", options: `<div class="text-muted small">${si ? "GST rule: up to 16 characters – letters, digits, / and - only; must not start with 0, / or -. Rename only invoices not yet filed in GSTR-1." : "All links to it (payments, journals, reports) move to the new ID."}</div>` },
+		{ fieldname: "new_name", fieldtype: "Data", label: __("New ID"), reqd: 1, default: d[1] },
+	], primary_action_label: __("Rename"), primary_action: async (v) => {
+		const nn = (v.new_name || "").trim();
+		if (!nn || nn === d[1]) return frappe.msgprint(__("Type the new ID."));
+		if (si && (nn.length > 16 || !/^[A-Za-z1-9][A-Za-z0-9\/-]*$/.test(nn))) return frappe.msgprint(__("For GST, use at most 16 characters: letters, digits, / and - only, not starting with 0, / or -."));
+		dlg.disable_primary_action();
+		frappe.dom.freeze(__("Renaming… links are being updated"));
+		try {
+			const r = await call("doc_rename", { doctype: d[0], name: d[1], new_name: nn });
+			frappe.dom.unfreeze();
+			dlg.hide();
+			frappe.show_alert({ message: __("{0} renamed to {1}", [d[1], r.name]), indicator: "green" }, 6);
+			const last = S.crumbs.slice(0, -1);
+			frameForm(d[0], r.name, last);
+		} catch (e) { frappe.dom.unfreeze(); dlg.enable_primary_action(); }
+	} });
+	dlg.show();
 }
 
 // go to a desk route inside the page: args for frappe.set_route, url for a cold start
@@ -7219,6 +7379,8 @@ R.addEventListener("click", async (e) => {
 		const last = S.crumbs[S.crumbs.length - 1] || ["Back", null];
 		frameForm(el.dataset.dt, el.dataset.name, S.crumbs.slice(0, -1).concat([[last[0], S.here || null]]));
 	}
+	else if (a === "doc-print") docPrint();
+	else if (a === "doc-rename") docRename();
 	else if (a === "newtab") {
 		let url = BASE;
 		try { url = q("#frame").contentWindow.location.href; } catch (x) { /* ignore */ }

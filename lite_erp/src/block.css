@@ -586,3 +586,5 @@ table.pobills td.acts { white-space: nowrap; text-align: right; }
 table.pobills td.acts .btn { margin-left: 4px; }
 a.pill.red { cursor: pointer; }
 @media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }
+#crumbs .dtools a { margin-right: 12px; font-weight: 600; color: var(--sb-red-txt, #a50e26); cursor: pointer; }
+#crumbs .dtools.hide { display: none; }

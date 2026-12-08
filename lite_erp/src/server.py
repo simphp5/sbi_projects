@@ -46,7 +46,7 @@ AREA_ACTS = {
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
 if not ok and act != "init":
-    can = False
+    can = act in ("doc_print_opts", "doc_rename")  # checked against the document's own permissions
     for ar in AREAS:
         if act in AREA_ACTS.get(ar, []):
             can = True
@@ -1903,6 +1903,75 @@ if act == "nonms_bill":
         inv.due_date = frappe.utils.nowdate()
         inv.insert(ignore_permissions=True)
         out = {"name": inv.name, "doctype": INV_DT}
+    done = True
+
+# ================================================================== any document: print options, rename the ID
+RENAME_DTS = ["Sales Invoice", "Purchase Invoice", "Sales Order", "Purchase Order", "Quotation", "Payment Entry", "Journal Entry",
+    "Delivery Note", "Purchase Receipt", "Material Request", "Lead", "Opportunity", "Project", "Customer", "Supplier", "Expense Claim",
+    "Employee Advance", "Leave Application", "Attendance Request"]
+if act == "doc_print_opts":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if not dtn or not nm or not frappe.db.exists(dtn, nm):
+        frappe.throw("Open a saved document first.")
+    pdoc = frappe.get_doc(dtn, nm)
+    if not pdoc.has_permission("read"):
+        frappe.throw("You cannot open " + nm + ".")
+    meta = frappe.get_meta(dtn)
+    fmts = []
+    for r in frappe.get_all("Print Format", filters={"doc_type": dtn, "disabled": 0}, fields=["name"], order_by="name"):
+        fmts.append(r.name)
+    lhs = []
+    lh_def = ""
+    for r in frappe.get_all("Letter Head", filters={"disabled": 0}, fields=["name", "is_default"], order_by="is_default desc, name"):
+        lhs.append(r.name)
+        if r.is_default and not lh_def:
+            lh_def = r.name
+    ds = frappe.db.get_value(dtn, nm, "docstatus") if meta.is_submittable else 1
+    title = ""
+    if meta.title_field and meta.title_field != "name":
+        title = str(frappe.db.get_value(dtn, nm, meta.title_field) or "")
+    out = {"formats": fmts, "default_format": meta.default_print_format or (fmts[0] if fmts else "Standard"),
+        "letterheads": lhs, "default_letterhead": lh_def, "docstatus": ds, "title": title,
+        "draft_ok": frappe.utils.cint(frappe.db.get_single_value("Print Settings", "allow_print_for_draft")),
+        "cancelled_ok": frappe.utils.cint(frappe.db.get_single_value("Print Settings", "allow_print_for_cancelled")),
+        "can_rename": 1 if (dtn in RENAME_DTS and pdoc.has_permission("write")) else 0}
+    done = True
+
+if act == "doc_rename":
+    dtn = fd.get("doctype") or ""
+    old = fd.get("name") or ""
+    new = (fd.get("new_name") or "").strip()
+    if dtn not in RENAME_DTS:
+        frappe.throw("Renaming " + dtn + " is not allowed here.")
+    if not old or not frappe.db.exists(dtn, old):
+        frappe.throw(dtn + " " + old + " not found.")
+    if not frappe.get_doc(dtn, old).has_permission("write"):
+        frappe.throw("You cannot change " + old + ".")
+    if not new or new == old:
+        frappe.throw("Type the new ID.")
+    if len(new) > 140:
+        frappe.throw("The new ID is too long.")
+    for ch in ["%", "#", "?", "\\", "<", ">", "\"", "'"]:
+        if ch in new:
+            frappe.throw("The new ID cannot contain " + ch)
+    if frappe.db.exists(dtn, new):
+        frappe.throw(dtn + " " + new + " already exists.")
+    if dtn == "Sales Invoice":
+        # GST: invoice number up to 16 characters, letters, digits, / and - only, not starting with 0, / or -
+        okc = True
+        for ch in new:
+            if not (ch.isalnum() or ch in "/-"):
+                okc = False
+        if len(new) > 16 or not okc or new[0] in "0/-":
+            frappe.throw("For GST, a sales invoice number must be at most 16 characters: letters, digits, / and - only, and must not start with 0, / or -.")
+        for fn in ["irn", "ewaybill"]:
+            if frappe.get_meta("Sales Invoice").has_field(fn) and frappe.db.get_value("Sales Invoice", old, fn):
+                frappe.throw(old + " already has an " + ("e-invoice (IRN)" if fn == "irn" else "e-way bill") + " with this number. It cannot be renamed.")
+    newname = frappe.rename_doc(dtn, old, new, merge=False, ignore_permissions=True)
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Edit", "reference_doctype": dtn, "reference_name": newname,
+        "content": "ID changed from " + old + " to " + newname + " in Lite ERP by " + user}).insert(ignore_permissions=True)
+    out = {"name": newname}
     done = True
 
 # ================================================================== PURCHASE: order -> invoice -> payment / journal entry -> Tally
