@@ -922,10 +922,12 @@ async function viewOrders(p, kind, mode) {
 					data-kind="${kind}" data-o="${esc(o.name)}" data-row="${esc(t.row_name)}" data-p="${esc(p.name)}">
 				<div class="n">${g.name ? g.terms.indexOf(t) + 1 : t.idx}. ${esc(t.stage || t.payment_term || t.description)}</div>
 				<div class="c">${g.name ? Math.round(Number(t.building_pct) * 100) / 100 + "% of the building" : t.pct + "% of MS work"}</div>
-				${g.name && (t.description || "").indexOf("of the building) - ") > 0 ? `<div class="c muted">${esc(t.description.slice(t.description.indexOf("of the building) - ") + 19))}</div>` : ""}
+				${msOwnDesc(t) ? `<div class="c muted">${esc(msOwnDesc(t))}</div>` : ""}
 				<div class="f"><b>${money(t.amount)}</b><span>before GST</span></div>
 				<div class="f">${state}<span>${inv ? esc(inv) : "click to create"}</span></div>
 				${t.received ? `<div class="c">received ${money(t.received)}</div>` : ""}
+				${!inv && kind === "sales" ? `<label class="mspk" title="Pick several stages to bill them in one invoice"><input type="checkbox" class="ms-pick" data-o="${esc(o.name)}" data-row="${esc(t.row_name)}" data-amt="${Number(t.amount || 0)}" data-p="${esc(p.name)}"> pick</label>` : ""}
+				${t.draft_invoice && !t.invoice && kind === "sales" ? `<a class="msredo" data-act="ms-redo" data-o="${esc(o.name)}" data-name="${esc(t.draft_invoice)}" data-p="${esc(p.name)}" title="Make this draft again with only its own stage, building and description">↻ Rebuild draft</a>` : ""}
 			</div>`;
 		});
 		h += `</div>`;
@@ -945,6 +947,48 @@ async function viewOrders(p, kind, mode) {
 	showView(h);
 }
 
+// the description the user typed for a stage (Lite ERP adds "30% of the building" / "% of milestone work" in front)
+function msOwnDesc(t) {
+	const d = t.description || "";
+	let i = d.indexOf("of the building) - ");
+	if (i > 0) return d.slice(i + 19);
+	i = d.indexOf("% of milestone work - ");
+	if (i > 0) { const rest = d.slice(i + 22), nm = t.stage || ""; return nm && rest.indexOf(nm + " - ") === 0 ? rest.slice(nm.length + 3) : ""; }
+	return "";
+}
+// several stages picked: one invoice for all of them
+function msPickBar() {
+	const picks = [...R.querySelectorAll(".ms-pick:checked")];
+	let bar = q("#ms-selbar");
+	if (!picks.length) { if (bar) bar.remove(); return; }
+	if (!bar) { bar = document.createElement("div"); bar.id = "ms-selbar"; q("#view").appendChild(bar); }
+	const tot = picks.reduce((a, x) => a + Number(x.dataset.amt || 0), 0);
+	bar.innerHTML = `<b>${picks.length} stage(s) picked</b> · ${money(tot)} before GST · ${esc(picks[0].dataset.o)}
+		<button class="btn pri" data-act="ms-bill-picked">Make one invoice</button><button class="btn" data-act="ms-pick-clear">Clear</button>`;
+}
+async function msBillPicked() {
+	const picks = [...R.querySelectorAll(".ms-pick:checked")];
+	if (!picks.length) return;
+	const o = picks[0].dataset.o, pn = picks[0].dataset.p, p = findProject(pn);
+	frappe.dom.freeze(__("Making the bill…"));
+	try {
+		const r = await call("ms_bill", { kind: "sales", order: o, rows: JSON.stringify(picks.map((x) => x.dataset.row)), project: pn });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("{0} made for {1} stage(s)", [r.name, picks.length]), indicator: "green" }, 6);
+		frameForm(r.doctype, r.name, ordersBack(p, "sales", "ms"));
+	} catch (e) { frappe.dom.unfreeze(); }
+}
+async function msRedo(el) {
+	const p = findProject(el.dataset.p);
+	if (!(await askP(__("Make draft {0} again? Its lines are replaced: only its own stage(s) – building, stage and description – with the amount of that stage.", [esc(el.dataset.name)])))) return;
+	frappe.dom.freeze(__("Making the bill again…"));
+	try {
+		const r = await call("ms_bill", { kind: "sales", order: el.dataset.o, redo: el.dataset.name, project: el.dataset.p || "" });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("{0} made again", [r.name]), indicator: "green" }, 5);
+		frameForm(r.doctype, r.name, ordersBack(p, "sales", "ms"));
+	} catch (e) { frappe.dom.unfreeze(); }
+}
 async function orderBill(el, act) {
 	const p = findProject(el.dataset.p);
 	const kind = el.dataset.kind;
@@ -4460,6 +4504,16 @@ window.addEventListener("beforeunload", (e) => { if (boqDirty()) { e.preventDefa
 
 // ------------------------------------------------------------------ events
 R.addEventListener("click", async (e) => {
+	if (e.target.closest && e.target.closest(".mspk")) {
+		// picking a stage does not open it; stages of one order only
+		const cb = e.target.closest(".mspk").querySelector(".ms-pick");
+		if (e.target !== cb) return;
+		if (cb.checked) R.querySelectorAll(".ms-pick:checked").forEach((x) => { if (x.dataset.o !== cb.dataset.o) x.checked = false; });
+		cb.closest(".card").classList.toggle("picked", cb.checked);
+		R.querySelectorAll(".ms-pick").forEach((x) => x.closest(".card").classList.toggle("picked", x.checked));
+		msPickBar();
+		return;
+	}
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	const m = e.target.closest(".m-btn");
 	if (m && window.matchMedia("(hover: none)").matches && m.parentElement.querySelector(".m-sub")) {
@@ -4502,6 +4556,9 @@ R.addEventListener("click", async (e) => {
 	}
 	else if (a === "go") go(el.dataset.go, S.menu);
 	else if (a === "o-bill") orderBill(el, "ms_bill");
+	else if (a === "ms-bill-picked") msBillPicked();
+	else if (a === "ms-pick-clear") { R.querySelectorAll(".ms-pick:checked").forEach((x) => { x.checked = false; x.closest(".card").classList.remove("picked"); }); msPickBar(); }
+	else if (a === "ms-redo") msRedo(el);
 	else if (a === "o-nonms") orderBill(el, "nonms_bill");
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);

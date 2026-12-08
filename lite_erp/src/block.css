@@ -626,3 +626,10 @@ a.pill.red { cursor: pointer; }
 .mst td:first-child.drag + td { color: var(--text-muted); width: 24px; }
 .card.ms-pend { border: 1px dashed #d97706; background: #fffbeb; cursor: pointer; }
 .hpill.pend { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+/* milestone cards: pick several stages for one invoice; rebuild a draft */
+.card.ms { position: relative; }
+.card.ms .mspk { position: absolute; top: 8px; right: 10px; font-size: 12px; color: var(--text-muted); display: flex; gap: 4px; align-items: center; cursor: pointer; }
+.card.ms .mspk input { width: 16px; height: 16px; accent-color: #c8102e; cursor: pointer; }
+.card.ms.picked { outline: 2px solid #c8102e; background: #fff5f6; }
+.card.ms .msredo { display: inline-block; margin-top: 6px; font-size: 12px; color: #c8102e; }
+#ms-selbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid #c8102e; border-radius: 10px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); }

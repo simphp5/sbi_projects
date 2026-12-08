@@ -2260,92 +2260,171 @@ if act == "orders":
     done = True
 
 if act == "ms_bill":
+    # one invoice for one milestone, or for several milestones of the same order picked together.
+    # A stage of a building is billed on that building's line of the order only, with the building, stage and description shown.
     oname = fd.get("order") or ""
-    row = fd.get("row") or ""
+    want_rows = json.loads(fd.get("rows") or "[]") or ([fd.get("row")] if fd.get("row") else [])
+    redo = fd.get("redo") or ""
+    if redo:
+        # make a draft bill again with the current layout: same milestones as it has now
+        want_rows = json.loads(frappe.db.get_value(INV_DT, redo, "sbi_source_payment_terms") or "[]") or want_rows
     o = frappe.get_doc(O_DT, oname)
     if o.docstatus != 1:
         frappe.throw(O_DT + " " + oname + " is not submitted yet. Open it and click Submit first.")
+    if not want_rows:
+        frappe.throw("Pick at least one milestone.")
     prj = order_project(o, project) if KIND == "sales" else (o.get("project") or "")
     cc = frappe.db.get_value("Project", prj, "cost_center") if prj else ""
-    term = None
+    terms = []
     for t in o.payment_schedule:
-        if t.name == row:
-            term = t
-    if not term:
-        frappe.throw("This milestone is no longer on " + oname + ".")
-    if term.payment_term == NON_MS_TERM:
-        frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
-    if (term.get("sbi_stage") or "") == MS_PENDING:
-        frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
-    have = sql("select name from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + row + "%"))
+        if t.name in want_rows:
+            terms.append(t)
+    if len(terms) != len(want_rows):
+        frappe.throw("A milestone is no longer on " + oname + ". Reload the page.")
+    for term in terms:
+        if term.payment_term == NON_MS_TERM:
+            frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
+        if (term.get("sbi_stage") or "") == MS_PENDING:
+            frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
+        terms.append(term)
+    have = None
+    for t in terms:
+        h = sql("select name, docstatus from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + t.name + "%"), as_dict=1)
+        if h and h[0].name != redo:
+            if len(terms) == 1 and not redo:
+                have = h[0].name
+            else:
+                frappe.throw("Stage " + ((t.get("sbi_building") + " - ") if t.get("sbi_building") else "") + (t.get("sbi_stage") or t.payment_term) +
+                    " is already in invoice " + h[0].name + ".")
     if have:
-        out = {"name": have[0][0], "doctype": INV_DT, "existing": 1}
+        out = {"name": have, "doctype": INV_DT, "existing": 1}
     else:
         msn = 0.0
         tot = 0.0
         msmap = {}
+        msorder = []
         for it in o.items:
             tot = tot + frappe.utils.flt(it.amount)
             if it.get("sbi_ms") is None or frappe.utils.cint(it.get("sbi_ms")) == 1:
                 msn = msn + frappe.utils.flt(it.amount)
                 msmap[it.name] = it
+                msorder.append(it)
         if not msmap:
             frappe.throw("This order has no MS lines to bill.")
-        pct = frappe.utils.flt(term.get("sbi_ms_percent"))
-        if not pct:
-            pct = frappe.utils.flt(term.invoice_portion) * tot / msn if msn else frappe.utils.flt(term.invoice_portion)
-        stage = term.get("sbi_stage") or term.description or term.payment_term or ("Milestone " + str(term.idx))
-        if term.get("sbi_building"):
-            stage = term.get("sbi_building") + " - " + stage
-        inv = frappe.call(MAKE_INV, source_name=oname)
-        keep = []
-        for it in inv.items:
-            src = msmap.get(it.get(DETAIL))
-            if not src:
-                continue
-            it.qty = src.qty
-            it.rate = round(frappe.utils.flt(src.rate) * pct / 100.0, 2)
-            it.price_list_rate = 0
-            it.discount_percentage = 0
-            it.discount_amount = 0
-            it.margin_rate_or_amount = 0
-            it.amount = it.qty * it.rate
-            it.stock_qty = it.qty * frappe.utils.flt(it.conversion_factor or 1)
-            if KIND == "sales":
-                it.sbi_project = prj
-                it.sbi_stage = stage[:140]
-                it.sbi_payment_term = term.payment_term
-                it.sbi_invoice_portion = pct
-            if it.rate > 0:
-                keep.append(it)
-        if not keep:
+        # which line of the order is which building: the MS line whose amount is nearest to the building budget (in order)
+        bmap = {}
+        used_it = {}
+        border = []
+        bbud = {}
+        for t in o.payment_schedule:
+            bn = t.get("sbi_building") or ""
+            if bn and bn not in bbud:
+                border.append(bn)
+                bbud[bn] = frappe.utils.flt(t.get("sbi_building_budget"))
+        for bn in border:
+            best = None
+            bestd = 0
+            for it in msorder:
+                if it.name in used_it:
+                    continue
+                dd = abs(frappe.utils.flt(it.amount) - bbud[bn])
+                if best is None or dd < bestd:
+                    best = it
+                    bestd = dd
+            if best and bbud[bn] > 0 and bestd <= max(1000.0, bbud[bn] * 0.02):
+                bmap[bn] = best.name
+                used_it[best.name] = 1
+        tmpl_inv = frappe.call(MAKE_INV, source_name=oname)
+        tmpl = {}
+        for it in tmpl_inv.items:
+            if it.get(DETAIL) in msmap:
+                tmpl[it.get(DETAIL)] = it.as_dict()
+        lines = []
+        stages = []
+        portion_sum = 0.0
+        due = frappe.utils.nowdate()
+        for term in terms:
+            stage = term.get("sbi_stage") or term.payment_term or ("Milestone " + str(term.idx))
+            bn = term.get("sbi_building") or ""
+            label = (bn + " - " + stage) if bn else stage
+            stages.append(label)
+            portion_sum = portion_sum + frappe.utils.flt(term.invoice_portion)
+            if str(term.due_date or "") > due:
+                due = str(term.due_date)
+            head = frappe.utils.strip_html(term.description or "") or label
+            if bn and bn in bmap:
+                srcs = [msmap[bmap[bn]]]
+                pct = frappe.utils.flt(term.get("sbi_building_percent"))
+            else:
+                srcs = msorder
+                pct = frappe.utils.flt(term.get("sbi_ms_percent"))
+                if not pct:
+                    pct = frappe.utils.flt(term.invoice_portion) * tot / msn if msn else frappe.utils.flt(term.invoice_portion)
+            for src in srcs:
+                base = tmpl.get(src.name)
+                if not base:
+                    continue
+                d = {}
+                for k in base:
+                    if k not in ("name", "idx", "parent", "parentfield", "parenttype", "creation", "modified", "owner", "modified_by", "docstatus"):
+                        d[k] = base[k]
+                d["qty"] = src.qty
+                d["rate"] = round(frappe.utils.flt(src.rate) * pct / 100.0, 2)
+                d["price_list_rate"] = 0
+                d["discount_percentage"] = 0
+                d["discount_amount"] = 0
+                d["margin_rate_or_amount"] = 0
+                d["amount"] = d["qty"] * d["rate"]
+                d["stock_qty"] = d["qty"] * frappe.utils.flt(d.get("conversion_factor") or 1)
+                orig = frappe.utils.strip_html(src.description or "") or (src.item_name or "")
+                d["description"] = "<b>" + head.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</b>" + (("<br>" + orig.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")) if orig else "")
+                if KIND == "sales":
+                    d["sbi_project"] = prj
+                    d["sbi_stage"] = label[:140]
+                    d["sbi_payment_term"] = term.payment_term
+                    d["sbi_invoice_portion"] = pct
+                if cc:
+                    d["cost_center"] = cc
+                if d["rate"] > 0:
+                    lines.append(d)
+        if not lines:
             loose = sql("select name from `tab" + INV_DT + "` where docstatus < 2 and ifnull(sbi_source_payment_terms, '') in ('', '[]') and name in (select parent from `tab" +
                 INV_DT + " Item` where " + ("sales_order" if KIND == "sales" else "purchase_order") + "=%s)", oname)
             if loose:
                 frappe.throw("Nothing left to bill on this order: it is already invoiced by " + ", ".join([x[0] for x in loose]) +
                     ", made without a milestone. Link that invoice to its milestone on the orders page (Reload the page).")
             frappe.throw("Nothing left to bill on this order.")
-        inv.set("items", keep)
-        inv.sbi_stage = stage[:140]
+        if redo:
+            inv = frappe.get_doc(INV_DT, redo)
+            if inv.docstatus != 0:
+                frappe.throw(redo + " is already submitted. Cancel it first to make it again.")
+            if inv.get(SRC) != oname:
+                frappe.throw(redo + " is not a bill of " + oname + ".")
+        else:
+            inv = tmpl_inv
+        inv.set("items", [])
+        for d in lines:
+            inv.append("items", d)
+        inv.sbi_stage = ", ".join(stages)[:140]
         inv.set(SRC, oname)
-        inv.sbi_source_payment_terms = json.dumps([row])
+        inv.sbi_source_payment_terms = json.dumps([t.name for t in terms])
         if KIND == "sales":
-            inv.sbi_milestone_portion = frappe.utils.flt(term.invoice_portion)
-        due = str(term.due_date or frappe.utils.nowdate())
-        if due < frappe.utils.nowdate():
-            due = frappe.utils.nowdate()
+            inv.sbi_milestone_portion = portion_sum
         if prj:
             inv.project = prj
         if cc:
-            for it in inv.items:
-                it.cost_center = cc
             for tx in inv.get("taxes") or []:
                 tx.cost_center = cc
         inv.payment_terms_template = None
         inv.set("payment_schedule", [])
+        if due < frappe.utils.nowdate():
+            due = frappe.utils.nowdate()
         inv.due_date = due
-        insert_free_name(inv)
-        out = {"name": inv.name, "doctype": INV_DT}
+        if redo:
+            inv.save(ignore_permissions=True)
+        else:
+            insert_free_name(inv)
+        out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
     done = True
 
 if act == "nonms_bill":
@@ -4164,7 +4243,14 @@ a.pill.red { cursor: pointer; }
 .mst tr.dragover td { box-shadow: inset 0 2px 0 var(--red, #c8102e); }
 .mst td:first-child.drag + td { color: var(--text-muted); width: 24px; }
 .card.ms-pend { border: 1px dashed #d97706; background: #fffbeb; cursor: pointer; }
-.hpill.pend { background: #fef3c7; color: #92400e; border-color: #fcd34d; }'''
+.hpill.pend { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+/* milestone cards: pick several stages for one invoice; rebuild a draft */
+.card.ms { position: relative; }
+.card.ms .mspk { position: absolute; top: 8px; right: 10px; font-size: 12px; color: var(--text-muted); display: flex; gap: 4px; align-items: center; cursor: pointer; }
+.card.ms .mspk input { width: 16px; height: 16px; accent-color: #c8102e; cursor: pointer; }
+.card.ms.picked { outline: 2px solid #c8102e; background: #fff5f6; }
+.card.ms .msredo { display: inline-block; margin-top: 6px; font-size: 12px; color: #c8102e; }
+#ms-selbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid #c8102e; border-radius: 10px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -5090,10 +5176,12 @@ async function viewOrders(p, kind, mode) {
 					data-kind="${kind}" data-o="${esc(o.name)}" data-row="${esc(t.row_name)}" data-p="${esc(p.name)}">
 				<div class="n">${g.name ? g.terms.indexOf(t) + 1 : t.idx}. ${esc(t.stage || t.payment_term || t.description)}</div>
 				<div class="c">${g.name ? Math.round(Number(t.building_pct) * 100) / 100 + "% of the building" : t.pct + "% of MS work"}</div>
-				${g.name && (t.description || "").indexOf("of the building) - ") > 0 ? `<div class="c muted">${esc(t.description.slice(t.description.indexOf("of the building) - ") + 19))}</div>` : ""}
+				${msOwnDesc(t) ? `<div class="c muted">${esc(msOwnDesc(t))}</div>` : ""}
 				<div class="f"><b>${money(t.amount)}</b><span>before GST</span></div>
 				<div class="f">${state}<span>${inv ? esc(inv) : "click to create"}</span></div>
 				${t.received ? `<div class="c">received ${money(t.received)}</div>` : ""}
+				${!inv && kind === "sales" ? `<label class="mspk" title="Pick several stages to bill them in one invoice"><input type="checkbox" class="ms-pick" data-o="${esc(o.name)}" data-row="${esc(t.row_name)}" data-amt="${Number(t.amount || 0)}" data-p="${esc(p.name)}"> pick</label>` : ""}
+				${t.draft_invoice && !t.invoice && kind === "sales" ? `<a class="msredo" data-act="ms-redo" data-o="${esc(o.name)}" data-name="${esc(t.draft_invoice)}" data-p="${esc(p.name)}" title="Make this draft again with only its own stage, building and description">↻ Rebuild draft</a>` : ""}
 			</div>`;
 		});
 		h += `</div>`;
@@ -5113,6 +5201,48 @@ async function viewOrders(p, kind, mode) {
 	showView(h);
 }
 
+// the description the user typed for a stage (Lite ERP adds "30% of the building" / "% of milestone work" in front)
+function msOwnDesc(t) {
+	const d = t.description || "";
+	let i = d.indexOf("of the building) - ");
+	if (i > 0) return d.slice(i + 19);
+	i = d.indexOf("% of milestone work - ");
+	if (i > 0) { const rest = d.slice(i + 22), nm = t.stage || ""; return nm && rest.indexOf(nm + " - ") === 0 ? rest.slice(nm.length + 3) : ""; }
+	return "";
+}
+// several stages picked: one invoice for all of them
+function msPickBar() {
+	const picks = [...R.querySelectorAll(".ms-pick:checked")];
+	let bar = q("#ms-selbar");
+	if (!picks.length) { if (bar) bar.remove(); return; }
+	if (!bar) { bar = document.createElement("div"); bar.id = "ms-selbar"; q("#view").appendChild(bar); }
+	const tot = picks.reduce((a, x) => a + Number(x.dataset.amt || 0), 0);
+	bar.innerHTML = `<b>${picks.length} stage(s) picked</b> · ${money(tot)} before GST · ${esc(picks[0].dataset.o)}
+		<button class="btn pri" data-act="ms-bill-picked">Make one invoice</button><button class="btn" data-act="ms-pick-clear">Clear</button>`;
+}
+async function msBillPicked() {
+	const picks = [...R.querySelectorAll(".ms-pick:checked")];
+	if (!picks.length) return;
+	const o = picks[0].dataset.o, pn = picks[0].dataset.p, p = findProject(pn);
+	frappe.dom.freeze(__("Making the bill…"));
+	try {
+		const r = await call("ms_bill", { kind: "sales", order: o, rows: JSON.stringify(picks.map((x) => x.dataset.row)), project: pn });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("{0} made for {1} stage(s)", [r.name, picks.length]), indicator: "green" }, 6);
+		frameForm(r.doctype, r.name, ordersBack(p, "sales", "ms"));
+	} catch (e) { frappe.dom.unfreeze(); }
+}
+async function msRedo(el) {
+	const p = findProject(el.dataset.p);
+	if (!(await askP(__("Make draft {0} again? Its lines are replaced: only its own stage(s) – building, stage and description – with the amount of that stage.", [esc(el.dataset.name)])))) return;
+	frappe.dom.freeze(__("Making the bill again…"));
+	try {
+		const r = await call("ms_bill", { kind: "sales", order: el.dataset.o, redo: el.dataset.name, project: el.dataset.p || "" });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("{0} made again", [r.name]), indicator: "green" }, 5);
+		frameForm(r.doctype, r.name, ordersBack(p, "sales", "ms"));
+	} catch (e) { frappe.dom.unfreeze(); }
+}
 async function orderBill(el, act) {
 	const p = findProject(el.dataset.p);
 	const kind = el.dataset.kind;
@@ -8628,6 +8758,16 @@ window.addEventListener("beforeunload", (e) => { if (boqDirty()) { e.preventDefa
 
 // ------------------------------------------------------------------ events
 R.addEventListener("click", async (e) => {
+	if (e.target.closest && e.target.closest(".mspk")) {
+		// picking a stage does not open it; stages of one order only
+		const cb = e.target.closest(".mspk").querySelector(".ms-pick");
+		if (e.target !== cb) return;
+		if (cb.checked) R.querySelectorAll(".ms-pick:checked").forEach((x) => { if (x.dataset.o !== cb.dataset.o) x.checked = false; });
+		cb.closest(".card").classList.toggle("picked", cb.checked);
+		R.querySelectorAll(".ms-pick").forEach((x) => x.closest(".card").classList.toggle("picked", x.checked));
+		msPickBar();
+		return;
+	}
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	const m = e.target.closest(".m-btn");
 	if (m && window.matchMedia("(hover: none)").matches && m.parentElement.querySelector(".m-sub")) {
@@ -8670,6 +8810,9 @@ R.addEventListener("click", async (e) => {
 	}
 	else if (a === "go") go(el.dataset.go, S.menu);
 	else if (a === "o-bill") orderBill(el, "ms_bill");
+	else if (a === "ms-bill-picked") msBillPicked();
+	else if (a === "ms-pick-clear") { R.querySelectorAll(".ms-pick:checked").forEach((x) => { x.checked = false; x.closest(".card").classList.remove("picked"); }); msPickBar(); }
+	else if (a === "ms-redo") msRedo(el);
 	else if (a === "o-nonms") orderBill(el, "nonms_bill");
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);

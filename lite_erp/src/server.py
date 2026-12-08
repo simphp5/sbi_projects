@@ -2234,92 +2234,171 @@ if act == "orders":
     done = True
 
 if act == "ms_bill":
+    # one invoice for one milestone, or for several milestones of the same order picked together.
+    # A stage of a building is billed on that building's line of the order only, with the building, stage and description shown.
     oname = fd.get("order") or ""
-    row = fd.get("row") or ""
+    want_rows = json.loads(fd.get("rows") or "[]") or ([fd.get("row")] if fd.get("row") else [])
+    redo = fd.get("redo") or ""
+    if redo:
+        # make a draft bill again with the current layout: same milestones as it has now
+        want_rows = json.loads(frappe.db.get_value(INV_DT, redo, "sbi_source_payment_terms") or "[]") or want_rows
     o = frappe.get_doc(O_DT, oname)
     if o.docstatus != 1:
         frappe.throw(O_DT + " " + oname + " is not submitted yet. Open it and click Submit first.")
+    if not want_rows:
+        frappe.throw("Pick at least one milestone.")
     prj = order_project(o, project) if KIND == "sales" else (o.get("project") or "")
     cc = frappe.db.get_value("Project", prj, "cost_center") if prj else ""
-    term = None
+    terms = []
     for t in o.payment_schedule:
-        if t.name == row:
-            term = t
-    if not term:
-        frappe.throw("This milestone is no longer on " + oname + ".")
-    if term.payment_term == NON_MS_TERM:
-        frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
-    if (term.get("sbi_stage") or "") == MS_PENDING:
-        frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
-    have = sql("select name from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + row + "%"))
+        if t.name in want_rows:
+            terms.append(t)
+    if len(terms) != len(want_rows):
+        frappe.throw("A milestone is no longer on " + oname + ". Reload the page.")
+    for term in terms:
+        if term.payment_term == NON_MS_TERM:
+            frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
+        if (term.get("sbi_stage") or "") == MS_PENDING:
+            frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
+        terms.append(term)
+    have = None
+    for t in terms:
+        h = sql("select name, docstatus from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + t.name + "%"), as_dict=1)
+        if h and h[0].name != redo:
+            if len(terms) == 1 and not redo:
+                have = h[0].name
+            else:
+                frappe.throw("Stage " + ((t.get("sbi_building") + " - ") if t.get("sbi_building") else "") + (t.get("sbi_stage") or t.payment_term) +
+                    " is already in invoice " + h[0].name + ".")
     if have:
-        out = {"name": have[0][0], "doctype": INV_DT, "existing": 1}
+        out = {"name": have, "doctype": INV_DT, "existing": 1}
     else:
         msn = 0.0
         tot = 0.0
         msmap = {}
+        msorder = []
         for it in o.items:
             tot = tot + frappe.utils.flt(it.amount)
             if it.get("sbi_ms") is None or frappe.utils.cint(it.get("sbi_ms")) == 1:
                 msn = msn + frappe.utils.flt(it.amount)
                 msmap[it.name] = it
+                msorder.append(it)
         if not msmap:
             frappe.throw("This order has no MS lines to bill.")
-        pct = frappe.utils.flt(term.get("sbi_ms_percent"))
-        if not pct:
-            pct = frappe.utils.flt(term.invoice_portion) * tot / msn if msn else frappe.utils.flt(term.invoice_portion)
-        stage = term.get("sbi_stage") or term.description or term.payment_term or ("Milestone " + str(term.idx))
-        if term.get("sbi_building"):
-            stage = term.get("sbi_building") + " - " + stage
-        inv = frappe.call(MAKE_INV, source_name=oname)
-        keep = []
-        for it in inv.items:
-            src = msmap.get(it.get(DETAIL))
-            if not src:
-                continue
-            it.qty = src.qty
-            it.rate = round(frappe.utils.flt(src.rate) * pct / 100.0, 2)
-            it.price_list_rate = 0
-            it.discount_percentage = 0
-            it.discount_amount = 0
-            it.margin_rate_or_amount = 0
-            it.amount = it.qty * it.rate
-            it.stock_qty = it.qty * frappe.utils.flt(it.conversion_factor or 1)
-            if KIND == "sales":
-                it.sbi_project = prj
-                it.sbi_stage = stage[:140]
-                it.sbi_payment_term = term.payment_term
-                it.sbi_invoice_portion = pct
-            if it.rate > 0:
-                keep.append(it)
-        if not keep:
+        # which line of the order is which building: the MS line whose amount is nearest to the building budget (in order)
+        bmap = {}
+        used_it = {}
+        border = []
+        bbud = {}
+        for t in o.payment_schedule:
+            bn = t.get("sbi_building") or ""
+            if bn and bn not in bbud:
+                border.append(bn)
+                bbud[bn] = frappe.utils.flt(t.get("sbi_building_budget"))
+        for bn in border:
+            best = None
+            bestd = 0
+            for it in msorder:
+                if it.name in used_it:
+                    continue
+                dd = abs(frappe.utils.flt(it.amount) - bbud[bn])
+                if best is None or dd < bestd:
+                    best = it
+                    bestd = dd
+            if best and bbud[bn] > 0 and bestd <= max(1000.0, bbud[bn] * 0.02):
+                bmap[bn] = best.name
+                used_it[best.name] = 1
+        tmpl_inv = frappe.call(MAKE_INV, source_name=oname)
+        tmpl = {}
+        for it in tmpl_inv.items:
+            if it.get(DETAIL) in msmap:
+                tmpl[it.get(DETAIL)] = it.as_dict()
+        lines = []
+        stages = []
+        portion_sum = 0.0
+        due = frappe.utils.nowdate()
+        for term in terms:
+            stage = term.get("sbi_stage") or term.payment_term or ("Milestone " + str(term.idx))
+            bn = term.get("sbi_building") or ""
+            label = (bn + " - " + stage) if bn else stage
+            stages.append(label)
+            portion_sum = portion_sum + frappe.utils.flt(term.invoice_portion)
+            if str(term.due_date or "") > due:
+                due = str(term.due_date)
+            head = frappe.utils.strip_html(term.description or "") or label
+            if bn and bn in bmap:
+                srcs = [msmap[bmap[bn]]]
+                pct = frappe.utils.flt(term.get("sbi_building_percent"))
+            else:
+                srcs = msorder
+                pct = frappe.utils.flt(term.get("sbi_ms_percent"))
+                if not pct:
+                    pct = frappe.utils.flt(term.invoice_portion) * tot / msn if msn else frappe.utils.flt(term.invoice_portion)
+            for src in srcs:
+                base = tmpl.get(src.name)
+                if not base:
+                    continue
+                d = {}
+                for k in base:
+                    if k not in ("name", "idx", "parent", "parentfield", "parenttype", "creation", "modified", "owner", "modified_by", "docstatus"):
+                        d[k] = base[k]
+                d["qty"] = src.qty
+                d["rate"] = round(frappe.utils.flt(src.rate) * pct / 100.0, 2)
+                d["price_list_rate"] = 0
+                d["discount_percentage"] = 0
+                d["discount_amount"] = 0
+                d["margin_rate_or_amount"] = 0
+                d["amount"] = d["qty"] * d["rate"]
+                d["stock_qty"] = d["qty"] * frappe.utils.flt(d.get("conversion_factor") or 1)
+                orig = frappe.utils.strip_html(src.description or "") or (src.item_name or "")
+                d["description"] = "<b>" + head.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</b>" + (("<br>" + orig.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")) if orig else "")
+                if KIND == "sales":
+                    d["sbi_project"] = prj
+                    d["sbi_stage"] = label[:140]
+                    d["sbi_payment_term"] = term.payment_term
+                    d["sbi_invoice_portion"] = pct
+                if cc:
+                    d["cost_center"] = cc
+                if d["rate"] > 0:
+                    lines.append(d)
+        if not lines:
             loose = sql("select name from `tab" + INV_DT + "` where docstatus < 2 and ifnull(sbi_source_payment_terms, '') in ('', '[]') and name in (select parent from `tab" +
                 INV_DT + " Item` where " + ("sales_order" if KIND == "sales" else "purchase_order") + "=%s)", oname)
             if loose:
                 frappe.throw("Nothing left to bill on this order: it is already invoiced by " + ", ".join([x[0] for x in loose]) +
                     ", made without a milestone. Link that invoice to its milestone on the orders page (Reload the page).")
             frappe.throw("Nothing left to bill on this order.")
-        inv.set("items", keep)
-        inv.sbi_stage = stage[:140]
+        if redo:
+            inv = frappe.get_doc(INV_DT, redo)
+            if inv.docstatus != 0:
+                frappe.throw(redo + " is already submitted. Cancel it first to make it again.")
+            if inv.get(SRC) != oname:
+                frappe.throw(redo + " is not a bill of " + oname + ".")
+        else:
+            inv = tmpl_inv
+        inv.set("items", [])
+        for d in lines:
+            inv.append("items", d)
+        inv.sbi_stage = ", ".join(stages)[:140]
         inv.set(SRC, oname)
-        inv.sbi_source_payment_terms = json.dumps([row])
+        inv.sbi_source_payment_terms = json.dumps([t.name for t in terms])
         if KIND == "sales":
-            inv.sbi_milestone_portion = frappe.utils.flt(term.invoice_portion)
-        due = str(term.due_date or frappe.utils.nowdate())
-        if due < frappe.utils.nowdate():
-            due = frappe.utils.nowdate()
+            inv.sbi_milestone_portion = portion_sum
         if prj:
             inv.project = prj
         if cc:
-            for it in inv.items:
-                it.cost_center = cc
             for tx in inv.get("taxes") or []:
                 tx.cost_center = cc
         inv.payment_terms_template = None
         inv.set("payment_schedule", [])
+        if due < frappe.utils.nowdate():
+            due = frappe.utils.nowdate()
         inv.due_date = due
-        insert_free_name(inv)
-        out = {"name": inv.name, "doctype": INV_DT}
+        if redo:
+            inv.save(ignore_permissions=True)
+        else:
+            insert_free_name(inv)
+        out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
     done = True
 
 if act == "nonms_bill":
