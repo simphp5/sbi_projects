@@ -64,9 +64,9 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["project_so", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
+    "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
@@ -1557,9 +1557,20 @@ UOM_ALIAS = {"sqft": "Square Foot", "sq.ft": "Square Foot", "sq ft": "Square Foo
     "mtr": "Meter", "m": "Meter", "no": "Nos", "nos.": "Nos", "no.": "Nos", "each": "Nos", "kgs": "Kg", "mt": "Metric Ton", "ton": "Tonne",
     "tons": "Tonne", "ls": "Lump Sum", "l.s": "Lump Sum", "lumpsum": "Lump Sum", "job": "Lump Sum"}
 
+# one sales order per project: the project's sales order (draft or submitted), if any
+SO_ONE_SQL = """select name, customer, ifnull(customer_name, customer) customer_name, status, docstatus, base_grand_total grand_total, transaction_date
+    from `tabSales Order` where docstatus < 2 and (project=%s or name in (select sales_order from `tabProject` where name=%s)) order by creation"""
+if act == "project_so":
+    if not project:
+        frappe.throw("Pick a project.")
+    out = {"orders": sql(SO_ONE_SQL, (project, project), as_dict=1)}
+    done = True
+
 if act == "order_setup":
     if not project:
         frappe.throw("Pick a project.")
+    if KIND == "sales":
+        out["existing"] = sql(SO_ONE_SQL, (project, project), as_dict=1)
     pr = frappe.db.get_value("Project", project, ["customer", "company", "sbi_contract_value"], as_dict=1) or {}
     pco = pr.get("company") or company
     out["company"] = pco
@@ -1638,6 +1649,10 @@ if act == "order_setup":
 if act == "order_create":
     if not project:
         frappe.throw("Pick a project.")
+    if KIND == "sales":
+        so_have = sql(SO_ONE_SQL, (project, project), as_dict=1)
+        if so_have:
+            frappe.throw("This project already has sales order " + so_have[0].name + ". A project has one sales order – open it instead.")
     pr = frappe.db.get_value("Project", project, ["customer", "company", "sales_order", "project_name"], as_dict=1) or {}
     pco = pr.get("company") or company
     party = fd.get("party") or ""
@@ -4576,7 +4591,7 @@ async function viewOrders(p, kind, mode) {
 		<div class="bar"><div class="seg">
 			<a class="${mode !== "nonms" ? "on" : ""}" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Milestone (MS) bills</a>
 			<a class="${mode === "nonms" ? "on" : ""}" data-act="o-mode" data-kind="${kind}" data-mode="nonms" data-p="${esc(p.name)}">Non-MS bills</a></div>
-			<button class="btn" data-act="o-new" data-kind="${kind}" data-p="${esc(p.name)}">＋ New ${k.word}</button></div>`;
+			${kind === "sales" && orders.length ? "" : `<button class="btn" data-act="o-new" data-kind="${kind}" data-p="${esc(p.name)}">＋ New ${k.word}</button>`}</div>`;
 	if (!orders.length) {
 		h += `<div class="box msempty"><div class="ico">🧾</div><h3>This project has no ${k.word} yet</h3>
 			<div class="muted">Make the ${k.word} once: one line per item with area, unit, cost per unit, and <b>MS</b> Yes / No.<br>
@@ -5138,6 +5153,12 @@ async function viewOrderForm(p, kind) {
 	crumbs([[k.title, () => go(k.msKey, k.menu)], [pLabel(p), () => viewOrders(p, kind, "ms")], ["New " + k.word, null]]);
 	loading();
 	const d = await call("order_setup", { kind: kind, project: p.name });
+	if (kind === "sales" && (d.existing || []).length) {
+		// a project has one sales order: show it instead of making another
+		const ex = d.existing[0];
+		frappe.show_alert({ message: __("This project already has sales order {0}. Opening it.", [ex.name]), indicator: "blue" }, 6);
+		return viewOrders(p, "sales", "ms");
+	}
 	const noMs = kind === "purchase";
 	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [], lump: false, noMs: noMs };
 	const draft = olDraftGet(kind, p.name);
@@ -5734,6 +5755,22 @@ async function viewProjects() {
 	});
 }
 
+// project page: the project's one sales order, or "New sales order" when it has none
+async function projectSoCard(p) {
+	const c = q("#p-so-card");
+	if (!c) return;
+	let so = null;
+	try { so = ((await call("project_so", { project: p.name })).orders || [])[0] || null; } catch (e) { /* ignore */ }
+	if (!q("#p-so-card")) return;
+	if (so) {
+		c.dataset.act = "open";
+		c.dataset.dt = "Sales Order";
+		c.dataset.name = so.name;
+		c.innerHTML = `<div class="n">Sales order ${esc(so.name)}</div><div class="c">${esc(so.customer_name || so.customer || "")} · ${money(so.grand_total)} · ${so.docstatus === 0 ? "Draft – open and submit" : esc(so.status || "")}</div>`;
+	} else {
+		c.innerHTML = `<div class="n">New sales order</div><div class="c">Lines with area, rate and MS Yes / No</div>`;
+	}
+}
 async function viewProject(name) {
 	S.here = () => viewProject(name);
 	saveNav({ v: "project", name: name });
@@ -5753,7 +5790,7 @@ async function viewProject(name) {
 			<div class="tile"><div class="l">Cash with site</div><div class="v ${p.cash_balance < 0 ? "neg" : ""}">${money(p.cash_balance)}</div></div>
 			<div class="tile"><div class="l">Billed − spent</div><div class="v ${margin < 0 ? "neg" : ""}">${money(margin)}</div></div></div>
 		<div class="cards">
-			<div class="card" data-act="p-so" data-p="${esc(p.name)}"><div class="n">New sales order</div><div class="c">Lines with area, rate and MS Yes / No</div></div>
+			<div class="card" data-act="p-so" data-p="${esc(p.name)}" id="p-so-card"><div class="n">Sales order</div><div class="c">checking…</div></div>
 			<div class="card" data-act="p-bill" data-p="${esc(p.name)}"><div class="n">Bill a milestone</div><div class="c">Sales invoice from the order’s milestones</div></div>
 			<div class="card" data-act="p-po" data-p="${esc(p.name)}"><div class="n">New purchase order</div><div class="c">Supplier / subcontractor order with MS lines</div></div>
 			<div class="card" data-act="p-buy" data-p="${esc(p.name)}"><div class="n">Purchase from BOQ</div><div class="c">Stage → items not yet bought</div></div>
@@ -5763,6 +5800,7 @@ async function viewProject(name) {
 		<div class="box"><h3>CRM for this project <a class="muted" data-act="crm-proj" data-p="${esc(p.name)}">CRM board ›</a></h3>
 			${mkChips("Project", { name: p.name, project: p.name, customer: p.customer || "", project_name: pLabel(p) })}
 			<div id="p-crm" class="muted">Loading…</div></div>`);
+	projectSoCard(p);
 	if (S.areas && S.scope !== "all" && S.areas.indexOf("crm") < 0) { const b = q("#p-crm"); if (b) b.closest(".box").remove(); return; }
 	try {
 		const d = await call("crm_board", { project: p.name, show: "all" });
@@ -6720,6 +6758,15 @@ async function crmMake(el) {
 	const back = [["CRM", () => go("crm", "crm")]];
 	const company = S.company || "";
 	const key = src + ">" + t;
+	if (t === "Sales Order" && proj) {
+		// a project has one sales order: open it instead of making another
+		let ex = null;
+		try { ex = ((await call("project_so", { project: proj })).orders || [])[0] || null; } catch (e) { /* ignore */ }
+		if (ex) {
+			frappe.show_alert({ message: __("This project already has sales order {0}. Opening it.", [ex.name]), indicator: "blue" }, 6);
+			return frameForm("Sales Order", ex.name, back);
+		}
+	}
 	if (key === "Quotation>Sales Order" && Number(el.dataset.ds) !== 1) {
 		frappe.msgprint(__("Submit the quotation first (open it and press Submit), then make the sales order."));
 		return frameForm("Quotation", name, back);

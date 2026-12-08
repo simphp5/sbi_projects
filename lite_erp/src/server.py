@@ -38,9 +38,9 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["project_so", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
+    "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
@@ -1531,9 +1531,20 @@ UOM_ALIAS = {"sqft": "Square Foot", "sq.ft": "Square Foot", "sq ft": "Square Foo
     "mtr": "Meter", "m": "Meter", "no": "Nos", "nos.": "Nos", "no.": "Nos", "each": "Nos", "kgs": "Kg", "mt": "Metric Ton", "ton": "Tonne",
     "tons": "Tonne", "ls": "Lump Sum", "l.s": "Lump Sum", "lumpsum": "Lump Sum", "job": "Lump Sum"}
 
+# one sales order per project: the project's sales order (draft or submitted), if any
+SO_ONE_SQL = """select name, customer, ifnull(customer_name, customer) customer_name, status, docstatus, base_grand_total grand_total, transaction_date
+    from `tabSales Order` where docstatus < 2 and (project=%s or name in (select sales_order from `tabProject` where name=%s)) order by creation"""
+if act == "project_so":
+    if not project:
+        frappe.throw("Pick a project.")
+    out = {"orders": sql(SO_ONE_SQL, (project, project), as_dict=1)}
+    done = True
+
 if act == "order_setup":
     if not project:
         frappe.throw("Pick a project.")
+    if KIND == "sales":
+        out["existing"] = sql(SO_ONE_SQL, (project, project), as_dict=1)
     pr = frappe.db.get_value("Project", project, ["customer", "company", "sbi_contract_value"], as_dict=1) or {}
     pco = pr.get("company") or company
     out["company"] = pco
@@ -1612,6 +1623,10 @@ if act == "order_setup":
 if act == "order_create":
     if not project:
         frappe.throw("Pick a project.")
+    if KIND == "sales":
+        so_have = sql(SO_ONE_SQL, (project, project), as_dict=1)
+        if so_have:
+            frappe.throw("This project already has sales order " + so_have[0].name + ". A project has one sales order – open it instead.")
     pr = frappe.db.get_value("Project", project, ["customer", "company", "sales_order", "project_name"], as_dict=1) or {}
     pco = pr.get("company") or company
     party = fd.get("party") or ""
