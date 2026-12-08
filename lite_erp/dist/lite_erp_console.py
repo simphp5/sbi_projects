@@ -1311,11 +1311,16 @@ if act in ("party_gst", "party_new", "party_gstin"):
     # pick the matching tax template: in-state (CGST + SGST) or out-of-state (IGST)
     want = "in" if same else "out"
     sugg = ""
-    for t in frappe.get_all(TAX_DT, filters={"company": pco, "disabled": 0}, fields=["name", "tax_category"]):
-        tag = ((t.tax_category or "") + " " + t.name).lower().replace("-", " ")
+    for t in frappe.get_all(TAX_DT, filters={"company": pco, "disabled": 0}, fields=["name", "tax_category"], order_by="name asc"):
+        tag = " " + ((t.tax_category or "") + " " + t.name).lower().replace("-", " ") + " "
+        # never pick reverse charge, SEZ, export or nil templates by itself
+        if " rcm " in tag or "reverse" in tag or " sez " in tag or "export" in tag or " nil " in tag or "exempt" in tag:
+            continue
+        if sugg:
+            continue
         if want == "in" and ("in state" in tag or "intra" in tag):
             sugg = t.name
-        if want == "out" and ("out state" in tag or "inter" in tag or "out of state" in tag):
+        if want == "out" and ("out state" in tag or "inter state" in tag or "out of state" in tag):
             sugg = t.name
     out = {"party": party, "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
         "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else ""}
