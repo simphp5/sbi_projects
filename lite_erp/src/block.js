@@ -725,6 +725,7 @@ async function restoreNav(n) {
 		if (n.v === "order") return await viewOrderForm(findProject(n.p), n.kind);
 		if (n.v === "orders") return await viewOrders(findProject(n.p), n.kind, n.mode);
 		if (n.v === "po") return await viewPo(findProject(n.p));
+		if (n.v === "msedit") return await viewMsEdit(findProject(n.p), n.o);
 		if (n.v === "po-tally") return await viewTallySend();
 		if (n.v === "project") return await viewProject(n.name);
 		if (n.v === "crm") return await viewCrm(n.project || "");
@@ -854,7 +855,8 @@ async function viewOrders(p, kind, mode) {
 	orders.forEach((o) => {
 		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · ${o.ms_count ? `milestones billed <b>${o.ms_billed} of ${o.ms_count}</b> · ` : ""}invoiced ${Math.round(o.per_billed || 0)}%</span>
 			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a>
-			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a></h3>
+			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a>
+			${kind === "sales" && o.ms_net ? `<a class="hpill" data-act="o-msedit" data-o="${esc(o.name)}" data-p="${esc(p.name)}" title="Change stages, % and dates, or split them by building">✎ Edit milestones</a>` : ""}</h3>
 			<div class="chips"><span class="chip ms">MS work ${money(o.ms_net)}</span><span class="chip non">Non-MS ${money(o.non_net)}</span></div>`;
 		if (o.docstatus === 0) {
 			h += `<div class="box mswait"><div class="ico">⏳</div><div><b>${esc(o.name)} is waiting for your “Submit”.</b>
@@ -1727,11 +1729,11 @@ function bldRender() {
 			${b.stages.length ? `<table class="mst bst"><thead><tr><th>#</th><th>Stage name</th><th class="r">% of building</th><th class="r">Amount</th><th>Bill on date</th><th>Description (optional)</th><th></th></tr></thead><tbody>
 				${b.stages.map((st, si) => `<tr data-s="${si}"><td>${si + 1}</td>
 					<td><input class="ms-in s-name" list="ms-stages" value="${esc(st.name)}" placeholder="e.g. Foundation"></td>
-					<td class="r"><input class="ms-in s-pct q" type="number" min="0" max="100" step="0.01" value="${st.pct === "" || st.pct === undefined ? "" : esc(st.pct)}"></td>
+					<td class="r"><input class="ms-in s-pct q" type="number" min="0" max="100" step="0.01" value="${st.pct === "" || st.pct === undefined ? "" : esc(st.pct)}" ${st.locked ? "disabled" : ""}></td>
 					<td class="r s-amt">–</td>
-					<td><input class="ms-in s-date" type="date" min="${frappe.datetime.get_today()}" value="${esc(st.date || "")}"></td>
+					<td><input class="ms-in s-date" type="date" ${S.ms.edit ? "" : `min="${frappe.datetime.get_today()}"`} value="${esc(st.date || "")}" ${st.locked ? "disabled" : ""}></td>
 					<td><input class="ms-in s-desc" value="${esc(st.desc || "")}" placeholder="optional"></td>
-					<td><button class="btn sm ghost" data-act="s-del" data-b="${bi}" data-s="${si}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>` : ""}
+					<td>${st.locked ? `<span class="pill green" title="${esc(st.inv || "")}">🔒 billed</span>` : `<button class="btn sm ghost" data-act="s-del" data-b="${bi}" data-s="${si}" title="Remove">✕</button>`}</td></tr>`).join("")}</tbody></table>` : ""}
 			<div class="bar"><button class="btn sm" data-act="s-add" data-b="${bi}">＋ Add stage</button>
 				${b.stages.length ? `<button class="btn sm" data-act="s-eq" data-b="${bi}">Split 100% equally</button>` : ""}<span class="mstot b-tot"></span></div></div>`).join("") +
 		`<div class="bar"><button class="btn" data-act="b-add">＋ Add building</button><span id="bld-total" class="mstot"></span></div>`;
@@ -1783,8 +1785,9 @@ function bldAct(a, el) {
 	const B = S.ms.blds;
 	const bi = Number(el.dataset.b), b = B[bi];
 	if (a === "b-add") B.push(bldBlank());
-	else if (a === "b-del") B.splice(bi, 1);
+	else if (a === "b-del") { if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages and cannot be removed.")); B.splice(bi, 1); }
 	else if (a === "b-make") {
+		if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages – add or remove stages one by one."));
 		const n = Math.max(1, Math.min(40, Number(R.querySelector(`#ms-bld .bld[data-b="${bi}"] .b-n`).value || 0)));
 		if (!n) return frappe.msgprint(__("Give the number of stages."));
 		const eq = Math.floor(10000 / n) / 100;
@@ -1798,6 +1801,7 @@ function bldAct(a, el) {
 	else if (a === "s-del") b.stages.splice(Number(el.dataset.s), 1);
 	else if (a === "s-eq") {
 		const n = b.stages.length, eq = Math.floor(10000 / n) / 100;
+		if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages – change the open stages by hand."));
 		b.stages.forEach((st, i) => (st.pct = i === n - 1 ? Math.round((100 - eq * (n - 1)) * 100) / 100 : eq));
 	}
 	bldRender();
@@ -1820,13 +1824,126 @@ function bldRows() {
 			if (!(Number(st.pct) > 0)) return { error: __("Step 3: {0} – {1} needs a %.", [esc(bn), esc(st.name)]) };
 			if (!st.date) return { error: __("Step 3: {0} – {1} needs a bill-on date.", [esc(bn), esc(st.name)]) };
 			tp += Number(st.pct);
-			rows.push({ building: bn, budget: Number(b.budget), name: st.name.trim(), percent: Number(st.pct), due_date: st.date, description: (st.desc || "").trim() });
+			rows.push({ row: st.row || "", building: bn, budget: Number(b.budget), name: st.name.trim(), percent: Number(st.pct), due_date: st.date, description: (st.desc || "").trim() });
 		}
 		if (Math.abs(tp - 100) > 0.01) return { error: __("Step 3: the stages of {0} add up to {1}% – they must make 100%.", [esc(bn), Math.round(tp * 100) / 100]) };
 	}
 	const tb = (S.ms.blds || []).reduce((a, b) => a + Number(b.budget || 0), 0);
 	if (Math.abs(tb - Number(S.ms.msNet || 0)) >= 1) return { error: __("Step 3: the building budgets ({0}) must add up to the MS work ({1}).", [money(tb), money(S.ms.msNet || 0)]) };
 	return { rows: rows };
+}
+
+// ---- edit the milestones of an existing sales order: one list, or stages by building (billed stages stay as they are)
+async function viewMsEdit(p, oname) {
+	S.here = () => viewMsEdit(p, oname);
+	saveNav({ v: "msedit", p: p.name, o: oname });
+	setMenu("sales");
+	crumbs([["Sales", () => go("sales", "sales")], [pLabel(p), () => viewOrders(p, "sales", "ms")], ["Edit milestones", null]]);
+	loading();
+	const d = await call("ms_get", { kind: "sales", order: oname });
+	const hasB = d.rows.some((r) => r.building);
+	S.ms = { p: p, kind: "sales", edit: oname, d: d, msNet: d.ms_net, rows: [], lines: [], bmode: false, blds: [],
+		erows: d.rows.map((r) => ({ row: r.row, name: r.name, pct: Math.round(r.pct * 10000) / 10000, date: r.due_date, desc: msDescOnly(r), billed: r.billed })) };
+	if (hasB) {
+		d.rows.forEach((r) => {
+			let b = S.ms.blds.find((x) => x.name === r.building);
+			if (!b) { b = { name: r.building, budget: r.budget || "", stages: [] }; S.ms.blds.push(b); }
+			b.stages.push({ row: r.row, name: r.name, pct: Math.round((r.bpct || 0) * 100) / 100, date: r.due_date, desc: msDescOnly(r), locked: !!r.billed, inv: r.billed });
+		});
+	}
+	showView(`<h2 class="t">Edit milestones · ${esc(oname)}</h2>
+		<div class="sub">${esc(d.party || "")} · MS work ${money(d.ms_net)}${d.non_net ? " · non-MS " + money(d.non_net) : ""}${d.docstatus === 1 ? " · submitted order" : " · draft order"}.
+			Stages that are already billed (🔒) keep their share; you can still rename them or add a description.</div>
+		<div class="fm" id="ms-box">
+			<div class="seg msmode"><a class="${hasB ? "" : "on"}" data-act="ms-mode" data-m="list">Stages only</a><a class="${hasB ? "on" : ""}" data-act="ms-mode" data-m="bld">Stages with building category</a></div>
+			<datalist id="ms-stages">${(d.stages || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>
+			<div id="ms-list" class="${hasB ? "hide" : ""}"></div>
+			<div id="ms-bld" class="${hasB ? "" : "hide"}"></div></div>
+		<div class="bar"><button class="btn pri big" data-act="mse-save">Save milestones</button>
+			<button class="btn" data-act="o-mode" data-kind="sales" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>`);
+	emsRender();
+	if (hasB) { S.ms.bmode = true; bldRender(); }
+}
+// the user's own description, without the text Lite ERP adds ("40% of the building", "of milestone work")
+function msDescOnly(r) {
+	const t = r.description || "";
+	let i = t.indexOf("of the building) - ");
+	if (i > 0) return t.slice(i + 19);
+	i = t.indexOf("% of milestone work - ");
+	if (i > 0) { const rest = t.slice(i + 22); const j = rest.indexOf(" - "); return j > 0 && rest.slice(0, j) === r.name ? rest.slice(j + 3) : ""; }
+	return "";
+}
+function emsRender() {
+	const box = q("#ms-list");
+	if (!box) return;
+	const R2 = S.ms.erows;
+	box.innerHTML = `<table class="mst bst"><thead><tr><th>#</th><th>Stage name</th><th class="r">% of MS work</th><th class="r">Amount</th><th>Bill on date</th><th>Description (optional)</th><th></th></tr></thead><tbody>
+		${R2.map((r, i) => `<tr data-e="${i}"><td>${i + 1}</td>
+			<td><input class="ms-in e-name" list="ms-stages" value="${esc(r.name)}"></td>
+			<td class="r"><input class="ms-in e-pct q" type="number" min="0" max="100" step="0.01" value="${esc(r.pct)}" ${r.billed ? "disabled" : ""}></td>
+			<td class="r e-amt">–</td>
+			<td><input class="ms-in e-date" type="date" value="${esc(r.date || "")}" ${r.billed ? "disabled" : ""}></td>
+			<td><input class="ms-in e-desc" value="${esc(r.desc || "")}" placeholder="optional"></td>
+			<td>${r.billed ? `<span class="pill green" title="${esc(r.billed)}">🔒 billed</span>` : `<button class="btn sm ghost" data-act="e-del" data-i="${i}">✕</button>`}</td></tr>`).join("")}</tbody></table>
+		<div class="bar"><button class="btn sm" data-act="e-add">＋ Add stage</button><span id="e-total" class="mstot"></span></div>`;
+	emsTotals();
+}
+function emsRead() {
+	R.querySelectorAll("#ms-list tr[data-e]").forEach((tr) => {
+		const r = S.ms.erows[Number(tr.dataset.e)];
+		r.name = tr.querySelector(".e-name").value;
+		r.pct = tr.querySelector(".e-pct").value;
+		r.date = tr.querySelector(".e-date").value;
+		r.desc = tr.querySelector(".e-desc").value;
+	});
+}
+function emsTotals() {
+	let t = 0;
+	R.querySelectorAll("#ms-list tr[data-e]").forEach((tr) => {
+		const p = Number(tr.querySelector(".e-pct").value || 0);
+		t += p;
+		tr.querySelector(".e-amt").textContent = p ? money(S.ms.msNet * p / 100) : "–";
+	});
+	t = Math.round(t * 100) / 100;
+	const el = q("#e-total");
+	if (!el) return;
+	const okk = Math.abs(t - 100) < 0.01;
+	el.className = "mstot " + (okk ? "ok" : "bad");
+	el.textContent = okk ? `✔ Total 100% · ${money(S.ms.msNet)}` : `Total ${t}% – must be 100%`;
+}
+// switching between the two ways keeps the stages: one list ⇄ all in "Building 1"
+function msEditSwitch(m) {
+	if (m === "bld" && !S.ms.bmode) {
+		emsRead();
+		if (!(S.ms.blds || []).length) S.ms.blds = [{ name: "Building 1", budget: Math.round(S.ms.msNet * 100) / 100, stages: S.ms.erows.map((r) => ({ row: r.row, name: r.name, pct: r.pct, date: r.date, desc: r.desc, locked: !!r.billed, inv: r.billed })) }];
+	} else if (m === "list" && S.ms.bmode) {
+		bldRead();
+		const rows = [];
+		S.ms.blds.forEach((b) => b.stages.forEach((st) => rows.push({ row: st.row, name: st.name, pct: Math.round(Number(b.budget || 0) * Number(st.pct || 0) / (S.ms.msNet || 1) * 10000) / 10000, date: st.date, desc: st.desc, billed: st.inv || "" })));
+		S.ms.erows = rows;
+		emsRender();
+	}
+	bldSetMode(m);
+}
+async function msEditSave(btn) {
+	let rows;
+	if (S.ms.bmode) {
+		const br = bldRows();
+		if (br.error) return frappe.msgprint(br.error.replace("Step 3: ", ""));
+		rows = br.rows;
+	} else {
+		emsRead();
+		rows = S.ms.erows.map((r) => ({ row: r.row || "", name: (r.name || "").trim(), percent: Number(r.pct || 0), due_date: r.date, description: (r.desc || "").trim() }));
+		if (rows.some((r) => !r.name)) return frappe.msgprint(__("Every stage needs a name."));
+		const t = rows.reduce((a, r) => a + r.percent, 0);
+		if (Math.abs(t - 100) > 0.01) return frappe.msgprint(__("The stages add up to {0}% – they must make 100% of the MS work.", [Math.round(t * 100) / 100]));
+	}
+	btn.disabled = true;
+	try {
+		await call("ms_save", { kind: "sales", order: S.ms.edit, mode: S.ms.bmode ? "bld" : "list", rows: JSON.stringify(rows) });
+		frappe.show_alert({ message: __("Milestones of {0} saved", [S.ms.edit]), indicator: "green" }, 6);
+		viewOrders(S.ms.p, "sales", "ms");
+	} catch (e) { btn.disabled = false; }
 }
 
 async function orderSave(btn) {
@@ -2182,6 +2299,7 @@ async function projectSoCard(p) {
 		c.dataset.dt = "Sales Order";
 		c.dataset.name = so.name;
 		c.innerHTML = `<div class="n">Sales order ${esc(so.name)}</div><div class="c">${esc(so.customer_name || so.customer || "")} · ${money(so.grand_total)} · ${so.docstatus === 0 ? "Draft – open and submit" : esc(so.status || "")}</div>`;
+		if (!q("#p-ms-card")) c.insertAdjacentHTML("afterend", `<div class="card" id="p-ms-card" data-act="o-msedit" data-o="${esc(so.name)}" data-p="${esc(p.name)}"><div class="n">Edit milestones</div><div class="c">Stages, %, dates – or stages by building</div></div>`);
 	} else {
 		c.innerHTML = `<div class="n">New sales order</div><div class="c">Lines with area, rate and MS Yes / No</div>`;
 	}
@@ -4259,7 +4377,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
-	else if (a === "ms-mode") { if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
+	else if (a === "ms-mode") { if (S.ms && S.ms.edit) msEditSwitch(el.dataset.m); else if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
+	else if (a === "mse-save") msEditSave(el);
+	else if (a === "e-add") { emsRead(); S.ms.erows.push({ row: "", name: "", pct: "", date: frappe.datetime.add_days(frappe.datetime.get_today(), 30), desc: "" }); emsRender(); }
+	else if (a === "e-del") { emsRead(); S.ms.erows.splice(Number(el.dataset.i), 1); emsRender(); }
+	else if (a === "o-msedit") viewMsEdit(findProject(el.dataset.p), el.dataset.o);
 	else if (["b-add", "b-del", "b-make", "s-add", "s-del", "s-eq"].indexOf(a) >= 0) bldAct(a, el);
 	else if (a === "ms-link") {
 		const sel = el.parentElement.querySelector(".ml-row");
@@ -4513,6 +4635,7 @@ R.addEventListener("input", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
+	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
 	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }

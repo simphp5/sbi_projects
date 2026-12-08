@@ -38,7 +38,7 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["project_so", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
@@ -1882,6 +1882,190 @@ if act == "ms_link":
     ms_link_rows(INV_DT, iname, row, frappe.db.get_value("Payment Schedule", row, "sbi_stage") or frappe.db.get_value("Payment Schedule", row, "payment_term"),
         KIND == "sales" and ids == 1)
     out = {"ok": 1}
+    done = True
+
+# ================================================================== edit the milestones of an existing order (one list, or stages by building)
+if act in ("ms_get", "ms_save"):
+    oname = fd.get("order") or ""
+    if not oname or not frappe.db.exists(O_DT, oname):
+        frappe.throw("Order not found.")
+    so = frappe.get_doc(O_DT, oname)
+    if so.docstatus == 2:
+        frappe.throw(oname + " is cancelled.")
+    if not so.has_permission("write") and not so.has_permission("submit") and not ok:
+        frappe.throw("You cannot change " + oname + ".")
+    has_b = frappe.get_meta("Payment Schedule").has_field("sbi_building")
+    e_msn = 0.0
+    e_non = 0.0
+    for it in so.items:
+        if it.get("sbi_ms") is None or frappe.utils.cint(it.get("sbi_ms")) == 1:
+            e_msn = e_msn + frappe.utils.flt(it.amount)
+        else:
+            e_non = e_non + frappe.utils.flt(it.amount)
+    e_share = e_msn / (e_msn + e_non) if (e_msn + e_non) else 1
+    # rows that already have a bill (submitted or draft) are kept as they are
+    e_billed = {}
+    if frappe.get_meta(INV_DT).has_field("sbi_source_payment_terms"):
+        for x in sql("select name, docstatus, ifnull(sbi_source_payment_terms, '') terms from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2", oname, as_dict=1):
+            for ps in so.payment_schedule:
+                if ps.name in x.terms:
+                    e_billed[ps.name] = x.name + ("" if x.docstatus == 1 else " (draft)")
+    for ps in so.payment_schedule:
+        if frappe.utils.cint(ps.get("sbi_billed")) and ps.name not in e_billed:
+            e_billed[ps.name] = ps.get("sbi_sales_invoice") or "billed"
+
+if act == "ms_get":
+    rows = []
+    for ps in so.payment_schedule:
+        if ps.payment_term == NON_MS_TERM:
+            continue
+        pct = frappe.utils.flt(ps.get("sbi_ms_percent")) or (frappe.utils.flt(ps.invoice_portion) / e_share if e_share else frappe.utils.flt(ps.invoice_portion))
+        desc = ps.description or ""
+        rows.append({"row": ps.name, "idx": ps.idx, "name": ps.get("sbi_stage") or ps.payment_term or desc, "pct": round(pct, 4),
+            "building": ps.get("sbi_building") if has_b else "", "bpct": frappe.utils.flt(ps.get("sbi_building_percent")) if has_b else 0,
+            "budget": frappe.utils.flt(ps.get("sbi_building_budget")) if has_b else 0, "due_date": str(ps.due_date or ""),
+            "description": desc, "billed": e_billed.get(ps.name, "")})
+    out = {"order": oname, "docstatus": so.docstatus, "party": so.get(PARTY), "ms_net": e_msn, "non_net": e_non, "rows": rows,
+        "has_building": 1 if has_b else 0, "stages": frappe.get_all("Project Stage", pluck="name", order_by="sequence asc", limit_page_length=300)}
+    done = True
+
+if act == "ms_save":
+    mode = fd.get("mode") or "list"
+    if mode == "bld" and not has_b:
+        frappe.throw("Run the Lite ERP update once more (building fields are not set up).")
+    if e_msn <= 0:
+        frappe.throw(oname + " has no MS lines, so it has no milestones.")
+    want = json.loads(fd.get("rows") or "[]")
+    new = []
+    bseen = {}
+    border = []
+    for r in want:
+        nm = (r.get("name") or "").strip()[:100]
+        pc = frappe.utils.flt(r.get("percent"))
+        if not nm:
+            frappe.throw("Every stage needs a name.")
+        if pc <= 0:
+            frappe.throw(nm + ": the % must be more than 0.")
+        bn = ""
+        if mode == "bld":
+            bn = (r.get("building") or "").strip()[:60]
+            if not bn:
+                frappe.throw("Every building needs a name.")
+            if bn not in bseen:
+                bseen[bn] = {"budget": frappe.utils.flt(r.get("budget")), "sum": 0.0, "names": {}}
+                border.append(bn)
+            if bseen[bn]["budget"] <= 0:
+                frappe.throw(bn + ": give the building's budget.")
+            if nm.lower() in bseen[bn]["names"]:
+                frappe.throw(bn + ": stage " + nm + " is used twice.")
+            bseen[bn]["names"][nm.lower()] = 1
+            bseen[bn]["sum"] = bseen[bn]["sum"] + pc
+            mp = bseen[bn]["budget"] * pc / e_msn
+        else:
+            mp = pc
+        dd = str(r.get("due_date") or "")
+        if not dd:
+            frappe.throw(nm + ": give the bill-on date.")
+        new.append({"row": r.get("row") or "", "name": nm, "building": bn, "bpct": pc if bn else 0, "budget": bseen[bn]["budget"] if bn else 0,
+            "mp": mp, "due_date": dd, "desc": (r.get("description") or "").strip()[:240]})
+    if not new:
+        frappe.throw("Add at least one stage.")
+    if mode == "bld":
+        btot = 0.0
+        for bn in border:
+            if abs(bseen[bn]["sum"] - 100) > 0.01:
+                frappe.throw(bn + ": the stages add up to " + str(round(bseen[bn]["sum"], 2)) + "%. They must make 100% of the building.")
+            btot = btot + bseen[bn]["budget"]
+        if abs(btot - e_msn) > 1:
+            frappe.throw("The building budgets add up to " + frappe.utils.fmt_money(btot) + " but the MS work is " + frappe.utils.fmt_money(e_msn) + ". They must be equal.")
+    else:
+        stot = 0.0
+        for m in new:
+            stot = stot + m["mp"]
+        if abs(stot - 100) > 0.01:
+            frappe.throw("The milestones add up to " + str(round(stot, 2)) + "%. They must make 100% of the MS work.")
+    # billed rows must stay, with the same share of the work
+    keep_rows = {}
+    for m in new:
+        if m["row"]:
+            keep_rows[m["row"]] = m
+    for ps in so.payment_schedule:
+        if ps.name in e_billed:
+            m = keep_rows.get(ps.name)
+            if not m:
+                frappe.throw("Stage " + (ps.get("sbi_stage") or ps.payment_term) + " is already billed (" + e_billed[ps.name] + ") and cannot be removed.")
+            old = frappe.utils.flt(ps.get("sbi_ms_percent")) or (frappe.utils.flt(ps.invoice_portion) / e_share if e_share else 0)
+            if abs(old - m["mp"]) > 0.02:
+                frappe.throw("Stage " + m["name"] + " is already billed (" + e_billed[ps.name] + "): its share of the work cannot change.")
+    # one bill-on date per stage (ERPNext needs them different)
+    used = {}
+    for m in new:
+        while m["due_date"] in used:
+            m["due_date"] = str(frappe.utils.add_days(m["due_date"], 1))
+        used[m["due_date"]] = 1
+    nonrow = None
+    for ps in so.payment_schedule:
+        if ps.payment_term == NON_MS_TERM:
+            nonrow = ps
+    non_portion = frappe.utils.flt(nonrow.invoice_portion) if nonrow else 0.0
+    net = frappe.utils.flt(so.net_total)
+    oldmap = {}
+    for ps in so.payment_schedule:
+        oldmap[ps.name] = ps
+    rows_out = []
+    run = 0.0
+    for i in range(len(new)):
+        m = new[i]
+        portion = round(m["mp"] * e_share, 4) if i < len(new) - 1 else round(100 - non_portion - run, 4)
+        run = run + portion
+        pcs = m["bpct"] if m["building"] else m["mp"]
+        pct = str(int(pcs)) if pcs == int(pcs) else str(round(pcs, 2))
+        if m["building"]:
+            term = (m["building"] + " - " + m["name"])[:125] + " " + pct + "%"
+            mdesc = m["building"] + " - " + m["name"] + " (" + pct + "% of the building)" + ((" - " + m["desc"]) if m["desc"] else "")
+        else:
+            term = m["name"][:125] + " " + pct + "%"
+            mdesc = pct + "% of milestone work - " + m["name"] + ((" - " + m["desc"]) if m["desc"] else "")
+        if not frappe.db.exists("Project Stage", m["name"]):
+            top = frappe.db.sql("select max(ifnull(sequence, 0)) from `tabProject Stage`")[0][0] or 0
+            frappe.get_doc({"doctype": "Project Stage", "stage_name": m["name"], "is_active": 1, "sequence": int(top) + 1}).insert(ignore_permissions=True)
+        old = oldmap.get(m["row"])
+        if old and old.name in e_billed:
+            term = old.payment_term
+        if not frappe.db.exists("Payment Term", term):
+            frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": min(frappe.utils.flt(pcs), 100),
+                "due_date_based_on": "Day(s) after invoice date", "credit_days": 0, "description": mdesc[:140], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
+        amt = round(net * portion / 100.0, 2)
+        vals = {"payment_term": term, "due_date": m["due_date"], "invoice_portion": portion, "description": mdesc, "sbi_stage": m["name"],
+            "sbi_ms_percent": m["mp"], "payment_amount": amt, "base_payment_amount": amt}
+        if has_b:
+            vals["sbi_building"] = m["building"]
+            vals["sbi_building_percent"] = m["bpct"]
+            vals["sbi_building_budget"] = m["budget"]
+        if old:
+            paid = frappe.utils.flt(old.get("paid_amount"))
+            vals["outstanding"] = amt - paid
+            for k in vals:
+                old.set(k, vals[k])
+            rows_out.append(old)
+        else:
+            vals["outstanding"] = amt
+            vals["doctype"] = "Payment Schedule"
+            rows_out.append(vals)
+    if nonrow:
+        rows_out.append(nonrow)
+    so.set("payment_schedule", [])
+    for rr in rows_out:
+        so.append("payment_schedule", rr)
+    last = so.transaction_date
+    for rr in so.payment_schedule:
+        if str(rr.due_date) > str(last):
+            last = rr.due_date
+    if so.docstatus == 1:
+        so.flags.ignore_validate_update_after_submit = True
+    so.flags.ignore_permissions = True
+    so.save(ignore_permissions=True)
+    out = {"ok": 1, "rows": len(new)}
     done = True
 
 if act == "orders":

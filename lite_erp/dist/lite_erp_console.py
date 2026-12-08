@@ -64,7 +64,7 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["project_so", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
@@ -1908,6 +1908,190 @@ if act == "ms_link":
     ms_link_rows(INV_DT, iname, row, frappe.db.get_value("Payment Schedule", row, "sbi_stage") or frappe.db.get_value("Payment Schedule", row, "payment_term"),
         KIND == "sales" and ids == 1)
     out = {"ok": 1}
+    done = True
+
+# ================================================================== edit the milestones of an existing order (one list, or stages by building)
+if act in ("ms_get", "ms_save"):
+    oname = fd.get("order") or ""
+    if not oname or not frappe.db.exists(O_DT, oname):
+        frappe.throw("Order not found.")
+    so = frappe.get_doc(O_DT, oname)
+    if so.docstatus == 2:
+        frappe.throw(oname + " is cancelled.")
+    if not so.has_permission("write") and not so.has_permission("submit") and not ok:
+        frappe.throw("You cannot change " + oname + ".")
+    has_b = frappe.get_meta("Payment Schedule").has_field("sbi_building")
+    e_msn = 0.0
+    e_non = 0.0
+    for it in so.items:
+        if it.get("sbi_ms") is None or frappe.utils.cint(it.get("sbi_ms")) == 1:
+            e_msn = e_msn + frappe.utils.flt(it.amount)
+        else:
+            e_non = e_non + frappe.utils.flt(it.amount)
+    e_share = e_msn / (e_msn + e_non) if (e_msn + e_non) else 1
+    # rows that already have a bill (submitted or draft) are kept as they are
+    e_billed = {}
+    if frappe.get_meta(INV_DT).has_field("sbi_source_payment_terms"):
+        for x in sql("select name, docstatus, ifnull(sbi_source_payment_terms, '') terms from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2", oname, as_dict=1):
+            for ps in so.payment_schedule:
+                if ps.name in x.terms:
+                    e_billed[ps.name] = x.name + ("" if x.docstatus == 1 else " (draft)")
+    for ps in so.payment_schedule:
+        if frappe.utils.cint(ps.get("sbi_billed")) and ps.name not in e_billed:
+            e_billed[ps.name] = ps.get("sbi_sales_invoice") or "billed"
+
+if act == "ms_get":
+    rows = []
+    for ps in so.payment_schedule:
+        if ps.payment_term == NON_MS_TERM:
+            continue
+        pct = frappe.utils.flt(ps.get("sbi_ms_percent")) or (frappe.utils.flt(ps.invoice_portion) / e_share if e_share else frappe.utils.flt(ps.invoice_portion))
+        desc = ps.description or ""
+        rows.append({"row": ps.name, "idx": ps.idx, "name": ps.get("sbi_stage") or ps.payment_term or desc, "pct": round(pct, 4),
+            "building": ps.get("sbi_building") if has_b else "", "bpct": frappe.utils.flt(ps.get("sbi_building_percent")) if has_b else 0,
+            "budget": frappe.utils.flt(ps.get("sbi_building_budget")) if has_b else 0, "due_date": str(ps.due_date or ""),
+            "description": desc, "billed": e_billed.get(ps.name, "")})
+    out = {"order": oname, "docstatus": so.docstatus, "party": so.get(PARTY), "ms_net": e_msn, "non_net": e_non, "rows": rows,
+        "has_building": 1 if has_b else 0, "stages": frappe.get_all("Project Stage", pluck="name", order_by="sequence asc", limit_page_length=300)}
+    done = True
+
+if act == "ms_save":
+    mode = fd.get("mode") or "list"
+    if mode == "bld" and not has_b:
+        frappe.throw("Run the Lite ERP update once more (building fields are not set up).")
+    if e_msn <= 0:
+        frappe.throw(oname + " has no MS lines, so it has no milestones.")
+    want = json.loads(fd.get("rows") or "[]")
+    new = []
+    bseen = {}
+    border = []
+    for r in want:
+        nm = (r.get("name") or "").strip()[:100]
+        pc = frappe.utils.flt(r.get("percent"))
+        if not nm:
+            frappe.throw("Every stage needs a name.")
+        if pc <= 0:
+            frappe.throw(nm + ": the % must be more than 0.")
+        bn = ""
+        if mode == "bld":
+            bn = (r.get("building") or "").strip()[:60]
+            if not bn:
+                frappe.throw("Every building needs a name.")
+            if bn not in bseen:
+                bseen[bn] = {"budget": frappe.utils.flt(r.get("budget")), "sum": 0.0, "names": {}}
+                border.append(bn)
+            if bseen[bn]["budget"] <= 0:
+                frappe.throw(bn + ": give the building's budget.")
+            if nm.lower() in bseen[bn]["names"]:
+                frappe.throw(bn + ": stage " + nm + " is used twice.")
+            bseen[bn]["names"][nm.lower()] = 1
+            bseen[bn]["sum"] = bseen[bn]["sum"] + pc
+            mp = bseen[bn]["budget"] * pc / e_msn
+        else:
+            mp = pc
+        dd = str(r.get("due_date") or "")
+        if not dd:
+            frappe.throw(nm + ": give the bill-on date.")
+        new.append({"row": r.get("row") or "", "name": nm, "building": bn, "bpct": pc if bn else 0, "budget": bseen[bn]["budget"] if bn else 0,
+            "mp": mp, "due_date": dd, "desc": (r.get("description") or "").strip()[:240]})
+    if not new:
+        frappe.throw("Add at least one stage.")
+    if mode == "bld":
+        btot = 0.0
+        for bn in border:
+            if abs(bseen[bn]["sum"] - 100) > 0.01:
+                frappe.throw(bn + ": the stages add up to " + str(round(bseen[bn]["sum"], 2)) + "%. They must make 100% of the building.")
+            btot = btot + bseen[bn]["budget"]
+        if abs(btot - e_msn) > 1:
+            frappe.throw("The building budgets add up to " + frappe.utils.fmt_money(btot) + " but the MS work is " + frappe.utils.fmt_money(e_msn) + ". They must be equal.")
+    else:
+        stot = 0.0
+        for m in new:
+            stot = stot + m["mp"]
+        if abs(stot - 100) > 0.01:
+            frappe.throw("The milestones add up to " + str(round(stot, 2)) + "%. They must make 100% of the MS work.")
+    # billed rows must stay, with the same share of the work
+    keep_rows = {}
+    for m in new:
+        if m["row"]:
+            keep_rows[m["row"]] = m
+    for ps in so.payment_schedule:
+        if ps.name in e_billed:
+            m = keep_rows.get(ps.name)
+            if not m:
+                frappe.throw("Stage " + (ps.get("sbi_stage") or ps.payment_term) + " is already billed (" + e_billed[ps.name] + ") and cannot be removed.")
+            old = frappe.utils.flt(ps.get("sbi_ms_percent")) or (frappe.utils.flt(ps.invoice_portion) / e_share if e_share else 0)
+            if abs(old - m["mp"]) > 0.02:
+                frappe.throw("Stage " + m["name"] + " is already billed (" + e_billed[ps.name] + "): its share of the work cannot change.")
+    # one bill-on date per stage (ERPNext needs them different)
+    used = {}
+    for m in new:
+        while m["due_date"] in used:
+            m["due_date"] = str(frappe.utils.add_days(m["due_date"], 1))
+        used[m["due_date"]] = 1
+    nonrow = None
+    for ps in so.payment_schedule:
+        if ps.payment_term == NON_MS_TERM:
+            nonrow = ps
+    non_portion = frappe.utils.flt(nonrow.invoice_portion) if nonrow else 0.0
+    net = frappe.utils.flt(so.net_total)
+    oldmap = {}
+    for ps in so.payment_schedule:
+        oldmap[ps.name] = ps
+    rows_out = []
+    run = 0.0
+    for i in range(len(new)):
+        m = new[i]
+        portion = round(m["mp"] * e_share, 4) if i < len(new) - 1 else round(100 - non_portion - run, 4)
+        run = run + portion
+        pcs = m["bpct"] if m["building"] else m["mp"]
+        pct = str(int(pcs)) if pcs == int(pcs) else str(round(pcs, 2))
+        if m["building"]:
+            term = (m["building"] + " - " + m["name"])[:125] + " " + pct + "%"
+            mdesc = m["building"] + " - " + m["name"] + " (" + pct + "% of the building)" + ((" - " + m["desc"]) if m["desc"] else "")
+        else:
+            term = m["name"][:125] + " " + pct + "%"
+            mdesc = pct + "% of milestone work - " + m["name"] + ((" - " + m["desc"]) if m["desc"] else "")
+        if not frappe.db.exists("Project Stage", m["name"]):
+            top = frappe.db.sql("select max(ifnull(sequence, 0)) from `tabProject Stage`")[0][0] or 0
+            frappe.get_doc({"doctype": "Project Stage", "stage_name": m["name"], "is_active": 1, "sequence": int(top) + 1}).insert(ignore_permissions=True)
+        old = oldmap.get(m["row"])
+        if old and old.name in e_billed:
+            term = old.payment_term
+        if not frappe.db.exists("Payment Term", term):
+            frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": min(frappe.utils.flt(pcs), 100),
+                "due_date_based_on": "Day(s) after invoice date", "credit_days": 0, "description": mdesc[:140], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
+        amt = round(net * portion / 100.0, 2)
+        vals = {"payment_term": term, "due_date": m["due_date"], "invoice_portion": portion, "description": mdesc, "sbi_stage": m["name"],
+            "sbi_ms_percent": m["mp"], "payment_amount": amt, "base_payment_amount": amt}
+        if has_b:
+            vals["sbi_building"] = m["building"]
+            vals["sbi_building_percent"] = m["bpct"]
+            vals["sbi_building_budget"] = m["budget"]
+        if old:
+            paid = frappe.utils.flt(old.get("paid_amount"))
+            vals["outstanding"] = amt - paid
+            for k in vals:
+                old.set(k, vals[k])
+            rows_out.append(old)
+        else:
+            vals["outstanding"] = amt
+            vals["doctype"] = "Payment Schedule"
+            rows_out.append(vals)
+    if nonrow:
+        rows_out.append(nonrow)
+    so.set("payment_schedule", [])
+    for rr in rows_out:
+        so.append("payment_schedule", rr)
+    last = so.transaction_date
+    for rr in so.payment_schedule:
+        if str(rr.due_date) > str(last):
+            last = rr.due_date
+    if so.docstatus == 1:
+        so.flags.ignore_validate_update_after_submit = True
+    so.flags.ignore_permissions = True
+    so.save(ignore_permissions=True)
+    out = {"ok": 1, "rows": len(new)}
     done = True
 
 if act == "orders":
@@ -4629,6 +4813,7 @@ async function restoreNav(n) {
 		if (n.v === "order") return await viewOrderForm(findProject(n.p), n.kind);
 		if (n.v === "orders") return await viewOrders(findProject(n.p), n.kind, n.mode);
 		if (n.v === "po") return await viewPo(findProject(n.p));
+		if (n.v === "msedit") return await viewMsEdit(findProject(n.p), n.o);
 		if (n.v === "po-tally") return await viewTallySend();
 		if (n.v === "project") return await viewProject(n.name);
 		if (n.v === "crm") return await viewCrm(n.project || "");
@@ -4758,7 +4943,8 @@ async function viewOrders(p, kind, mode) {
 	orders.forEach((o) => {
 		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · ${o.ms_count ? `milestones billed <b>${o.ms_billed} of ${o.ms_count}</b> · ` : ""}invoiced ${Math.round(o.per_billed || 0)}%</span>
 			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a>
-			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a></h3>
+			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a>
+			${kind === "sales" && o.ms_net ? `<a class="hpill" data-act="o-msedit" data-o="${esc(o.name)}" data-p="${esc(p.name)}" title="Change stages, % and dates, or split them by building">✎ Edit milestones</a>` : ""}</h3>
 			<div class="chips"><span class="chip ms">MS work ${money(o.ms_net)}</span><span class="chip non">Non-MS ${money(o.non_net)}</span></div>`;
 		if (o.docstatus === 0) {
 			h += `<div class="box mswait"><div class="ico">⏳</div><div><b>${esc(o.name)} is waiting for your “Submit”.</b>
@@ -5631,11 +5817,11 @@ function bldRender() {
 			${b.stages.length ? `<table class="mst bst"><thead><tr><th>#</th><th>Stage name</th><th class="r">% of building</th><th class="r">Amount</th><th>Bill on date</th><th>Description (optional)</th><th></th></tr></thead><tbody>
 				${b.stages.map((st, si) => `<tr data-s="${si}"><td>${si + 1}</td>
 					<td><input class="ms-in s-name" list="ms-stages" value="${esc(st.name)}" placeholder="e.g. Foundation"></td>
-					<td class="r"><input class="ms-in s-pct q" type="number" min="0" max="100" step="0.01" value="${st.pct === "" || st.pct === undefined ? "" : esc(st.pct)}"></td>
+					<td class="r"><input class="ms-in s-pct q" type="number" min="0" max="100" step="0.01" value="${st.pct === "" || st.pct === undefined ? "" : esc(st.pct)}" ${st.locked ? "disabled" : ""}></td>
 					<td class="r s-amt">–</td>
-					<td><input class="ms-in s-date" type="date" min="${frappe.datetime.get_today()}" value="${esc(st.date || "")}"></td>
+					<td><input class="ms-in s-date" type="date" ${S.ms.edit ? "" : `min="${frappe.datetime.get_today()}"`} value="${esc(st.date || "")}" ${st.locked ? "disabled" : ""}></td>
 					<td><input class="ms-in s-desc" value="${esc(st.desc || "")}" placeholder="optional"></td>
-					<td><button class="btn sm ghost" data-act="s-del" data-b="${bi}" data-s="${si}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>` : ""}
+					<td>${st.locked ? `<span class="pill green" title="${esc(st.inv || "")}">🔒 billed</span>` : `<button class="btn sm ghost" data-act="s-del" data-b="${bi}" data-s="${si}" title="Remove">✕</button>`}</td></tr>`).join("")}</tbody></table>` : ""}
 			<div class="bar"><button class="btn sm" data-act="s-add" data-b="${bi}">＋ Add stage</button>
 				${b.stages.length ? `<button class="btn sm" data-act="s-eq" data-b="${bi}">Split 100% equally</button>` : ""}<span class="mstot b-tot"></span></div></div>`).join("") +
 		`<div class="bar"><button class="btn" data-act="b-add">＋ Add building</button><span id="bld-total" class="mstot"></span></div>`;
@@ -5687,8 +5873,9 @@ function bldAct(a, el) {
 	const B = S.ms.blds;
 	const bi = Number(el.dataset.b), b = B[bi];
 	if (a === "b-add") B.push(bldBlank());
-	else if (a === "b-del") B.splice(bi, 1);
+	else if (a === "b-del") { if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages and cannot be removed.")); B.splice(bi, 1); }
 	else if (a === "b-make") {
+		if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages – add or remove stages one by one."));
 		const n = Math.max(1, Math.min(40, Number(R.querySelector(`#ms-bld .bld[data-b="${bi}"] .b-n`).value || 0)));
 		if (!n) return frappe.msgprint(__("Give the number of stages."));
 		const eq = Math.floor(10000 / n) / 100;
@@ -5702,6 +5889,7 @@ function bldAct(a, el) {
 	else if (a === "s-del") b.stages.splice(Number(el.dataset.s), 1);
 	else if (a === "s-eq") {
 		const n = b.stages.length, eq = Math.floor(10000 / n) / 100;
+		if (b.stages.some((st) => st.locked)) return frappe.msgprint(__("This building has billed stages – change the open stages by hand."));
 		b.stages.forEach((st, i) => (st.pct = i === n - 1 ? Math.round((100 - eq * (n - 1)) * 100) / 100 : eq));
 	}
 	bldRender();
@@ -5724,13 +5912,126 @@ function bldRows() {
 			if (!(Number(st.pct) > 0)) return { error: __("Step 3: {0} – {1} needs a %.", [esc(bn), esc(st.name)]) };
 			if (!st.date) return { error: __("Step 3: {0} – {1} needs a bill-on date.", [esc(bn), esc(st.name)]) };
 			tp += Number(st.pct);
-			rows.push({ building: bn, budget: Number(b.budget), name: st.name.trim(), percent: Number(st.pct), due_date: st.date, description: (st.desc || "").trim() });
+			rows.push({ row: st.row || "", building: bn, budget: Number(b.budget), name: st.name.trim(), percent: Number(st.pct), due_date: st.date, description: (st.desc || "").trim() });
 		}
 		if (Math.abs(tp - 100) > 0.01) return { error: __("Step 3: the stages of {0} add up to {1}% – they must make 100%.", [esc(bn), Math.round(tp * 100) / 100]) };
 	}
 	const tb = (S.ms.blds || []).reduce((a, b) => a + Number(b.budget || 0), 0);
 	if (Math.abs(tb - Number(S.ms.msNet || 0)) >= 1) return { error: __("Step 3: the building budgets ({0}) must add up to the MS work ({1}).", [money(tb), money(S.ms.msNet || 0)]) };
 	return { rows: rows };
+}
+
+// ---- edit the milestones of an existing sales order: one list, or stages by building (billed stages stay as they are)
+async function viewMsEdit(p, oname) {
+	S.here = () => viewMsEdit(p, oname);
+	saveNav({ v: "msedit", p: p.name, o: oname });
+	setMenu("sales");
+	crumbs([["Sales", () => go("sales", "sales")], [pLabel(p), () => viewOrders(p, "sales", "ms")], ["Edit milestones", null]]);
+	loading();
+	const d = await call("ms_get", { kind: "sales", order: oname });
+	const hasB = d.rows.some((r) => r.building);
+	S.ms = { p: p, kind: "sales", edit: oname, d: d, msNet: d.ms_net, rows: [], lines: [], bmode: false, blds: [],
+		erows: d.rows.map((r) => ({ row: r.row, name: r.name, pct: Math.round(r.pct * 10000) / 10000, date: r.due_date, desc: msDescOnly(r), billed: r.billed })) };
+	if (hasB) {
+		d.rows.forEach((r) => {
+			let b = S.ms.blds.find((x) => x.name === r.building);
+			if (!b) { b = { name: r.building, budget: r.budget || "", stages: [] }; S.ms.blds.push(b); }
+			b.stages.push({ row: r.row, name: r.name, pct: Math.round((r.bpct || 0) * 100) / 100, date: r.due_date, desc: msDescOnly(r), locked: !!r.billed, inv: r.billed });
+		});
+	}
+	showView(`<h2 class="t">Edit milestones · ${esc(oname)}</h2>
+		<div class="sub">${esc(d.party || "")} · MS work ${money(d.ms_net)}${d.non_net ? " · non-MS " + money(d.non_net) : ""}${d.docstatus === 1 ? " · submitted order" : " · draft order"}.
+			Stages that are already billed (🔒) keep their share; you can still rename them or add a description.</div>
+		<div class="fm" id="ms-box">
+			<div class="seg msmode"><a class="${hasB ? "" : "on"}" data-act="ms-mode" data-m="list">Stages only</a><a class="${hasB ? "on" : ""}" data-act="ms-mode" data-m="bld">Stages with building category</a></div>
+			<datalist id="ms-stages">${(d.stages || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>
+			<div id="ms-list" class="${hasB ? "hide" : ""}"></div>
+			<div id="ms-bld" class="${hasB ? "" : "hide"}"></div></div>
+		<div class="bar"><button class="btn pri big" data-act="mse-save">Save milestones</button>
+			<button class="btn" data-act="o-mode" data-kind="sales" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>`);
+	emsRender();
+	if (hasB) { S.ms.bmode = true; bldRender(); }
+}
+// the user's own description, without the text Lite ERP adds ("40% of the building", "of milestone work")
+function msDescOnly(r) {
+	const t = r.description || "";
+	let i = t.indexOf("of the building) - ");
+	if (i > 0) return t.slice(i + 19);
+	i = t.indexOf("% of milestone work - ");
+	if (i > 0) { const rest = t.slice(i + 22); const j = rest.indexOf(" - "); return j > 0 && rest.slice(0, j) === r.name ? rest.slice(j + 3) : ""; }
+	return "";
+}
+function emsRender() {
+	const box = q("#ms-list");
+	if (!box) return;
+	const R2 = S.ms.erows;
+	box.innerHTML = `<table class="mst bst"><thead><tr><th>#</th><th>Stage name</th><th class="r">% of MS work</th><th class="r">Amount</th><th>Bill on date</th><th>Description (optional)</th><th></th></tr></thead><tbody>
+		${R2.map((r, i) => `<tr data-e="${i}"><td>${i + 1}</td>
+			<td><input class="ms-in e-name" list="ms-stages" value="${esc(r.name)}"></td>
+			<td class="r"><input class="ms-in e-pct q" type="number" min="0" max="100" step="0.01" value="${esc(r.pct)}" ${r.billed ? "disabled" : ""}></td>
+			<td class="r e-amt">–</td>
+			<td><input class="ms-in e-date" type="date" value="${esc(r.date || "")}" ${r.billed ? "disabled" : ""}></td>
+			<td><input class="ms-in e-desc" value="${esc(r.desc || "")}" placeholder="optional"></td>
+			<td>${r.billed ? `<span class="pill green" title="${esc(r.billed)}">🔒 billed</span>` : `<button class="btn sm ghost" data-act="e-del" data-i="${i}">✕</button>`}</td></tr>`).join("")}</tbody></table>
+		<div class="bar"><button class="btn sm" data-act="e-add">＋ Add stage</button><span id="e-total" class="mstot"></span></div>`;
+	emsTotals();
+}
+function emsRead() {
+	R.querySelectorAll("#ms-list tr[data-e]").forEach((tr) => {
+		const r = S.ms.erows[Number(tr.dataset.e)];
+		r.name = tr.querySelector(".e-name").value;
+		r.pct = tr.querySelector(".e-pct").value;
+		r.date = tr.querySelector(".e-date").value;
+		r.desc = tr.querySelector(".e-desc").value;
+	});
+}
+function emsTotals() {
+	let t = 0;
+	R.querySelectorAll("#ms-list tr[data-e]").forEach((tr) => {
+		const p = Number(tr.querySelector(".e-pct").value || 0);
+		t += p;
+		tr.querySelector(".e-amt").textContent = p ? money(S.ms.msNet * p / 100) : "–";
+	});
+	t = Math.round(t * 100) / 100;
+	const el = q("#e-total");
+	if (!el) return;
+	const okk = Math.abs(t - 100) < 0.01;
+	el.className = "mstot " + (okk ? "ok" : "bad");
+	el.textContent = okk ? `✔ Total 100% · ${money(S.ms.msNet)}` : `Total ${t}% – must be 100%`;
+}
+// switching between the two ways keeps the stages: one list ⇄ all in "Building 1"
+function msEditSwitch(m) {
+	if (m === "bld" && !S.ms.bmode) {
+		emsRead();
+		if (!(S.ms.blds || []).length) S.ms.blds = [{ name: "Building 1", budget: Math.round(S.ms.msNet * 100) / 100, stages: S.ms.erows.map((r) => ({ row: r.row, name: r.name, pct: r.pct, date: r.date, desc: r.desc, locked: !!r.billed, inv: r.billed })) }];
+	} else if (m === "list" && S.ms.bmode) {
+		bldRead();
+		const rows = [];
+		S.ms.blds.forEach((b) => b.stages.forEach((st) => rows.push({ row: st.row, name: st.name, pct: Math.round(Number(b.budget || 0) * Number(st.pct || 0) / (S.ms.msNet || 1) * 10000) / 10000, date: st.date, desc: st.desc, billed: st.inv || "" })));
+		S.ms.erows = rows;
+		emsRender();
+	}
+	bldSetMode(m);
+}
+async function msEditSave(btn) {
+	let rows;
+	if (S.ms.bmode) {
+		const br = bldRows();
+		if (br.error) return frappe.msgprint(br.error.replace("Step 3: ", ""));
+		rows = br.rows;
+	} else {
+		emsRead();
+		rows = S.ms.erows.map((r) => ({ row: r.row || "", name: (r.name || "").trim(), percent: Number(r.pct || 0), due_date: r.date, description: (r.desc || "").trim() }));
+		if (rows.some((r) => !r.name)) return frappe.msgprint(__("Every stage needs a name."));
+		const t = rows.reduce((a, r) => a + r.percent, 0);
+		if (Math.abs(t - 100) > 0.01) return frappe.msgprint(__("The stages add up to {0}% – they must make 100% of the MS work.", [Math.round(t * 100) / 100]));
+	}
+	btn.disabled = true;
+	try {
+		await call("ms_save", { kind: "sales", order: S.ms.edit, mode: S.ms.bmode ? "bld" : "list", rows: JSON.stringify(rows) });
+		frappe.show_alert({ message: __("Milestones of {0} saved", [S.ms.edit]), indicator: "green" }, 6);
+		viewOrders(S.ms.p, "sales", "ms");
+	} catch (e) { btn.disabled = false; }
 }
 
 async function orderSave(btn) {
@@ -6086,6 +6387,7 @@ async function projectSoCard(p) {
 		c.dataset.dt = "Sales Order";
 		c.dataset.name = so.name;
 		c.innerHTML = `<div class="n">Sales order ${esc(so.name)}</div><div class="c">${esc(so.customer_name || so.customer || "")} · ${money(so.grand_total)} · ${so.docstatus === 0 ? "Draft – open and submit" : esc(so.status || "")}</div>`;
+		if (!q("#p-ms-card")) c.insertAdjacentHTML("afterend", `<div class="card" id="p-ms-card" data-act="o-msedit" data-o="${esc(so.name)}" data-p="${esc(p.name)}"><div class="n">Edit milestones</div><div class="c">Stages, %, dates – or stages by building</div></div>`);
 	} else {
 		c.innerHTML = `<div class="n">New sales order</div><div class="c">Lines with area, rate and MS Yes / No</div>`;
 	}
@@ -8163,7 +8465,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
-	else if (a === "ms-mode") { if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
+	else if (a === "ms-mode") { if (S.ms && S.ms.edit) msEditSwitch(el.dataset.m); else if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
+	else if (a === "mse-save") msEditSave(el);
+	else if (a === "e-add") { emsRead(); S.ms.erows.push({ row: "", name: "", pct: "", date: frappe.datetime.add_days(frappe.datetime.get_today(), 30), desc: "" }); emsRender(); }
+	else if (a === "e-del") { emsRead(); S.ms.erows.splice(Number(el.dataset.i), 1); emsRender(); }
+	else if (a === "o-msedit") viewMsEdit(findProject(el.dataset.p), el.dataset.o);
 	else if (["b-add", "b-del", "b-make", "s-add", "s-del", "s-eq"].indexOf(a) >= 0) bldAct(a, el);
 	else if (a === "ms-link") {
 		const sel = el.parentElement.querySelector(".ml-row");
@@ -8417,6 +8723,7 @@ R.addEventListener("input", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
+	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
 	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }
