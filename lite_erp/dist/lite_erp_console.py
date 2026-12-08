@@ -62,8 +62,8 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending"],
+    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin"],
+    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -76,7 +76,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -1209,6 +1209,121 @@ else:
     DATE_F = "delivery_date"
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
+
+# ---------------------------------------------------------------- customer / supplier GST: check, add new with GSTIN, add GSTIN to an existing one
+GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana",
+    "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland",
+    "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha",
+    "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
+    "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
+    "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+if act in ("party_gst", "party_new", "party_gstin"):
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    pco = fd.get("company") or company
+    # company's own GST state
+    cst = sql("""select ifnull(a.gst_state, a.state) from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.disabled, 0) = 0 order by (ifnull(a.gstin, '') = ''), a.is_primary_address desc limit 1""", pco)
+    comp_state = cst[0][0] if cst and cst[0][0] else ""
+    if not comp_state:
+        cg = frappe.db.get_value("Company", pco, "gstin") if frappe.get_meta("Company").has_field("gstin") else ""
+        comp_state = GST_STATES.get(str(cg or "")[:2], "")
+    gin = (fd.get("gstin") or "").strip().upper().replace(" ", "")
+    if gin:
+        if len(gin) != 15 or not gin[:2].isdigit() or gin[:2] not in GST_STATES:
+            frappe.throw("GSTIN must have 15 letters / numbers and start with a state code, e.g. 33AABCS1234Q1Z5.")
+    gst_fields = frappe.get_meta(PDT).has_field("gstin")
+
+    def_lines = None
+    if act == "party_new":
+        pname = (fd.get("party_name") or "").strip()
+        if not pname:
+            frappe.throw("Type the " + PDT.lower() + " name.")
+        if gin and gst_fields:
+            dup = frappe.db.get_value(PDT, {"gstin": gin}, "name")
+            if dup:
+                frappe.throw(PDT + " " + dup + " already has GSTIN " + gin + ". Choose it from the list.")
+        if frappe.db.exists(PDT, pname):
+            frappe.throw(PDT + " " + pname + " already exists. Choose it from the list.")
+        pd = frappe.new_doc(PDT)
+        if PDT == "Customer":
+            pd.customer_name = pname
+            pd.customer_type = "Company"
+            pd.customer_group = frappe.db.get_single_value("Selling Settings", "customer_group") or frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
+            pd.territory = frappe.db.get_single_value("Selling Settings", "territory") or ("India" if frappe.db.exists("Territory", "India") else frappe.db.get_value("Territory", {"is_group": 0}, "name"))
+        else:
+            pd.supplier_name = pname
+            pd.supplier_type = "Company"
+            pd.supplier_group = frappe.db.get_single_value("Buying Settings", "supplier_group") or frappe.db.get_value("Supplier Group", {"is_group": 0}, "name")
+        if gst_fields:
+            pd.gstin = gin
+            pd.gst_category = "Registered Regular" if gin else "Unregistered"
+        if gin and pd.meta.has_field("pan"):
+            pd.pan = gin[2:12]
+        if fd.get("mobile") and pd.meta.has_field("mobile_no"):
+            pd.mobile_no = fd.get("mobile")
+        if fd.get("email") and pd.meta.has_field("email_id"):
+            pd.email_id = fd.get("email")
+        pd.flags.ignore_permissions = True
+        pd.insert(ignore_permissions=True)
+        party = pd.name
+    else:
+        party = fd.get("party") or ""
+        if not party or not frappe.db.exists(PDT, party):
+            frappe.throw("Choose the " + PDT.lower() + " first.")
+
+    # add the GSTIN (and its billing address) when given
+    if act in ("party_new", "party_gstin") and (gin or (fd.get("address_line1") or "").strip()):
+        line1 = (fd.get("address_line1") or "").strip()
+        city = (fd.get("city") or "").strip()
+        pin = (fd.get("pincode") or "").strip()
+        if not line1 or not city:
+            frappe.throw("Give the billing address (street and city) for the GSTIN.")
+        st = GST_STATES.get(gin[:2], "") if gin else (fd.get("state") or comp_state)
+        ad = frappe.get_doc({"doctype": "Address", "address_title": party, "address_type": "Billing", "address_line1": line1,
+            "address_line2": (fd.get("address_line2") or "").strip(), "city": city, "state": st, "pincode": pin, "country": "India",
+            "is_primary_address": 1, "is_shipping_address": 1, "links": [{"link_doctype": PDT, "link_name": party}]})
+        if ad.meta.has_field("gstin"):
+            ad.gstin = gin
+            ad.gst_category = "Registered Regular" if gin else "Unregistered"
+        if ad.meta.has_field("gst_state"):
+            ad.gst_state = st
+        ad.flags.ignore_permissions = True
+        ad.insert(ignore_permissions=True)
+        if gst_fields and gin:
+            frappe.db.set_value(PDT, party, {"gstin": gin, "gst_category": "Registered Regular"})
+        if PDT == "Customer":
+            frappe.db.set_value("Customer", party, "customer_primary_address", ad.name)
+        elif frappe.get_meta("Supplier").has_field("supplier_primary_address"):
+            frappe.db.set_value("Supplier", party, "supplier_primary_address", ad.name)
+
+    # what we know about this party's GST
+    pg = frappe.db.get_value(PDT, party, ["gstin", "gst_category"], as_dict=1) if gst_fields else {}
+    pg = pg or {}
+    pst = ""
+    adr = sql("""select a.name, ifnull(a.gstin, '') gstin, ifnull(a.gst_state, a.state) st, a.city, a.address_line1 from `tabAddress` a
+        join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address' where dl.link_doctype = %s and dl.link_name = %s
+        and ifnull(a.disabled, 0) = 0 order by (ifnull(a.gstin, '') = ''), a.is_primary_address desc limit 1""", (PDT, party), as_dict=1)
+    if adr:
+        pst = adr[0].st or ""
+    if not pst and pg.get("gstin"):
+        pst = GST_STATES.get(str(pg.get("gstin"))[:2], "")
+    same = 1 if (not pst or not comp_state or pst.lower() == comp_state.lower()) else 0
+    # pick the matching tax template: in-state (CGST + SGST) or out-of-state (IGST)
+    want = "in" if same else "out"
+    sugg = ""
+    for t in frappe.get_all(TAX_DT, filters={"company": pco, "disabled": 0}, fields=["name", "tax_category"]):
+        tag = ((t.tax_category or "") + " " + t.name).lower().replace("-", " ")
+        if want == "in" and ("in state" in tag or "intra" in tag):
+            sugg = t.name
+        if want == "out" and ("out state" in tag or "inter" in tag or "out of state" in tag):
+            sugg = t.name
+    out = {"party": party, "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
+        "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else ""}
+    if act == "party_new":
+        out["created"] = 1
+    done = True
+
+
 UOM_FIRST = ["Square Foot", "Square Meter", "Nos", "Meter", "Running Meter", "Cubic Meter", "Kg", "Tonne", "Metric Ton", "Lump Sum", "Sq Feet", "Sqm"]
 UOM_ALIAS = {"sqft": "Square Foot", "sq.ft": "Square Foot", "sq ft": "Square Foot", "sft": "Square Foot", "sq.ft.": "Square Foot",
     "sqm": "Square Meter", "sq.m": "Square Meter", "sq m": "Square Meter", "sq.mt": "Square Meter", "m2": "Square Meter",
@@ -2788,7 +2903,13 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .box .mk { margin-bottom: 10px; }
 .box .mk .mkc { font-size: 12.5px; padding: 4px 10px; }
 @media (max-width: 1100px) { .crm-board { grid-template-columns: repeat(2, minmax(200px, 1fr)); } }
-@media (max-width: 640px) { .crm-board { grid-template-columns: 1fr; } }'''
+@media (max-width: 640px) { .crm-board { grid-template-columns: 1fr; } }
+
+.plinks { display: block; margin-top: 4px; font-size: 11.5px; color: var(--text-muted); font-weight: 400; }
+.plinks a { cursor: pointer; color: var(--sb-red); }
+.warn-t { color: #b45309; font-weight: 600; }
+.pnbox { margin-top: 12px; border: 1px dashed var(--sb-red); border-radius: 10px; padding: 12px; background: rgba(200,16,46,.03); }
+.pnbox > .t { font-weight: 600; margin-bottom: 8px; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -3398,6 +3519,68 @@ function uomOptions(sel) {
 	const opt = (u) => `<option value="${esc(u)}" ${u === sel ? "selected" : ""}>${esc(UOM_LABEL[u] || u)}</option>`;
 	return (d.uoms || []).map(opt).join("") + ((d.uoms_more || []).length ? `<optgroup label="Other units">${d.uoms_more.map(opt).join("")}</optgroup>` : "");
 }
+// ---- customer / supplier GST from the order form
+async function partyInfo(apply) {
+	const box = q("#o-pinfo"), party = val("#o-party");
+	if (!box) return;
+	if (!party) { box.innerHTML = ""; return; }
+	box.innerHTML = `<span class="muted">checking GST…</span>`;
+	try {
+		const r = await call("party_gst", { kind: S.ms.kind, party: party, company: S.ms.d.company || "" });
+		partyShow(r, apply);
+	} catch (e) { box.innerHTML = ""; }
+}
+function partyShow(r, apply) {
+	const box = q("#o-pinfo");
+	if (!box) return;
+	const kindTxt = r.same_state ? "In-state: CGST + SGST" : "Out-of-state: IGST";
+	box.innerHTML = r.gstin ? `<b>GSTIN ${esc(r.gstin)}</b> · ${esc(r.state || "")} · ${kindTxt}`
+		: `<span class="warn-t">No GSTIN</span> (unregistered${r.state ? ", " + esc(r.state) : ""}) · ${kindTxt} · <a data-act="pg-open">add GSTIN</a>`;
+	if (apply !== false && r.template && q("#o-tax")) q("#o-tax").value = r.template;
+}
+function pnForm(mode) {
+	const box = q("#pn-box");
+	const party = val("#o-party");
+	if (mode === "gstin" && !party) { frappe.msgprint(__("Choose the {0} first.", [S.partyWord.toLowerCase()])); return; }
+	box.classList.remove("hide");
+	box.innerHTML = `<div class="t">${mode === "new" ? "New " + esc(S.partyWord.toLowerCase()) : "Add GSTIN to " + esc(party)}</div>
+		<div class="g g4">${mode === "new" ? `<label>${esc(S.partyWord)} name *<input id="pn-name" placeholder="e.g. Metecno India Private Limited"></label>` : ""}
+			<label>GSTIN<input id="pn-gstin" maxlength="15" placeholder="33AABCM1234Q1Z5" style="text-transform:uppercase"><span class="plinks" id="pn-st"></span></label>
+			<label>Address line 1 *<input id="pn-a1" placeholder="Door no., street"></label>
+			<label>Address line 2<input id="pn-a2" placeholder="Area"></label>
+			<label>City *<input id="pn-city"></label>
+			<label>Pincode<input id="pn-pin" maxlength="6" inputmode="numeric"></label>
+			${mode === "new" ? `<label>Mobile<input id="pn-mob" inputmode="tel"></label><label>E-mail<input id="pn-mail" type="email"></label>` : ""}</div>
+		<div class="muted small">With a GSTIN the state comes from its first two digits, and GST becomes CGST + SGST (same state as your company) or IGST (other state). Leave GSTIN empty for an unregistered ${esc(S.partyWord.toLowerCase())}.</div>
+		<div class="bar"><button class="btn pri" data-act="pn-save" data-m="${mode}">Save</button><button class="btn" data-act="pn-close">Cancel</button></div>`;
+	const f = q(mode === "new" ? "#pn-name" : "#pn-gstin");
+	if (f) f.focus();
+}
+const GST_STATE_NAMES = { "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana", "07": "Delhi",
+	"08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
+	"17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+	"26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu",
+	"34": "Puducherry", "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory" };
+async function pnSave(btn) {
+	const mode = btn.dataset.m;
+	const gstin = val("#pn-gstin").toUpperCase().replace(/\s/g, "");
+	if (mode === "new" && !val("#pn-name")) { frappe.msgprint(__("Type the name.")); return; }
+	if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) { frappe.msgprint(__("GSTIN must be 15 letters / numbers, starting with the 2-digit state code.")); return; }
+	if (mode === "gstin" && !gstin) { frappe.msgprint(__("Type the GSTIN.")); return; }
+	if ((gstin || mode === "gstin") && (!val("#pn-a1") || !val("#pn-city"))) { frappe.msgprint(__("Give the billing address (street and city) for the GSTIN.")); return; }
+	btn.disabled = true;
+	try {
+		const r = await call(mode === "new" ? "party_new" : "party_gstin", { kind: S.ms.kind, company: S.ms.d.company || "", party: val("#o-party"),
+			party_name: val("#pn-name"), gstin: gstin, address_line1: val("#pn-a1"), address_line2: val("#pn-a2"), city: val("#pn-city"),
+			pincode: val("#pn-pin"), mobile: val("#pn-mob"), email: val("#pn-mail") });
+		const sel = q("#o-party");
+		if (r.created && sel) { const o = document.createElement("option"); o.textContent = r.party; sel.appendChild(o); (S.ms.d.parties || []).push(r.party); }
+		if (sel) sel.value = r.party;
+		q("#pn-box").classList.add("hide");
+		partyShow(r, true);
+		frappe.show_alert({ message: r.created ? __("{0} created", [r.party]) : __("GSTIN added"), indicator: "green" });
+	} catch (e) { btn.disabled = false; }
+}
 function olBlank() { return { sl: "", description: "", qty: "", uom: (S.ms.d.uoms || [])[0] || "Nos", rate: "", ms: 1 }; }
 
 async function viewOrderForm(p, kind) {
@@ -3408,6 +3591,7 @@ async function viewOrderForm(p, kind) {
 	loading();
 	const d = await call("order_setup", { kind: kind, project: p.name });
 	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [] };
+	setTimeout(() => partyInfo(true), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
@@ -3415,13 +3599,16 @@ async function viewOrderForm(p, kind) {
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
 	const imps = d.imports || [];
 	const impBtns = imps.map((m, i) => `<button class="btn sm imp" data-act="ms-import" data-i="${i}">${esc(m.label)} <span class="pill">${m.items.length}</span></button>`).join("");
+	S.partyWord = k.party;
 	showView(`<h2 class="t">New ${k.word} · ${esc(pLabel(p))}</h2>
 		<div class="sub">Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately.</div>
 		<div class="fm"><div class="t"><span class="num">1</span> ${k.party} and GST</div><div class="g g4">
-			<label>${k.party}<select id="o-party"><option value="">— choose —</option>${partyOpts}</select></label>
+			<label>${k.party}<select id="o-party"><option value="">— choose —</option>${partyOpts}</select>
+				<span class="plinks"><a data-act="pn-open">＋ New ${k.party.toLowerCase()} with GSTIN</a> · <a data-act="pg-open">Add GSTIN</a></span></label>
 			<label>Item code (HSN for GST)<select id="o-item"><option value="">— choose —</option>${itemOpts}</select></label>
-			<label>GST<select id="o-tax">${taxOpts}</select></label>
-			<label>Company<input value="${esc(d.company || "")}" disabled></label></div></div>
+			<label>GST<select id="o-tax">${taxOpts}</select><span class="plinks" id="o-pinfo"></span></label>
+			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
+			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
 			<table class="olt"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
 			<tbody id="o-lines"></tbody></table>
@@ -5897,6 +6084,10 @@ R.addEventListener("click", async (e) => {
 	else if (a === "ol-boq") olFromBoq();
 	else if (a === "p-so") viewOrderForm(findProject(el.dataset.p), "sales");
 	else if (a === "mk") { e.stopPropagation(); crmMake(el); }
+	else if (a === "pn-open") { e.preventDefault(); pnForm("new"); }
+	else if (a === "pg-open") { e.preventDefault(); pnForm("gstin"); }
+	else if (a === "pn-close") q("#pn-box").classList.add("hide");
+	else if (a === "pn-save") pnSave(el);
 	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
 	else if (a === "crm-projpage") viewProject(el.dataset.p);
 	else if (a === "mf-go") mfGo();
@@ -6057,6 +6248,7 @@ R.addEventListener("change", (e) => {
 	else if (id === "hr-from" || id === "hr-to") { const f = q("#hr-from").value, t = q("#hr-to").value; if (f && t) { S.hrP = { mode: "custom", from: f, to: t, day: (S.hrP || {}).day }; viewHr(); } }
 	else if (id === "hs-start") hsExample();
 	else if (id === "crm-proj") viewCrm(e.target.value);
+	else if (id === "o-party") partyInfo(true);
 	else if (id === "crm-all") { S.crmAll = e.target.checked; viewCrm(); }
 	else if (id === "mf-src") mfFill();
 	else if (id === "ef-login") { const b = q("#ef-login-box"); if (b) b.classList.toggle("hide", !e.target.checked); }
@@ -6088,6 +6280,7 @@ R.addEventListener("drop", (e) => {
 });
 R.addEventListener("input", (e) => {
 	if (e.target.id === "hd-q") { hdList(); return; }
+	if (e.target.id === "pn-gstin") { const g = e.target.value.toUpperCase().replace(/\s/g, ""); const st = q("#pn-st"); if (st) st.textContent = g.length >= 2 ? (GST_STATE_NAMES[g.slice(0, 2)] || "unknown state code") : ""; return; }
 	if (e.target.id === "crm-q") { clearTimeout(S.crmT); S.crmQ = e.target.value; S.crmT = setTimeout(() => viewCrm().then(() => { const x = q("#crm-q"); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }), 500); return; }
 	if (e.target.id === "pe-q") { peList(); return; }
 	if (e.target.classList && e.target.classList.contains("bg")) { boqInput(e.target); return; }

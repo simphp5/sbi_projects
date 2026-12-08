@@ -606,6 +606,68 @@ function uomOptions(sel) {
 	const opt = (u) => `<option value="${esc(u)}" ${u === sel ? "selected" : ""}>${esc(UOM_LABEL[u] || u)}</option>`;
 	return (d.uoms || []).map(opt).join("") + ((d.uoms_more || []).length ? `<optgroup label="Other units">${d.uoms_more.map(opt).join("")}</optgroup>` : "");
 }
+// ---- customer / supplier GST from the order form
+async function partyInfo(apply) {
+	const box = q("#o-pinfo"), party = val("#o-party");
+	if (!box) return;
+	if (!party) { box.innerHTML = ""; return; }
+	box.innerHTML = `<span class="muted">checking GST…</span>`;
+	try {
+		const r = await call("party_gst", { kind: S.ms.kind, party: party, company: S.ms.d.company || "" });
+		partyShow(r, apply);
+	} catch (e) { box.innerHTML = ""; }
+}
+function partyShow(r, apply) {
+	const box = q("#o-pinfo");
+	if (!box) return;
+	const kindTxt = r.same_state ? "In-state: CGST + SGST" : "Out-of-state: IGST";
+	box.innerHTML = r.gstin ? `<b>GSTIN ${esc(r.gstin)}</b> · ${esc(r.state || "")} · ${kindTxt}`
+		: `<span class="warn-t">No GSTIN</span> (unregistered${r.state ? ", " + esc(r.state) : ""}) · ${kindTxt} · <a data-act="pg-open">add GSTIN</a>`;
+	if (apply !== false && r.template && q("#o-tax")) q("#o-tax").value = r.template;
+}
+function pnForm(mode) {
+	const box = q("#pn-box");
+	const party = val("#o-party");
+	if (mode === "gstin" && !party) { frappe.msgprint(__("Choose the {0} first.", [S.partyWord.toLowerCase()])); return; }
+	box.classList.remove("hide");
+	box.innerHTML = `<div class="t">${mode === "new" ? "New " + esc(S.partyWord.toLowerCase()) : "Add GSTIN to " + esc(party)}</div>
+		<div class="g g4">${mode === "new" ? `<label>${esc(S.partyWord)} name *<input id="pn-name" placeholder="e.g. Metecno India Private Limited"></label>` : ""}
+			<label>GSTIN<input id="pn-gstin" maxlength="15" placeholder="33AABCM1234Q1Z5" style="text-transform:uppercase"><span class="plinks" id="pn-st"></span></label>
+			<label>Address line 1 *<input id="pn-a1" placeholder="Door no., street"></label>
+			<label>Address line 2<input id="pn-a2" placeholder="Area"></label>
+			<label>City *<input id="pn-city"></label>
+			<label>Pincode<input id="pn-pin" maxlength="6" inputmode="numeric"></label>
+			${mode === "new" ? `<label>Mobile<input id="pn-mob" inputmode="tel"></label><label>E-mail<input id="pn-mail" type="email"></label>` : ""}</div>
+		<div class="muted small">With a GSTIN the state comes from its first two digits, and GST becomes CGST + SGST (same state as your company) or IGST (other state). Leave GSTIN empty for an unregistered ${esc(S.partyWord.toLowerCase())}.</div>
+		<div class="bar"><button class="btn pri" data-act="pn-save" data-m="${mode}">Save</button><button class="btn" data-act="pn-close">Cancel</button></div>`;
+	const f = q(mode === "new" ? "#pn-name" : "#pn-gstin");
+	if (f) f.focus();
+}
+const GST_STATE_NAMES = { "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana", "07": "Delhi",
+	"08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
+	"17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+	"26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu",
+	"34": "Puducherry", "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory" };
+async function pnSave(btn) {
+	const mode = btn.dataset.m;
+	const gstin = val("#pn-gstin").toUpperCase().replace(/\s/g, "");
+	if (mode === "new" && !val("#pn-name")) { frappe.msgprint(__("Type the name.")); return; }
+	if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) { frappe.msgprint(__("GSTIN must be 15 letters / numbers, starting with the 2-digit state code.")); return; }
+	if (mode === "gstin" && !gstin) { frappe.msgprint(__("Type the GSTIN.")); return; }
+	if ((gstin || mode === "gstin") && (!val("#pn-a1") || !val("#pn-city"))) { frappe.msgprint(__("Give the billing address (street and city) for the GSTIN.")); return; }
+	btn.disabled = true;
+	try {
+		const r = await call(mode === "new" ? "party_new" : "party_gstin", { kind: S.ms.kind, company: S.ms.d.company || "", party: val("#o-party"),
+			party_name: val("#pn-name"), gstin: gstin, address_line1: val("#pn-a1"), address_line2: val("#pn-a2"), city: val("#pn-city"),
+			pincode: val("#pn-pin"), mobile: val("#pn-mob"), email: val("#pn-mail") });
+		const sel = q("#o-party");
+		if (r.created && sel) { const o = document.createElement("option"); o.textContent = r.party; sel.appendChild(o); (S.ms.d.parties || []).push(r.party); }
+		if (sel) sel.value = r.party;
+		q("#pn-box").classList.add("hide");
+		partyShow(r, true);
+		frappe.show_alert({ message: r.created ? __("{0} created", [r.party]) : __("GSTIN added"), indicator: "green" });
+	} catch (e) { btn.disabled = false; }
+}
 function olBlank() { return { sl: "", description: "", qty: "", uom: (S.ms.d.uoms || [])[0] || "Nos", rate: "", ms: 1 }; }
 
 async function viewOrderForm(p, kind) {
@@ -616,6 +678,7 @@ async function viewOrderForm(p, kind) {
 	loading();
 	const d = await call("order_setup", { kind: kind, project: p.name });
 	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [] };
+	setTimeout(() => partyInfo(true), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
@@ -623,13 +686,16 @@ async function viewOrderForm(p, kind) {
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
 	const imps = d.imports || [];
 	const impBtns = imps.map((m, i) => `<button class="btn sm imp" data-act="ms-import" data-i="${i}">${esc(m.label)} <span class="pill">${m.items.length}</span></button>`).join("");
+	S.partyWord = k.party;
 	showView(`<h2 class="t">New ${k.word} · ${esc(pLabel(p))}</h2>
 		<div class="sub">Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately.</div>
 		<div class="fm"><div class="t"><span class="num">1</span> ${k.party} and GST</div><div class="g g4">
-			<label>${k.party}<select id="o-party"><option value="">— choose —</option>${partyOpts}</select></label>
+			<label>${k.party}<select id="o-party"><option value="">— choose —</option>${partyOpts}</select>
+				<span class="plinks"><a data-act="pn-open">＋ New ${k.party.toLowerCase()} with GSTIN</a> · <a data-act="pg-open">Add GSTIN</a></span></label>
 			<label>Item code (HSN for GST)<select id="o-item"><option value="">— choose —</option>${itemOpts}</select></label>
-			<label>GST<select id="o-tax">${taxOpts}</select></label>
-			<label>Company<input value="${esc(d.company || "")}" disabled></label></div></div>
+			<label>GST<select id="o-tax">${taxOpts}</select><span class="plinks" id="o-pinfo"></span></label>
+			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
+			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
 			<table class="olt"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
 			<tbody id="o-lines"></tbody></table>
@@ -3105,6 +3171,10 @@ R.addEventListener("click", async (e) => {
 	else if (a === "ol-boq") olFromBoq();
 	else if (a === "p-so") viewOrderForm(findProject(el.dataset.p), "sales");
 	else if (a === "mk") { e.stopPropagation(); crmMake(el); }
+	else if (a === "pn-open") { e.preventDefault(); pnForm("new"); }
+	else if (a === "pg-open") { e.preventDefault(); pnForm("gstin"); }
+	else if (a === "pn-close") q("#pn-box").classList.add("hide");
+	else if (a === "pn-save") pnSave(el);
 	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
 	else if (a === "crm-projpage") viewProject(el.dataset.p);
 	else if (a === "mf-go") mfGo();
@@ -3265,6 +3335,7 @@ R.addEventListener("change", (e) => {
 	else if (id === "hr-from" || id === "hr-to") { const f = q("#hr-from").value, t = q("#hr-to").value; if (f && t) { S.hrP = { mode: "custom", from: f, to: t, day: (S.hrP || {}).day }; viewHr(); } }
 	else if (id === "hs-start") hsExample();
 	else if (id === "crm-proj") viewCrm(e.target.value);
+	else if (id === "o-party") partyInfo(true);
 	else if (id === "crm-all") { S.crmAll = e.target.checked; viewCrm(); }
 	else if (id === "mf-src") mfFill();
 	else if (id === "ef-login") { const b = q("#ef-login-box"); if (b) b.classList.toggle("hide", !e.target.checked); }
@@ -3296,6 +3367,7 @@ R.addEventListener("drop", (e) => {
 });
 R.addEventListener("input", (e) => {
 	if (e.target.id === "hd-q") { hdList(); return; }
+	if (e.target.id === "pn-gstin") { const g = e.target.value.toUpperCase().replace(/\s/g, ""); const st = q("#pn-st"); if (st) st.textContent = g.length >= 2 ? (GST_STATE_NAMES[g.slice(0, 2)] || "unknown state code") : ""; return; }
 	if (e.target.id === "crm-q") { clearTimeout(S.crmT); S.crmQ = e.target.value; S.crmT = setTimeout(() => viewCrm().then(() => { const x = q("#crm-q"); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }), 500); return; }
 	if (e.target.id === "pe-q") { peList(); return; }
 	if (e.target.classList && e.target.classList.contains("bg")) { boqInput(e.target); return; }
