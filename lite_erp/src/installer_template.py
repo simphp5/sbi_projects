@@ -730,7 +730,10 @@ for hrow in doc.get("items") or []:
     if not (hrow.get("gst_hsn_code") or "").strip():
         hrow.gst_hsn_code = DEFAULT_HSN
 """],
-    ["SBI Invoice Due Date = Posting Date", "Sales Invoice", "Before Validate", """pd = frappe.utils.getdate(doc.posting_date or frappe.utils.nowdate())
+    ["SBI Invoice Due Date = Posting Date", "Sales Invoice", "Before Validate", """# without "Edit Posting Date and Time" ERPNext dates the invoice today when it is saved or submitted
+pd = frappe.utils.getdate(doc.posting_date or frappe.utils.nowdate())
+if not frappe.utils.cint(doc.get("set_posting_time")) and doc.docstatus == 0:
+    pd = frappe.utils.getdate(frappe.utils.nowdate())
 doc.due_date = pd
 for prow in doc.get("payment_schedule") or []:
     prow.due_date = pd
