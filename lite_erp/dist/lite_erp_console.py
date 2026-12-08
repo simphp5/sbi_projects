@@ -3062,11 +3062,26 @@ function pickProject(title, sub, back, next) {
 }
 
 // ------------------------------------------------------------------ router
+// each Lite ERP screen opened counts as a page visit (Route History) for the HR usage report
+function trackView(key) {
+	let label = key;
+	MENUS.forEach((m) => m.items.forEach((it) => { if (it[0] === key) label = m.label + " › " + it[1]; }));
+	if (key === "home") label = "Home";
+	const route = "Lite ERP › " + label;
+	const now = Date.now();
+	if (S.lastTrack && S.lastTrack[0] === route && now - S.lastTrack[1] < 60000) return;
+	S.lastTrack = [route, now];
+	try {
+		frappe.call({ method: "frappe.desk.doctype.route_history.route_history.deferred_insert",
+			args: { routes: JSON.stringify([{ route: route, creation: frappe.datetime.now_datetime() }]) }, freeze: false }).catch(() => {});
+	} catch (e) { /* tracking never blocks the page */ }
+}
 function go(key, menuId) {
 	if (S.scope !== "all" && S.scope && key === "home") { key = S.homeKey || "me"; menuId = S.homeMenu || "me"; }
 	helpClose();
 	if (menuId) setMenu(menuId);
 	const [kind, arg] = key.indexOf(":") > 0 ? [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)] : [key, ""];
+	trackView(key);
 	if (kind === "ext") { window.open(arg, "_blank"); return; }
 	if (kind === "letter") return pickEmployee(arg.replace("SBI ", ""), (emp) => openLetter(arg, emp));
 	if (kind === "new") return frameNew(arg, { company: S.company });
@@ -6182,9 +6197,144 @@ if act == "month" and emp:
         r["d"] = str(r.d)
     out["month_view"] = {"from": mf, "to": mt, "days": rows, "hours": round(tot, 2), "late": late, "back": back}
 
+# attendance & usage report for HR / owner: any date range
+if act == "report":
+    if not is_mgr:
+        frappe.throw("Only HR or the owner can see the report.")
+    rf = fd.get("from_date") or str(frappe.utils.get_first_day(today))
+    rt = fd.get("to_date") or str(today)
+    if rt < rf:
+        frappe.throw("The To date is before the From date.")
+    if frappe.utils.date_diff(rt, rf) > 400:
+        frappe.throw("Choose at most 13 months.")
+    upto = rt if rt < str(today) else str(today)
+    emps = frappe.db.sql("""select name, employee_name, ifnull(employee_number, '') employee_number, ifnull(designation, '') designation,
+        ifnull(user_id, '') user_id, company, ifnull(holiday_list, '') holiday_list, date_of_joining, relieving_date, status
+        from `tabEmployee` where (status = 'Active' or (relieving_date is not null and relieving_date >= %s))
+        and (date_of_joining is null or date_of_joining <= %s) order by employee_name""", (rf, rt), as_dict=1)
+    # punches per employee per day
+    pk = {}
+    for r in frappe.db.sql("""select employee, date(time) d, min(case when log_type='IN' then time end) first_in,
+            max(case when log_type='OUT' then time end) last_out, count(*) n""" +
+            (", sum(case when ifnull(sbi_within, 1)=0 then 1 else 0 end) outside" if PLUS else ", 0 outside") + """
+            from `tabEmployee Checkin` where date(time) between %s and %s group by employee, date(time)""", (rf, rt), as_dict=1):
+        pk.setdefault(r.employee, {})[str(r.d)] = r
+    # marked attendance (leave, absent, half day, WFH)
+    ak = {}
+    for r in frappe.db.sql("""select employee, attendance_date d, status, ifnull(leave_type, '') leave_type from `tabAttendance`
+            where docstatus=1 and attendance_date between %s and %s""", (rf, rt), as_dict=1):
+        ak.setdefault(r.employee, {})[str(r.d)] = r
+    # approved leave not yet marked as attendance (e.g. future days)
+    lk = {}
+    for r in frappe.db.sql("""select employee, from_date, to_date, half_day, leave_type from `tabLeave Application`
+            where docstatus=1 and status='Approved' and from_date <= %s and to_date >= %s""", (rt, rf), as_dict=1):
+        dd = r.from_date if str(r.from_date) > rf else frappe.utils.getdate(rf)
+        while str(dd) <= str(r.to_date) and str(dd) <= rt:
+            lk.setdefault(r.employee, {})[str(dd)] = r.leave_type
+            dd = frappe.utils.add_days(dd, 1)
+    # holidays per holiday list
+    hcache = {}
+    comp_hl = {}
+    # logins (Activity Log) and pages opened (Route History: desk pages, Lite ERP menus, SBI Office)
+    logins = {}
+    for r in frappe.db.sql("""select user, count(*) n, max(creation) last from `tabActivity Log` where operation='Login' and status='Success'
+            and date(creation) between %s and %s group by user""", (rf, rt), as_dict=1):
+        logins[r.user] = r
+    pages = {}
+    if frappe.db.exists("DocType", "Route History"):
+        for r in frappe.db.sql("""select user, substring_index(route, '/', 2) route, count(*) n from `tabRoute History`
+                where date(creation) between %s and %s group by user, substring_index(route, '/', 2) order by user, n desc""", (rf, rt), as_dict=1):
+            pages.setdefault(r.user, []).append(r)
+    tot = {"present": 0.0, "absent": 0.0, "leave": 0.0, "holidays": 0, "late": 0, "hours": 0.0, "logins": 0}
+    rows = []
+    for e in emps:
+        hl = e.holiday_list
+        if not hl:
+            if e.company not in comp_hl:
+                comp_hl[e.company] = frappe.db.get_value("Company", e.company, "default_holiday_list") or ""
+            hl = comp_hl[e.company]
+        if hl and hl not in hcache:
+            hs = {}
+            for h in frappe.db.sql("select holiday_date, ifnull(weekly_off, 0) w from `tabHoliday` where parent=%s and holiday_date between %s and %s", (hl, rf, rt), as_dict=1):
+                hs[str(h.holiday_date)] = 1
+            hcache[hl] = hs
+        hols = hcache.get(hl, {}) if hl else {}
+        start = rf
+        if e.date_of_joining and str(e.date_of_joining) > start:
+            start = str(e.date_of_joining)
+        end = upto
+        if e.relieving_date and str(e.relieving_date) < end:
+            end = str(e.relieving_date)
+        mp = pk.get(e.name, {})
+        ma = ak.get(e.name, {})
+        ml = lk.get(e.name, {})
+        present = 0.0
+        leave = 0.0
+        absent = 0.0
+        late = 0
+        hours = 0.0
+        work_days = 0
+        hol_n = 0
+        outside = 0
+        dd = frappe.utils.getdate(start)
+        while str(dd) <= end:
+            k = str(dd)
+            p = mp.get(k)
+            a = ma.get(k)
+            if p:
+                outside = outside + frappe.utils.cint(p.outside)
+                if p.first_in and p.last_out and p.last_out > p.first_in:
+                    hours = hours + frappe.utils.time_diff_in_hours(p.last_out, p.first_in)
+                if OFF["in_time"] and p.first_in and str(p.first_in)[11:16] > str(frappe.utils.add_to_date(frappe.utils.get_datetime(k + " " + str(OFF["in_time"])[:5] + ":00"), minutes=frappe.utils.cint(OFF["grace"])))[11:16]:
+                    late = late + 1
+            if k in hols:
+                hol_n = hol_n + 1
+                if p and p.first_in:
+                    present = present + 1
+            else:
+                work_days = work_days + 1
+                st = a.status if a else ""
+                if st == "Half Day":
+                    present = present + 0.5
+                    leave = leave + 0.5
+                elif st == "On Leave" or (not st and not (p and p.first_in) and k in ml):
+                    leave = leave + 1
+                elif st in ("Present", "Work From Home") or (p and p.first_in):
+                    present = present + 1
+                else:
+                    absent = absent + 1
+            dd = frappe.utils.add_days(dd, 1)
+        # holidays in the whole range (also future days)
+        for k in hols:
+            if k > end and k <= rt:
+                hol_n = hol_n + 1
+        lg = logins.get(e.user_id) if e.user_id else None
+        top = []
+        pv = 0
+        for pg in pages.get(e.user_id, []) if e.user_id else []:
+            pv = pv + pg.n
+            if len(top) < 5:
+                top.append({"route": pg.route, "n": pg.n})
+        row = {"employee": e.name, "employee_name": e.employee_name, "employee_number": e.employee_number, "designation": e.designation,
+            "user_id": e.user_id, "work_days": work_days, "present": present, "absent": absent, "leave": leave, "holidays": hol_n,
+            "late": late, "hours": round(hours, 1), "outside": outside, "logins": lg.n if lg else 0, "last_login": str(lg.last)[:16] if lg else "",
+            "page_views": pv, "top_pages": top, "status": e.status}
+        rows.append(row)
+        for k in ["present", "absent", "leave", "holidays", "late", "hours", "logins"]:
+            tot[k] = tot[k] + row[k]
+    tot["hours"] = round(tot["hours"], 1)
+    out["report"] = {"from": rf, "to": rt, "upto": upto, "rows": rows, "total": tot}
+    frappe.response["message"] = out
+
 # first login: the default password must be changed in Lite ERP before punching
 if act == "status" and frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password"):
     out["must_change"] = 1
+
+# the SBI Office opening counts as a page visit in the usage report (at most once every 30 minutes)
+if act == "status" and frappe.db.exists("DocType", "Route History"):
+    if not frappe.db.sql("""select name from `tabRoute History` where user=%s and route='SBI Office' and creation > %s limit 1""",
+            (user, frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-30))):
+        frappe.get_doc({"doctype": "Route History", "user": user, "route": "SBI Office"}).insert(ignore_permissions=True)
 
 # team today for HR / owner
 if is_mgr:
@@ -6355,7 +6505,20 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 .sbo-lite { margin-left: 10px; padding: 6px 10px; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff !important; font-size: 12px; font-weight: 600; text-decoration: none !important; white-space: nowrap; }
 
 .sbo-steps { margin: 10px 0 6px 18px; padding: 0; font-size: 13.5px; color: var(--ink); line-height: 1.55; }
-.sbo-steps li { margin-bottom: 3px; }'''
+.sbo-steps li { margin-bottom: 3px; }
+
+.sbo-rp-f { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+.sbo-rp-f select, .sbo-rp-f input { width: auto; flex: 1 1 140px; margin: 0; }
+.sbo-sum.rp { grid-template-columns: repeat(3, 1fr); margin: 8px 0; }
+.sbo-sum.rp b { display: block; font-size: 20px; }
+.sbo-sum.rp b.neg { color: #c8102e; }
+.sbo-sum.rp span { font-size: 11.5px; color: var(--mut, #6b7280); }
+.sbo-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.sbo-tbl.rp th, .sbo-tbl.rp td { white-space: nowrap; }
+.sbo-tbl.rp td:first-child { white-space: normal; min-width: 150px; }
+.rp-x td { background: #fafafa; }
+.rp-d ol { margin: 6px 0 8px 18px; padding: 0; }
+@media (min-width: 700px) { .sbo-sum.rp { grid-template-columns: repeat(6, 1fr); } }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -6711,6 +6874,74 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 				<td>${esc(r.last_out || "–")}${r.outside ? ` <span class="sbo-pill r">outside</span>` : ""}</td><td class="r">${r.hours ? r.hours.toFixed(2) : "–"}</td></tr>`).join("")}</tbody></table>`
 			: `<div class="sbo-mut">No punches in this month.</div>`}</div>`;
 	}
+	// ---- attendance & usage report (any dates)
+	function repRange(p) {
+		const t = new Date(); const y = t.getFullYear(), m = t.getMonth(), sd = Math.max(1, Math.min(28, Number((S.d || {}).start_day) || 1));
+		if (p === "last") return [ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))];
+		if (p === "salary") { const s0 = t.getDate() >= sd ? new Date(y, m, sd) : new Date(y, m - 1, sd); return [ymd(s0), ymd(new Date(s0.getFullYear(), s0.getMonth() + 1, sd - 1))]; }
+		if (p === "lastsalary") { const s0 = t.getDate() >= sd ? new Date(y, m - 1, sd) : new Date(y, m - 2, sd); return [ymd(s0), ymd(new Date(s0.getFullYear(), s0.getMonth() + 1, sd - 1))]; }
+		if (p === "year") { const fy = m >= 3 ? y : y - 1; return [fy + "-04-01", ymd(t)]; }
+		return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 0))];
+	}
+	function niceRoute(r) {
+		r = String(r || "");
+		const p = r.split("/");
+		const low = (p[0] || "").toLowerCase();
+		if (low === "form" || low === "list" || low === "query-report" || low === "app") return (p[1] || "") + (low === "form" ? " (form)" : low === "list" ? " (list)" : low === "query-report" ? " (report)" : "");
+		if (low === "workspaces") return (p[1] || "") + " (workspace)";
+		return r;
+	}
+	function fmtN(v) { v = Number(v || 0); return v % 1 ? v.toFixed(1) : String(v); }
+	function viewReport() {
+		if (!S.rp) { const r = repRange("month"); S.rp = { preset: "month", from: r[0], to: r[1] }; }
+		const R = S.rep;
+		const presets = [["month", "This month"], ["last", "Last month"], ["salary", "Salary month"], ["lastsalary", "Last salary month"], ["year", "This year (Apr–)"], ["custom", "Custom dates"]];
+		let h = `<div class="sbo-card"><h3>📊 Attendance report <span class="sbo-mut">present · absent · leave · holidays · logins · pages</span></h3>
+			<div class="sbo-rp-f"><select id="sbo-rp-p">${presets.map((p) => `<option value="${p[0]}" ${S.rp.preset === p[0] ? "selected" : ""}>${p[1]}</option>`).join("")}</select>
+				<input type="date" id="sbo-rp-from" value="${esc(S.rp.from)}"><input type="date" id="sbo-rp-to" value="${esc(S.rp.to)}">
+				<button class="sbo-btn pri" data-a="rp-show">Show</button>${R ? `<button class="sbo-btn" data-a="rp-csv">⬇ Excel (CSV)</button>` : ""}</div>`;
+		if (S.rpBusy) h += `<div class="sbo-mut">Working…</div>`;
+		if (R) {
+			const T = R.total || {};
+			h += `<div class="sbo-mut" style="margin:6px 0">${esc(fd(R.from))} – ${esc(fd(R.to))}${R.upto < R.to ? ` · counted up to today (${esc(fd(R.upto))})` : ""} · ${R.rows.length} employees</div>
+				<div class="sbo-sum rp">
+					<div><b>${fmtN(T.present)}</b><span>present days</span></div><div><b class="${T.absent ? "neg" : ""}">${fmtN(T.absent)}</b><span>absent days</span></div>
+					<div><b>${fmtN(T.leave)}</b><span>leave days</span></div><div><b>${fmtN(T.late)}</b><span>late days</span></div>
+					<div><b>${fmtN(T.hours)}</b><span>hours</span></div><div><b>${fmtN(T.logins)}</b><span>logins</span></div></div>
+				<div class="sbo-scroll"><table class="sbo-tbl rp"><thead><tr><th>Employee</th><th>Work days</th><th>Present</th><th>Absent</th><th>Leave</th><th>Holidays</th><th>Late</th><th>Hours</th><th>Logins</th><th>Most visited</th></tr></thead><tbody>
+				${R.rows.map((r, i) => `<tr data-a="rp-row" data-i="${i}" style="cursor:pointer"><td><b>${esc(r.employee_name)}</b><div class="sbo-mut">${esc(r.employee_number || r.employee)}${r.designation ? " · " + esc(r.designation) : ""}${r.status !== "Active" ? " · " + esc(r.status) : ""}</div></td>
+					<td>${r.work_days}</td><td><b>${fmtN(r.present)}</b></td><td>${r.absent ? `<span class="sbo-pill r">${fmtN(r.absent)}</span>` : "0"}</td><td>${fmtN(r.leave)}</td><td>${r.holidays}</td>
+					<td>${r.late ? `<span class="sbo-pill a">${r.late}</span>` : "0"}</td><td>${fmtN(r.hours)}</td>
+					<td>${r.user_id ? r.logins : `<span class="sbo-pill a">no login</span>`}</td><td>${r.top_pages.length ? esc(niceRoute(r.top_pages[0].route)) + ` <span class="sbo-mut">×${r.top_pages[0].n}</span>` : "–"}</td></tr>
+					${S.rpOpen === i ? `<tr class="rp-x"><td colspan="10"><div class="rp-d"><div><b>Last login:</b> ${r.last_login ? esc(r.last_login.replace("T", " ")) : "–"} · <b>Pages opened:</b> ${r.page_views}${r.outside ? ` · <b>Punches outside office:</b> ${r.outside}` : ""}</div>
+						${r.top_pages.length ? `<ol>${r.top_pages.map((p) => `<li>${esc(niceRoute(p.route))} <span class="sbo-mut">× ${p.n}</span></li>`).join("")}</ol>` : `<div class="sbo-mut">No pages opened in these dates.</div>`}
+						<button class="sbo-btn sm" data-a="pick" data-e="${esc(r.employee)}">Open ${esc(r.employee_name)} in SBI Office</button></div></td></tr>` : ""}`).join("")}</tbody></table></div>
+				<div class="sbo-mut" style="margin-top:6px">Present = punched IN or marked present (half day = ½). Absent = working day with no punch, no leave and no approved request. Pages = Lite ERP screens, ERPNext pages and SBI Office opened by the employee's login (kept 400 days).</div>`;
+		}
+		return h + `</div>`;
+	}
+	function fd(s) { const p = String(s || "").slice(0, 10).split("-"); return p.length === 3 ? p[2] + "-" + p[1] + "-" + p[0] : s; }
+	async function loadReport() {
+		const f = ($("#sbo-rp-from") || {}).value || S.rp.from, t = ($("#sbo-rp-to") || {}).value || S.rp.to;
+		if (!f || !t) { toast("Choose both dates", "warn"); return; }
+		if (t < f) { toast("The To date is before the From date", "warn"); return; }
+		S.rp.from = f; S.rp.to = t; S.rpBusy = 1; S.rpOpen = -1; render();
+		try { const r = await call("report", { from_date: f, to_date: t }); S.rep = r.report; }
+		catch (e) { toast(e.message || "Could not load the report", "warn"); }
+		S.rpBusy = 0; render();
+	}
+	function reportCsv() {
+		const R = S.rep; if (!R) return;
+		const q = (v) => '"' + String(v === null || v === undefined ? "" : v).replace(/"/g, '""') + '"';
+		const head = ["Employee", "ID No.", "Designation", "Status", "Work days", "Present", "Absent", "Leave", "Holidays", "Late days", "Hours", "Punches outside", "Logins", "Last login", "Pages opened", "Most visited pages"];
+		const lines = [head.map(q).join(",")];
+		R.rows.forEach((r) => lines.push([r.employee_name, r.employee_number || r.employee, r.designation, r.status, r.work_days, r.present, r.absent, r.leave, r.holidays, r.late, r.hours, r.outside,
+			r.logins, r.last_login, r.page_views, r.top_pages.map((p) => niceRoute(p.route) + " x" + p.n).join("; ")].map(q).join(",")));
+		const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(blob); a.download = "SBI-attendance-" + R.from + "-to-" + R.to + ".csv";
+		document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+	}
 	function viewTeam() {
 		const d = S.d, o = d.office || {}, team = d.team || [];
 		const inn = team.filter((t) => t.last_type === "IN").length;
@@ -6719,6 +6950,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			${team.map((t) => `<tr data-a="pick" data-e="${esc(t.employee)}" style="cursor:pointer"><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
 				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+		h += viewReport();
 		h += `<div class="sbo-card"><h3>Office place <span class="sbo-mut">HR / owner</span></h3>
 			<div class="sbo-mut">${o.set ? `${esc(o.name || "Office")} · ${Number(o.lat).toFixed(6)}, ${Number(o.lng).toFixed(6)} · allowed area ${o.radius} m ·
 				<a href="https://maps.google.com/?q=${o.lat},${o.lng}" target="_blank">map</a>` : "Not set yet. Stand inside the office and press “Set office here”."}</div>
@@ -7226,6 +7458,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		else if (a === "notify") askNotify();
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
+		else if (a === "rp-show") loadReport();
+		else if (a === "rp-csv") reportCsv();
+		else if (a === "rp-row") { const i = Number(el.dataset.i); S.rpOpen = S.rpOpen === i ? -1 : i; render(); }
 		else if (a === "sharelink") {
 			const u = el.dataset.u, t = el.dataset.t || "SBI Office";
 			const msg = t + ": " + u;
@@ -7257,6 +7492,12 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	});
 	document.addEventListener("input", (ev) => { if (ev.target && ev.target.id === "sbo-zoom") zoomApply(ev.target.value); });
 	document.addEventListener("change", (ev) => {
+		if (ev.target.id === "sbo-rp-p") {
+			const p = ev.target.value; S.rp.preset = p;
+			if (p !== "custom") { const r = repRange(p); S.rp.from = r[0]; S.rp.to = r[1]; $("#sbo-rp-from").value = r[0]; $("#sbo-rp-to").value = r[1]; loadReport(); }
+			return;
+		}
+		if (ev.target.id === "sbo-rp-from" || ev.target.id === "sbo-rp-to") { S.rp.preset = "custom"; const sel = $("#sbo-rp-p"); if (sel) sel.value = "custom"; return; }
 		if (ev.target && ev.target.id === "sbo-as") { S.asEmp = ev.target.value; S.chosen = 1; S.month = null; load().catch((e) => toast(e.message)); }
 	});
 	window.addEventListener("resize", () => { if ($("#sbo-cam")) viewTransform(); });
@@ -7815,6 +8056,26 @@ for pfn in [["SBI Appointment Order", APPOINT_HTML], ["SBI Relieving Order", REL
         "custom_format": 1, "print_format_type": "Jinja", "html": pfn[1], "disabled": 0, "font_size": 13})
     pdoc.insert(ignore_permissions=True)
     log("print format added: " + pfn[0])
+
+# keep logins (Activity Log) and pages opened (Route History) 400 days for the SBI Office attendance report
+if frappe.db.exists("DocType", "Log Settings"):
+    lset = frappe.get_doc("Log Settings")
+    lchanged = False
+    for lt in ["Activity Log", "Route History"]:
+        lrow = None
+        for r in lset.get("logs_to_clear") or []:
+            if r.ref_doctype == lt:
+                lrow = r
+        if lrow is None:
+            lset.append("logs_to_clear", {"ref_doctype": lt, "days": 400})
+            lchanged = True
+        elif frappe.utils.cint(lrow.days) < 400:
+            lrow.days = 400
+            lchanged = True
+    if lchanged:
+        lset.flags.ignore_permissions = True
+        lset.save(ignore_permissions=True)
+    log("log settings: logins and pages kept 400 days")
 
 # units used on order lines (sq.ft and sq.m already come with ERPNext)
 for u in ["Square Foot", "Square Meter", "Running Meter", "Lump Sum"]:

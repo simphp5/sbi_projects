@@ -375,11 +375,26 @@ function pickProject(title, sub, back, next) {
 }
 
 // ------------------------------------------------------------------ router
+// each Lite ERP screen opened counts as a page visit (Route History) for the HR usage report
+function trackView(key) {
+	let label = key;
+	MENUS.forEach((m) => m.items.forEach((it) => { if (it[0] === key) label = m.label + " › " + it[1]; }));
+	if (key === "home") label = "Home";
+	const route = "Lite ERP › " + label;
+	const now = Date.now();
+	if (S.lastTrack && S.lastTrack[0] === route && now - S.lastTrack[1] < 60000) return;
+	S.lastTrack = [route, now];
+	try {
+		frappe.call({ method: "frappe.desk.doctype.route_history.route_history.deferred_insert",
+			args: { routes: JSON.stringify([{ route: route, creation: frappe.datetime.now_datetime() }]) }, freeze: false }).catch(() => {});
+	} catch (e) { /* tracking never blocks the page */ }
+}
 function go(key, menuId) {
 	if (S.scope !== "all" && S.scope && key === "home") { key = S.homeKey || "me"; menuId = S.homeMenu || "me"; }
 	helpClose();
 	if (menuId) setMenu(menuId);
 	const [kind, arg] = key.indexOf(":") > 0 ? [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)] : [key, ""];
+	trackView(key);
 	if (kind === "ext") { window.open(arg, "_blank"); return; }
 	if (kind === "letter") return pickEmployee(arg.replace("SBI ", ""), (emp) => openLetter(arg, emp));
 	if (kind === "new") return frameNew(arg, { company: S.company });

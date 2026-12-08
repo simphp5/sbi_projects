@@ -353,6 +353,74 @@
 				<td>${esc(r.last_out || "–")}${r.outside ? ` <span class="sbo-pill r">outside</span>` : ""}</td><td class="r">${r.hours ? r.hours.toFixed(2) : "–"}</td></tr>`).join("")}</tbody></table>`
 			: `<div class="sbo-mut">No punches in this month.</div>`}</div>`;
 	}
+	// ---- attendance & usage report (any dates)
+	function repRange(p) {
+		const t = new Date(); const y = t.getFullYear(), m = t.getMonth(), sd = Math.max(1, Math.min(28, Number((S.d || {}).start_day) || 1));
+		if (p === "last") return [ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))];
+		if (p === "salary") { const s0 = t.getDate() >= sd ? new Date(y, m, sd) : new Date(y, m - 1, sd); return [ymd(s0), ymd(new Date(s0.getFullYear(), s0.getMonth() + 1, sd - 1))]; }
+		if (p === "lastsalary") { const s0 = t.getDate() >= sd ? new Date(y, m - 1, sd) : new Date(y, m - 2, sd); return [ymd(s0), ymd(new Date(s0.getFullYear(), s0.getMonth() + 1, sd - 1))]; }
+		if (p === "year") { const fy = m >= 3 ? y : y - 1; return [fy + "-04-01", ymd(t)]; }
+		return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 0))];
+	}
+	function niceRoute(r) {
+		r = String(r || "");
+		const p = r.split("/");
+		const low = (p[0] || "").toLowerCase();
+		if (low === "form" || low === "list" || low === "query-report" || low === "app") return (p[1] || "") + (low === "form" ? " (form)" : low === "list" ? " (list)" : low === "query-report" ? " (report)" : "");
+		if (low === "workspaces") return (p[1] || "") + " (workspace)";
+		return r;
+	}
+	function fmtN(v) { v = Number(v || 0); return v % 1 ? v.toFixed(1) : String(v); }
+	function viewReport() {
+		if (!S.rp) { const r = repRange("month"); S.rp = { preset: "month", from: r[0], to: r[1] }; }
+		const R = S.rep;
+		const presets = [["month", "This month"], ["last", "Last month"], ["salary", "Salary month"], ["lastsalary", "Last salary month"], ["year", "This year (Apr–)"], ["custom", "Custom dates"]];
+		let h = `<div class="sbo-card"><h3>📊 Attendance report <span class="sbo-mut">present · absent · leave · holidays · logins · pages</span></h3>
+			<div class="sbo-rp-f"><select id="sbo-rp-p">${presets.map((p) => `<option value="${p[0]}" ${S.rp.preset === p[0] ? "selected" : ""}>${p[1]}</option>`).join("")}</select>
+				<input type="date" id="sbo-rp-from" value="${esc(S.rp.from)}"><input type="date" id="sbo-rp-to" value="${esc(S.rp.to)}">
+				<button class="sbo-btn pri" data-a="rp-show">Show</button>${R ? `<button class="sbo-btn" data-a="rp-csv">⬇ Excel (CSV)</button>` : ""}</div>`;
+		if (S.rpBusy) h += `<div class="sbo-mut">Working…</div>`;
+		if (R) {
+			const T = R.total || {};
+			h += `<div class="sbo-mut" style="margin:6px 0">${esc(fd(R.from))} – ${esc(fd(R.to))}${R.upto < R.to ? ` · counted up to today (${esc(fd(R.upto))})` : ""} · ${R.rows.length} employees</div>
+				<div class="sbo-sum rp">
+					<div><b>${fmtN(T.present)}</b><span>present days</span></div><div><b class="${T.absent ? "neg" : ""}">${fmtN(T.absent)}</b><span>absent days</span></div>
+					<div><b>${fmtN(T.leave)}</b><span>leave days</span></div><div><b>${fmtN(T.late)}</b><span>late days</span></div>
+					<div><b>${fmtN(T.hours)}</b><span>hours</span></div><div><b>${fmtN(T.logins)}</b><span>logins</span></div></div>
+				<div class="sbo-scroll"><table class="sbo-tbl rp"><thead><tr><th>Employee</th><th>Work days</th><th>Present</th><th>Absent</th><th>Leave</th><th>Holidays</th><th>Late</th><th>Hours</th><th>Logins</th><th>Most visited</th></tr></thead><tbody>
+				${R.rows.map((r, i) => `<tr data-a="rp-row" data-i="${i}" style="cursor:pointer"><td><b>${esc(r.employee_name)}</b><div class="sbo-mut">${esc(r.employee_number || r.employee)}${r.designation ? " · " + esc(r.designation) : ""}${r.status !== "Active" ? " · " + esc(r.status) : ""}</div></td>
+					<td>${r.work_days}</td><td><b>${fmtN(r.present)}</b></td><td>${r.absent ? `<span class="sbo-pill r">${fmtN(r.absent)}</span>` : "0"}</td><td>${fmtN(r.leave)}</td><td>${r.holidays}</td>
+					<td>${r.late ? `<span class="sbo-pill a">${r.late}</span>` : "0"}</td><td>${fmtN(r.hours)}</td>
+					<td>${r.user_id ? r.logins : `<span class="sbo-pill a">no login</span>`}</td><td>${r.top_pages.length ? esc(niceRoute(r.top_pages[0].route)) + ` <span class="sbo-mut">×${r.top_pages[0].n}</span>` : "–"}</td></tr>
+					${S.rpOpen === i ? `<tr class="rp-x"><td colspan="10"><div class="rp-d"><div><b>Last login:</b> ${r.last_login ? esc(r.last_login.replace("T", " ")) : "–"} · <b>Pages opened:</b> ${r.page_views}${r.outside ? ` · <b>Punches outside office:</b> ${r.outside}` : ""}</div>
+						${r.top_pages.length ? `<ol>${r.top_pages.map((p) => `<li>${esc(niceRoute(p.route))} <span class="sbo-mut">× ${p.n}</span></li>`).join("")}</ol>` : `<div class="sbo-mut">No pages opened in these dates.</div>`}
+						<button class="sbo-btn sm" data-a="pick" data-e="${esc(r.employee)}">Open ${esc(r.employee_name)} in SBI Office</button></div></td></tr>` : ""}`).join("")}</tbody></table></div>
+				<div class="sbo-mut" style="margin-top:6px">Present = punched IN or marked present (half day = ½). Absent = working day with no punch, no leave and no approved request. Pages = Lite ERP screens, ERPNext pages and SBI Office opened by the employee's login (kept 400 days).</div>`;
+		}
+		return h + `</div>`;
+	}
+	function fd(s) { const p = String(s || "").slice(0, 10).split("-"); return p.length === 3 ? p[2] + "-" + p[1] + "-" + p[0] : s; }
+	async function loadReport() {
+		const f = ($("#sbo-rp-from") || {}).value || S.rp.from, t = ($("#sbo-rp-to") || {}).value || S.rp.to;
+		if (!f || !t) { toast("Choose both dates", "warn"); return; }
+		if (t < f) { toast("The To date is before the From date", "warn"); return; }
+		S.rp.from = f; S.rp.to = t; S.rpBusy = 1; S.rpOpen = -1; render();
+		try { const r = await call("report", { from_date: f, to_date: t }); S.rep = r.report; }
+		catch (e) { toast(e.message || "Could not load the report", "warn"); }
+		S.rpBusy = 0; render();
+	}
+	function reportCsv() {
+		const R = S.rep; if (!R) return;
+		const q = (v) => '"' + String(v === null || v === undefined ? "" : v).replace(/"/g, '""') + '"';
+		const head = ["Employee", "ID No.", "Designation", "Status", "Work days", "Present", "Absent", "Leave", "Holidays", "Late days", "Hours", "Punches outside", "Logins", "Last login", "Pages opened", "Most visited pages"];
+		const lines = [head.map(q).join(",")];
+		R.rows.forEach((r) => lines.push([r.employee_name, r.employee_number || r.employee, r.designation, r.status, r.work_days, r.present, r.absent, r.leave, r.holidays, r.late, r.hours, r.outside,
+			r.logins, r.last_login, r.page_views, r.top_pages.map((p) => niceRoute(p.route) + " x" + p.n).join("; ")].map(q).join(",")));
+		const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(blob); a.download = "SBI-attendance-" + R.from + "-to-" + R.to + ".csv";
+		document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+	}
 	function viewTeam() {
 		const d = S.d, o = d.office || {}, team = d.team || [];
 		const inn = team.filter((t) => t.last_type === "IN").length;
@@ -361,6 +429,7 @@
 			${team.map((t) => `<tr data-a="pick" data-e="${esc(t.employee)}" style="cursor:pointer"><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
 				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+		h += viewReport();
 		h += `<div class="sbo-card"><h3>Office place <span class="sbo-mut">HR / owner</span></h3>
 			<div class="sbo-mut">${o.set ? `${esc(o.name || "Office")} · ${Number(o.lat).toFixed(6)}, ${Number(o.lng).toFixed(6)} · allowed area ${o.radius} m ·
 				<a href="https://maps.google.com/?q=${o.lat},${o.lng}" target="_blank">map</a>` : "Not set yet. Stand inside the office and press “Set office here”."}</div>
@@ -868,6 +937,9 @@
 		}
 		else if (a === "notify") askNotify();
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
+		else if (a === "rp-show") loadReport();
+		else if (a === "rp-csv") reportCsv();
+		else if (a === "rp-row") { const i = Number(el.dataset.i); S.rpOpen = S.rpOpen === i ? -1 : i; render(); }
 		else if (a === "sharelink") {
 			const u = el.dataset.u, t = el.dataset.t || "SBI Office";
 			const msg = t + ": " + u;
@@ -899,6 +971,12 @@
 	});
 	document.addEventListener("input", (ev) => { if (ev.target && ev.target.id === "sbo-zoom") zoomApply(ev.target.value); });
 	document.addEventListener("change", (ev) => {
+		if (ev.target.id === "sbo-rp-p") {
+			const p = ev.target.value; S.rp.preset = p;
+			if (p !== "custom") { const r = repRange(p); S.rp.from = r[0]; S.rp.to = r[1]; $("#sbo-rp-from").value = r[0]; $("#sbo-rp-to").value = r[1]; loadReport(); }
+			return;
+		}
+		if (ev.target.id === "sbo-rp-from" || ev.target.id === "sbo-rp-to") { S.rp.preset = "custom"; const sel = $("#sbo-rp-p"); if (sel) sel.value = "custom"; return; }
 		if (ev.target && ev.target.id === "sbo-as") { S.asEmp = ev.target.value; S.chosen = 1; S.month = null; load().catch((e) => toast(e.message)); }
 	});
 	window.addEventListener("resize", () => { if ($("#sbo-cam")) viewTransform(); });

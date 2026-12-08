@@ -297,9 +297,144 @@ if act == "month" and emp:
         r["d"] = str(r.d)
     out["month_view"] = {"from": mf, "to": mt, "days": rows, "hours": round(tot, 2), "late": late, "back": back}
 
+# attendance & usage report for HR / owner: any date range
+if act == "report":
+    if not is_mgr:
+        frappe.throw("Only HR or the owner can see the report.")
+    rf = fd.get("from_date") or str(frappe.utils.get_first_day(today))
+    rt = fd.get("to_date") or str(today)
+    if rt < rf:
+        frappe.throw("The To date is before the From date.")
+    if frappe.utils.date_diff(rt, rf) > 400:
+        frappe.throw("Choose at most 13 months.")
+    upto = rt if rt < str(today) else str(today)
+    emps = frappe.db.sql("""select name, employee_name, ifnull(employee_number, '') employee_number, ifnull(designation, '') designation,
+        ifnull(user_id, '') user_id, company, ifnull(holiday_list, '') holiday_list, date_of_joining, relieving_date, status
+        from `tabEmployee` where (status = 'Active' or (relieving_date is not null and relieving_date >= %s))
+        and (date_of_joining is null or date_of_joining <= %s) order by employee_name""", (rf, rt), as_dict=1)
+    # punches per employee per day
+    pk = {}
+    for r in frappe.db.sql("""select employee, date(time) d, min(case when log_type='IN' then time end) first_in,
+            max(case when log_type='OUT' then time end) last_out, count(*) n""" +
+            (", sum(case when ifnull(sbi_within, 1)=0 then 1 else 0 end) outside" if PLUS else ", 0 outside") + """
+            from `tabEmployee Checkin` where date(time) between %s and %s group by employee, date(time)""", (rf, rt), as_dict=1):
+        pk.setdefault(r.employee, {})[str(r.d)] = r
+    # marked attendance (leave, absent, half day, WFH)
+    ak = {}
+    for r in frappe.db.sql("""select employee, attendance_date d, status, ifnull(leave_type, '') leave_type from `tabAttendance`
+            where docstatus=1 and attendance_date between %s and %s""", (rf, rt), as_dict=1):
+        ak.setdefault(r.employee, {})[str(r.d)] = r
+    # approved leave not yet marked as attendance (e.g. future days)
+    lk = {}
+    for r in frappe.db.sql("""select employee, from_date, to_date, half_day, leave_type from `tabLeave Application`
+            where docstatus=1 and status='Approved' and from_date <= %s and to_date >= %s""", (rt, rf), as_dict=1):
+        dd = r.from_date if str(r.from_date) > rf else frappe.utils.getdate(rf)
+        while str(dd) <= str(r.to_date) and str(dd) <= rt:
+            lk.setdefault(r.employee, {})[str(dd)] = r.leave_type
+            dd = frappe.utils.add_days(dd, 1)
+    # holidays per holiday list
+    hcache = {}
+    comp_hl = {}
+    # logins (Activity Log) and pages opened (Route History: desk pages, Lite ERP menus, SBI Office)
+    logins = {}
+    for r in frappe.db.sql("""select user, count(*) n, max(creation) last from `tabActivity Log` where operation='Login' and status='Success'
+            and date(creation) between %s and %s group by user""", (rf, rt), as_dict=1):
+        logins[r.user] = r
+    pages = {}
+    if frappe.db.exists("DocType", "Route History"):
+        for r in frappe.db.sql("""select user, substring_index(route, '/', 2) route, count(*) n from `tabRoute History`
+                where date(creation) between %s and %s group by user, substring_index(route, '/', 2) order by user, n desc""", (rf, rt), as_dict=1):
+            pages.setdefault(r.user, []).append(r)
+    tot = {"present": 0.0, "absent": 0.0, "leave": 0.0, "holidays": 0, "late": 0, "hours": 0.0, "logins": 0}
+    rows = []
+    for e in emps:
+        hl = e.holiday_list
+        if not hl:
+            if e.company not in comp_hl:
+                comp_hl[e.company] = frappe.db.get_value("Company", e.company, "default_holiday_list") or ""
+            hl = comp_hl[e.company]
+        if hl and hl not in hcache:
+            hs = {}
+            for h in frappe.db.sql("select holiday_date, ifnull(weekly_off, 0) w from `tabHoliday` where parent=%s and holiday_date between %s and %s", (hl, rf, rt), as_dict=1):
+                hs[str(h.holiday_date)] = 1
+            hcache[hl] = hs
+        hols = hcache.get(hl, {}) if hl else {}
+        start = rf
+        if e.date_of_joining and str(e.date_of_joining) > start:
+            start = str(e.date_of_joining)
+        end = upto
+        if e.relieving_date and str(e.relieving_date) < end:
+            end = str(e.relieving_date)
+        mp = pk.get(e.name, {})
+        ma = ak.get(e.name, {})
+        ml = lk.get(e.name, {})
+        present = 0.0
+        leave = 0.0
+        absent = 0.0
+        late = 0
+        hours = 0.0
+        work_days = 0
+        hol_n = 0
+        outside = 0
+        dd = frappe.utils.getdate(start)
+        while str(dd) <= end:
+            k = str(dd)
+            p = mp.get(k)
+            a = ma.get(k)
+            if p:
+                outside = outside + frappe.utils.cint(p.outside)
+                if p.first_in and p.last_out and p.last_out > p.first_in:
+                    hours = hours + frappe.utils.time_diff_in_hours(p.last_out, p.first_in)
+                if OFF["in_time"] and p.first_in and str(p.first_in)[11:16] > str(frappe.utils.add_to_date(frappe.utils.get_datetime(k + " " + str(OFF["in_time"])[:5] + ":00"), minutes=frappe.utils.cint(OFF["grace"])))[11:16]:
+                    late = late + 1
+            if k in hols:
+                hol_n = hol_n + 1
+                if p and p.first_in:
+                    present = present + 1
+            else:
+                work_days = work_days + 1
+                st = a.status if a else ""
+                if st == "Half Day":
+                    present = present + 0.5
+                    leave = leave + 0.5
+                elif st == "On Leave" or (not st and not (p and p.first_in) and k in ml):
+                    leave = leave + 1
+                elif st in ("Present", "Work From Home") or (p and p.first_in):
+                    present = present + 1
+                else:
+                    absent = absent + 1
+            dd = frappe.utils.add_days(dd, 1)
+        # holidays in the whole range (also future days)
+        for k in hols:
+            if k > end and k <= rt:
+                hol_n = hol_n + 1
+        lg = logins.get(e.user_id) if e.user_id else None
+        top = []
+        pv = 0
+        for pg in pages.get(e.user_id, []) if e.user_id else []:
+            pv = pv + pg.n
+            if len(top) < 5:
+                top.append({"route": pg.route, "n": pg.n})
+        row = {"employee": e.name, "employee_name": e.employee_name, "employee_number": e.employee_number, "designation": e.designation,
+            "user_id": e.user_id, "work_days": work_days, "present": present, "absent": absent, "leave": leave, "holidays": hol_n,
+            "late": late, "hours": round(hours, 1), "outside": outside, "logins": lg.n if lg else 0, "last_login": str(lg.last)[:16] if lg else "",
+            "page_views": pv, "top_pages": top, "status": e.status}
+        rows.append(row)
+        for k in ["present", "absent", "leave", "holidays", "late", "hours", "logins"]:
+            tot[k] = tot[k] + row[k]
+    tot["hours"] = round(tot["hours"], 1)
+    out["report"] = {"from": rf, "to": rt, "upto": upto, "rows": rows, "total": tot}
+    frappe.response["message"] = out
+
 # first login: the default password must be changed in Lite ERP before punching
 if act == "status" and frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password"):
     out["must_change"] = 1
+
+# the SBI Office opening counts as a page visit in the usage report (at most once every 30 minutes)
+if act == "status" and frappe.db.exists("DocType", "Route History"):
+    if not frappe.db.sql("""select name from `tabRoute History` where user=%s and route='SBI Office' and creation > %s limit 1""",
+            (user, frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-30))):
+        frappe.get_doc({"doctype": "Route History", "user": user, "route": "SBI Office"}).insert(ignore_permissions=True)
 
 # team today for HR / owner
 if is_mgr:

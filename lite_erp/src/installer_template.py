@@ -442,6 +442,26 @@ for pfn in [["SBI Appointment Order", APPOINT_HTML], ["SBI Relieving Order", REL
     pdoc.insert(ignore_permissions=True)
     log("print format added: " + pfn[0])
 
+# keep logins (Activity Log) and pages opened (Route History) 400 days for the SBI Office attendance report
+if frappe.db.exists("DocType", "Log Settings"):
+    lset = frappe.get_doc("Log Settings")
+    lchanged = False
+    for lt in ["Activity Log", "Route History"]:
+        lrow = None
+        for r in lset.get("logs_to_clear") or []:
+            if r.ref_doctype == lt:
+                lrow = r
+        if lrow is None:
+            lset.append("logs_to_clear", {"ref_doctype": lt, "days": 400})
+            lchanged = True
+        elif frappe.utils.cint(lrow.days) < 400:
+            lrow.days = 400
+            lchanged = True
+    if lchanged:
+        lset.flags.ignore_permissions = True
+        lset.save(ignore_permissions=True)
+    log("log settings: logins and pages kept 400 days")
+
 # units used on order lines (sq.ft and sq.m already come with ERPNext)
 for u in ["Square Foot", "Square Meter", "Running Meter", "Lump Sum"]:
     if not frappe.db.exists("UOM", u):

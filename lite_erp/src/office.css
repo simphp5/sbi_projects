@@ -147,3 +147,16 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 
 .sbo-steps { margin: 10px 0 6px 18px; padding: 0; font-size: 13.5px; color: var(--ink); line-height: 1.55; }
 .sbo-steps li { margin-bottom: 3px; }
+
+.sbo-rp-f { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+.sbo-rp-f select, .sbo-rp-f input { width: auto; flex: 1 1 140px; margin: 0; }
+.sbo-sum.rp { grid-template-columns: repeat(3, 1fr); margin: 8px 0; }
+.sbo-sum.rp b { display: block; font-size: 20px; }
+.sbo-sum.rp b.neg { color: #c8102e; }
+.sbo-sum.rp span { font-size: 11.5px; color: var(--mut, #6b7280); }
+.sbo-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.sbo-tbl.rp th, .sbo-tbl.rp td { white-space: nowrap; }
+.sbo-tbl.rp td:first-child { white-space: normal; min-width: 150px; }
+.rp-x td { background: #fafafa; }
+.rp-d ol { margin: 6px 0 8px 18px; padding: 0; }
+@media (min-width: 700px) { .sbo-sum.rp { grid-template-columns: repeat(6, 1fr); } }
