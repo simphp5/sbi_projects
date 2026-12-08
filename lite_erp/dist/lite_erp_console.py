@@ -2083,6 +2083,8 @@ if act == "ms_save":
     so.set("payment_schedule", [])
     for rr in rows_out:
         so.append("payment_schedule", rr)
+    for i in range(len(so.payment_schedule)):
+        so.payment_schedule[i].idx = i + 1
     last = so.transaction_date
     for rr in so.payment_schedule:
         if str(rr.due_date) > str(last):
