@@ -4064,6 +4064,19 @@ function frameDoc() {
 	} catch (e) { /* not loaded */ }
 	return null;
 }
+// Report view inside the page sometimes draws its table while the tab is in the background (the browser then skips the
+// drawing) and stays empty although it says "8 of 8": when the rows are missing, draw it again
+function frameHeal() {
+	try {
+		const w = q("#frame").contentWindow;
+		const r = w.frappe.get_route();
+		const lv = w.cur_list;
+		if (!(r && r[0] === "List" && r[2] === "Report" && lv && (lv.data || []).length)) return;
+		const shown = w.document.querySelectorAll(".report-view .dt-scrollable .dt-row, .dt-scrollable .dt-row").length;
+		if (!shown && !lv.__lx_healed) { lv.__lx_healed = true; lv.refresh(); setTimeout(() => { lv.__lx_healed = false; }, 4000); }
+	} catch (e) { /* ignore */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(frameHeal, 300); });
 function syncDocTools() {
 	const box = q("#crumbs .dtools");
 	if (!box) return;
@@ -4073,7 +4086,7 @@ function syncDocTools() {
 		const w = q("#frame").contentWindow;
 		if (w && w.frappe && w.frappe.router && !w.__lx_tools) {
 			w.__lx_tools = true;
-			w.frappe.router.on("change", () => setTimeout(syncDocTools, 400));
+			w.frappe.router.on("change", () => { setTimeout(syncDocTools, 400); setTimeout(frameHeal, 1500); setTimeout(frameHeal, 4000); });
 			if (w.$) w.$(w.document).on("form-refresh form-load", () => setTimeout(syncDocTools, 200));
 		}
 	} catch (e) { /* ignore */ }
