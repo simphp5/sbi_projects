@@ -633,8 +633,10 @@ if act == "home":
         ps.due_date, ps.payment_amount from `tabPayment Schedule` ps
         join `tabSales Order` so on so.name = ps.parent and ps.parenttype = 'Sales Order'
         where so.docstatus=1 and so.company=%(c)s and ifnull(ps.sbi_billed, 0)=0
-        and ifnull(ps.payment_term, '') != 'Non-milestone items' and so.status not in ('Closed', 'Completed') and ps.due_date <= %(due)s
-        order by ps.due_date limit 12""", pf, as_dict=1)
+        and ifnull(ps.payment_term, '') != 'Non-milestone items' and ifnull(ps.sbi_stage, '') != 'Milestones pending'
+        and so.status not in ('Closed', 'Completed')
+        and not exists (select 1 from `tabSales Invoice` si where si.docstatus < 2 and si.sbi_source_sales_order = so.name and si.sbi_source_payment_terms like concat('%%', ps.name, '%%'))
+        order by so.transaction_date, ps.idx limit 12""", pf, as_dict=1)
     out["sales"] = sql("""select name, posting_date, customer party, project, base_grand_total grand_total, status, docstatus
         from `tabSales Invoice` where company=%(c)s and docstatus < 2 order by creation desc limit 6""", pf, as_dict=1)
     out["purchases"] = sql("""select name, posting_date, supplier party, project, base_grand_total grand_total, status, docstatus
@@ -1207,6 +1209,7 @@ else:
     DATE_F = "delivery_date"
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
+MS_PENDING = "Milestones pending"
 
 # ---------------------------------------------------------------- save typed milestones as a named set for future orders
 if act in ("ms_set_save", "ms_set_delete"):
@@ -1532,7 +1535,8 @@ UOM_ALIAS = {"sqft": "Square Foot", "sq.ft": "Square Foot", "sq ft": "Square Foo
     "tons": "Tonne", "ls": "Lump Sum", "l.s": "Lump Sum", "lumpsum": "Lump Sum", "job": "Lump Sum"}
 
 # one sales order per project: the project's sales order (draft or submitted), if any
-SO_ONE_SQL = """select name, customer, ifnull(customer_name, customer) customer_name, status, docstatus, base_grand_total grand_total, transaction_date
+SO_ONE_SQL = """select name, customer, ifnull(customer_name, customer) customer_name, status, docstatus, base_grand_total grand_total, transaction_date,
+    """ + ("if(ifnull(sbi_ms_pending, '') = '', 0, 1)" if frappe.get_meta("Sales Order").has_field("sbi_ms_pending") else "0") + """ ms_pending
     from `tabSales Order` where docstatus < 2 and (project=%s or name in (select sales_order from `tabProject` where name=%s)) order by creation"""
 if act == "project_so":
     if not project:
@@ -1689,12 +1693,10 @@ if act == "order_create":
                 frappe.throw(bn + ": every stage needs a name.")
             if pc <= 0:
                 frappe.throw(bn + " - " + nm + ": the % must be more than 0.")
-            if not r.get("due_date"):
-                frappe.throw(bn + " - " + nm + ": give the bill-on date.")
             for x in blds[bn]["stages"]:
                 if x["name"].lower() == nm[:100].lower():
                     frappe.throw(bn + ": stage " + nm + " is used twice. Give each stage of a building its own name.")
-            dd = str(r.get("due_date"))
+            dd = str(r.get("due_date") or frappe.utils.add_days(today, len(blds[bn]["stages"])))
             if dd < today:
                 dd = today
             blds[bn]["stages"].append({"name": nm[:100], "pct": pc, "due_date": dd, "desc": (r.get("description") or "").strip()[:240]})
@@ -1732,9 +1734,7 @@ if act == "order_create":
                 frappe.throw("Every milestone needs a name.")
             if pc <= 0:
                 frappe.throw("Milestone " + nm + " needs a % more than 0.")
-            if not r.get("due_date"):
-                frappe.throw("Milestone " + nm + " needs a date.")
-            dd = str(r.get("due_date"))
+            dd = str(r.get("due_date") or frappe.utils.add_days(today, len(ms)))
             if dd < today:
                 dd = today
             for x in ms:
@@ -1845,6 +1845,8 @@ if act == "order_create":
             o.po_no = (fd.get("po_no") or "").strip()[:140]
         if fd.get("po_date"):
             o.po_date = fd.get("po_date")
+    if KIND == "sales" and fd.get("ms_pending") and frappe.get_meta(O_DT).has_field("sbi_ms_pending"):
+        o.sbi_ms_pending = fd.get("ms_pending")
     o.insert(ignore_permissions=True)
     out = {"name": o.name, "doctype": O_DT, "grand_total": o.grand_total, "lines": len(lines), "milestones": len(ms)}
     if KIND == "sales" and not pr.get("sales_order"):
@@ -1895,6 +1897,7 @@ if act in ("ms_get", "ms_save"):
     if not so.has_permission("write") and not so.has_permission("submit") and not ok:
         frappe.throw("You cannot change " + oname + ".")
     has_b = frappe.get_meta("Payment Schedule").has_field("sbi_building")
+    has_pend = frappe.get_meta(O_DT).has_field("sbi_ms_pending")
     e_msn = 0.0
     e_non = 0.0
     for it in so.items:
@@ -1926,10 +1929,24 @@ if act == "ms_get":
             "budget": frappe.utils.flt(ps.get("sbi_building_budget")) if has_b else 0, "due_date": str(ps.due_date or ""),
             "description": desc, "billed": e_billed.get(ps.name, "")})
     out = {"order": oname, "docstatus": so.docstatus, "party": so.get(PARTY), "ms_net": e_msn, "non_net": e_non, "rows": rows,
+        "pending": json.loads(so.get("sbi_ms_pending") or "null") if has_pend else None,
         "has_building": 1 if has_b else 0, "stages": frappe.get_all("Project Stage", pluck="name", order_by="sequence asc", limit_page_length=300)}
     done = True
 
-if act == "ms_save":
+if act == "ms_save" and fd.get("pending"):
+    # not finished yet: keep what was typed, change nothing on the order
+    if not has_pend:
+        frappe.throw("Run the Lite ERP update once more (pending milestones field is not set up).")
+    pend = fd.get("pending")
+    if pend == "clear":
+        frappe.db.set_value(O_DT, oname, "sbi_ms_pending", "", update_modified=False)
+    else:
+        json.loads(pend)
+        frappe.db.set_value(O_DT, oname, "sbi_ms_pending", pend, update_modified=False)
+    out = {"ok": 1, "pending": 0 if pend == "clear" else 1}
+    done = True
+
+if act == "ms_save" and not fd.get("pending"):
     mode = fd.get("mode") or "list"
     if mode == "bld" and not has_b:
         frappe.throw("Run the Lite ERP update once more (building fields are not set up).")
@@ -1963,9 +1980,7 @@ if act == "ms_save":
             mp = bseen[bn]["budget"] * pc / e_msn
         else:
             mp = pc
-        dd = str(r.get("due_date") or "")
-        if not dd:
-            frappe.throw(nm + ": give the bill-on date.")
+        dd = ""
         new.append({"row": r.get("row") or "", "name": nm, "building": bn, "bpct": pc if bn else 0, "budget": bseen[bn]["budget"] if bn else 0,
             "mp": mp, "due_date": dd, "desc": (r.get("description") or "").strip()[:240]})
     if not new:
@@ -2000,9 +2015,18 @@ if act == "ms_save":
     # one bill-on date per stage (ERPNext needs them different)
     used = {}
     for m in new:
+        if m["row"] in e_billed:
+            m["due_date"] = str(frappe.db.get_value("Payment Schedule", m["row"], "due_date") or "")
+            used[m["due_date"]] = 1
+    nxt = str(so.transaction_date)
+    for m in new:
+        if m["due_date"]:
+            continue
+        m["due_date"] = nxt
         while m["due_date"] in used:
             m["due_date"] = str(frappe.utils.add_days(m["due_date"], 1))
         used[m["due_date"]] = 1
+        nxt = str(frappe.utils.add_days(m["due_date"], 1))
     nonrow = None
     for ps in so.payment_schedule:
         if ps.payment_term == NON_MS_TERM:
@@ -2067,6 +2091,8 @@ if act == "ms_save":
             last = rr.due_date
     if so.docstatus == 1:
         so.flags.ignore_validate_update_after_submit = True
+    if has_pend:
+        so.sbi_ms_pending = ""
     so.flags.ignore_permissions = True
     so.save(ignore_permissions=True)
     out = {"ok": 1, "rows": len(new)}
@@ -2093,6 +2119,7 @@ if act == "orders":
                 non = non + frappe.utils.flt(ln.amount)
         o["ms_net"] = msn
         o["non_net"] = non
+        o["ms_pending"] = 1 if (KIND == "sales" and frappe.get_meta(O_DT).has_field("sbi_ms_pending") and frappe.db.get_value(O_DT, o.name, "sbi_ms_pending")) else 0
         share = msn / (msn + non) if (msn + non) else 1
         invs = sql("select name, docstatus, ifnull(sbi_source_payment_terms, '') terms, ifnull(sbi_stage, '') stage, base_grand_total grand_total from `tab" + INV_DT +
             "` where " + SRC + "=%s and docstatus < 2 order by creation", o.name, as_dict=1) if frappe.get_meta(INV_DT).has_field(SRC) else []
@@ -2181,6 +2208,8 @@ if act == "ms_bill":
         frappe.throw("This milestone is no longer on " + oname + ".")
     if term.payment_term == NON_MS_TERM:
         frappe.throw("This line is for non-milestone items. Use Non-MS bill.")
+    if (term.get("sbi_stage") or "") == MS_PENDING:
+        frappe.throw("The milestones of " + oname + " are not finished yet. Click Edit milestones, add the stages and save.")
     have = sql("select name from `tab" + INV_DT + "` where " + SRC + "=%s and docstatus < 2 and sbi_source_payment_terms like %s", (oname, "%" + row + "%"))
     if have:
         out = {"name": have[0][0], "doctype": INV_DT, "existing": 1}

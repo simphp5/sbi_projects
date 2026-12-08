@@ -268,6 +268,9 @@ for pair in [["Lead", "company_name"], ["Opportunity", "party_name"], ["Quotatio
     ORDER_FIELDS.append({"dt": pair[0], "fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project",
         "insert_after": pair[1], "in_standard_filter": 1, "search_index": 1,
         "description": "Fill when this enquiry is for an existing project (extra work, change order)."})
+# milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)
+ORDER_FIELDS.append({"dt": "Sales Order", "fieldname": "sbi_ms_pending", "label": "Milestones pending (Lite ERP)", "fieldtype": "Long Text",
+    "insert_after": "payment_schedule", "hidden": 1, "allow_on_submit": 1, "no_copy": 1, "print_hide": 1})
 for f in ORDER_FIELDS:
     cf_name = f["dt"] + "-" + f["fieldname"]
     if frappe.db.exists("Custom Field", cf_name):
