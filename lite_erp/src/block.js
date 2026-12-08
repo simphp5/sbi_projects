@@ -804,7 +804,9 @@ function piPay(inv) {
 	} });
 	dlg.show();
 }
-const JV_KINDS = [["TDS deducted", "less", /tds/i], ["Retention held", "less", /retention/i], ["Deduction / penalty / debit note", "less", null],
+// TDS ledger: "TDS On Contract", "TDS Payable"… not expense ledgers like "Labour Cost (With TDS)"
+const tdsLedger = (ls) => ls.find((l) => /^tds\b/i.test(l) && /contract|payable|194/i.test(l)) || ls.find((l) => /^tds\b/i.test(l)) || ls.find((l) => /tds (payable|deducted)/i.test(l));
+const JV_KINDS = [["TDS deducted", "less", "tds"], ["Retention held", "less", "retention"], ["Deduction / penalty / debit note", "less", null],
 	["Extra charges payable (adds to the bill)", "more", null], ["Other", "less", null]];
 function piJv(inv) {
 	const b = poFind(inv);
@@ -816,7 +818,7 @@ function piJv(inv) {
 			onchange: () => {
 				const k = JV_KINDS.find((x) => x[0] === dlg.get_value("kind")) || JV_KINDS[0];
 				dlg.set_value("side", k[1]);
-				if (k[2] && !dlg.get_value("account")) { const hit = ledgers.find((l) => k[2].test(l)); if (hit) dlg.set_value("account", hit); }
+				if (k[2]) { const hit = k[2] === "tds" ? tdsLedger(ledgers) : ledgers.find((l) => /retention/i.test(l)); if (hit) dlg.set_value("account", hit); }
 				if (!dlg.get_value("remark") || JV_KINDS.some((x) => x[0] === dlg.get_value("remark"))) dlg.set_value("remark", k[0] === "Other" ? "" : k[0]);
 			} },
 		{ fieldname: "side", fieldtype: "Select", label: __("Effect on what we owe the supplier"), reqd: 1, default: "less",
@@ -839,7 +841,7 @@ function piJv(inv) {
 		} catch (e) { dlg.enable_primary_action(); }
 	} });
 	dlg.show();
-	setTimeout(() => { const hit = ledgers.find((l) => /tds/i.test(l) && /payable|194/i.test(l)) || ledgers.find((l) => /tds/i.test(l)); if (hit) dlg.set_value("account", hit); }, 50);
+	setTimeout(() => { const hit = tdsLedger(ledgers); if (hit) dlg.set_value("account", hit); }, 50);
 }
 async function tallySend(docs, after) {
 	const T = (S.po && S.po.d && S.po.d.tally) || (S.tl && S.tl.tally) || {};

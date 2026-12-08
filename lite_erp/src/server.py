@@ -1984,7 +1984,8 @@ if act == "po_board":
         frappe.throw("Pick a project.")
     pco = frappe.db.get_value("Project", project, "company") or company
     olist = sql("""select name, supplier party, transaction_date, base_grand_total grand_total, base_net_total net, per_billed, status, docstatus, company
-        from `tabPurchase Order` where docstatus < 2 and project=%s order by creation desc""", project, as_dict=1)
+        from `tabPurchase Order` where docstatus < 2 and project=%s and not (docstatus = 0 and ifnull(supplier, '') = '')
+        order by creation desc""", project, as_dict=1)
     has_sl = frappe.get_meta("Purchase Order Item").has_field("sbi_sl_no")
     for o in olist:
         o["lines"] = sql("select name, idx, " + ("ifnull(sbi_sl_no, '')" if has_sl else "''") + """ sl, description, qty, uom, rate, amount,
