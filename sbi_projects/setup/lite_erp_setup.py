@@ -154,3 +154,21 @@ def _add_to_saved_layouts(icon, roles):
 			continue
 		layout.append(dict(row, child_icons=[]))
 		frappe.db.set_value("Desktop Layout", name, "layout", json.dumps(layout), update_modified=False)
+
+
+LITE_ROUTE = "/desk/lite-erp"
+
+
+def landing_path(user=None):
+	"""Where a user goes after signing in: staff whose home is the Lite ERP workspace open Lite ERP, everyone else the desk."""
+	user = user or frappe.session.user
+	if not user or user == "Guest":
+		return "/login"
+	if frappe.db.get_value("User", user, "default_workspace") == "Lite ERP" and frappe.db.exists("Workspace", "Lite ERP"):
+		return LITE_ROUTE
+	return "/app"
+
+
+@frappe.whitelist()
+def landing():
+	return landing_path()

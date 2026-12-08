@@ -300,7 +300,12 @@
       if(r.ok){
         show('ok','Signed in. Redirecting…');
         var next=new URLSearchParams(location.search).get('redirect-to');
-        location.href = next || '/app';
+        if(next){ location.href = next; return; }
+        // staff whose home is Lite ERP open Lite ERP; everyone else the desk
+        fetch('/api/method/sbi_projects.setup.lite_erp_setup.landing',{headers:{'Accept':'application/json'},credentials:'same-origin'})
+          .then(function(x){ return x.json(); })
+          .then(function(d){ location.href = (d && d.message) || '/app'; })
+          .catch(function(){ location.href = '/app'; });
         return;
       }
       return r.json().catch(function(){return{};}).then(function(){

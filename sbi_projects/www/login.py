@@ -9,7 +9,9 @@ no_cache = 1
 def get_context(context):
 	# Already signed in -> straight to the desk.
 	if frappe.session.user and frappe.session.user != "Guest":
-		frappe.local.flags.redirect_location = "/app"
+		from sbi_projects.setup.lite_erp_setup import landing_path
+
+		frappe.local.flags.redirect_location = landing_path()
 		raise frappe.Redirect
 
 	context.no_cache = 1
