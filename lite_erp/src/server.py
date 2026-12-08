@@ -46,7 +46,7 @@ AREA_ACTS = {
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
 if not ok and act != "init":
-    can = act in ("doc_print_opts", "doc_rename")  # checked against the document's own permissions
+    can = act in ("doc_print_opts", "doc_rename", "doc_files", "doc_file_cat", "doc_file_del")  # checked against the document's own permissions
     for ar in AREAS:
         if act in AREA_ACTS.get(ar, []):
             can = True
@@ -1726,6 +1726,12 @@ if act == "order_create":
             k = k + 1
         frappe.get_doc({"doctype": "Payment Terms Template", "template_name": tname, "terms": tdet}).insert(ignore_permissions=True)
         o.payment_terms_template = tname
+    if KIND == "sales":
+        # customer's purchase order number and date (its files are attached after the order is made)
+        if (fd.get("po_no") or "").strip():
+            o.po_no = (fd.get("po_no") or "").strip()[:140]
+        if fd.get("po_date"):
+            o.po_date = fd.get("po_date")
     o.insert(ignore_permissions=True)
     out = {"name": o.name, "doctype": O_DT, "grand_total": o.grand_total, "lines": len(lines), "milestones": len(ms)}
     if KIND == "sales" and not pr.get("sales_order"):
@@ -1781,6 +1787,8 @@ if act == "orders":
                         t["draft_invoice"] = x.name
             if not t["invoice"] and t.sales_invoice and KIND == "sales":
                 t["invoice"] = t.sales_invoice
+    for o in olist:
+        o["doc_count"] = frappe.db.count("File", {"attached_to_doctype": O_DT, "attached_to_name": o.name, "is_folder": 0})
     out["orders"] = olist
     pcol = "customer" if KIND == "sales" else "supplier"
     out["invoices"] = sql("select name, posting_date, " + pcol + " party, ifnull(sbi_stage, '') stage, base_grand_total grand_total, outstanding_amount, status, docstatus from `tab" + INV_DT +
@@ -1913,6 +1921,54 @@ if act == "nonms_bill":
         inv.due_date = frappe.utils.nowdate()
         inv.insert(ignore_permissions=True)
         out = {"name": inv.name, "doctype": INV_DT}
+    done = True
+
+# ================================================================== files attached to a document (customer PO, quotation, drawings, other)
+FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"]
+if act in ("doc_files", "doc_file_cat", "doc_file_del"):
+    fdt = fd.get("doctype") or ""
+    fnm = fd.get("name") or ""
+    if not fdt or not fnm or not frappe.db.exists(fdt, fnm):
+        frappe.throw("Open a saved document first.")
+    fdoc = frappe.get_doc(fdt, fnm)
+    if not fdoc.has_permission("read"):
+        frappe.throw("You cannot open " + fnm + ".")
+    can_edit = fdoc.has_permission("write") or fdoc.has_permission("submit")
+    has_cat = frappe.get_meta("File").has_field("sbi_doc_category")
+    if act in ("doc_file_cat", "doc_file_del"):
+        if not can_edit:
+            frappe.throw("You cannot change the files of " + fnm + ".")
+        fid = fd.get("file") or ""
+        frow = frappe.db.get_value("File", fid, ["attached_to_doctype", "attached_to_name"], as_dict=1)
+        if not frow or frow.attached_to_doctype != fdt or frow.attached_to_name != fnm:
+            frappe.throw("That file is not attached to " + fnm + ".")
+        if act == "doc_file_cat":
+            cat = fd.get("category") or "Other"
+            if cat not in FILE_CATS:
+                cat = "Other"
+            if has_cat:
+                fvals = {"sbi_doc_category": cat}
+                # a password-locked file arrives already encrypted in the browser; keep how to unlock it (never the password)
+                if frappe.utils.cint(fd.get("protected")) and frappe.get_meta("File").has_field("sbi_crypto"):
+                    cr = fd.get("crypto") or ""
+                    if not cr.startswith("{") or "\"salt\"" not in cr or "\"iv\"" not in cr:
+                        frappe.throw("The lock details of this file are missing.")
+                    fvals["sbi_protected"] = 1
+                    fvals["sbi_crypto"] = cr[:4000]
+                frappe.db.set_value("File", fid, fvals, update_modified=False)
+        else:
+            frappe.delete_doc("File", fid, ignore_permissions=True)
+    files = frappe.get_all("File", filters={"attached_to_doctype": fdt, "attached_to_name": fnm, "is_folder": 0},
+        fields=["name", "file_name", "file_url", "is_private", "file_size", "creation", "owner"] + (["sbi_doc_category"] if has_cat else []) +
+            (["sbi_protected", "sbi_crypto"] if frappe.get_meta("File").has_field("sbi_crypto") else []),
+        order_by="creation asc")
+    for fl in files:
+        fl["category"] = (fl.get("sbi_doc_category") or "Other") if has_cat else "Other"
+        fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+        fl["protected"] = frappe.utils.cint(fl.get("sbi_protected"))
+        fl["crypto"] = fl.get("sbi_crypto") or ""
+    out = {"files": files, "categories": FILE_CATS, "can_edit": 1 if can_edit else 0,
+        "po_no": fdoc.get("po_no") or "", "po_date": str(fdoc.get("po_date") or "")}
     done = True
 
 # ================================================================== any document: print options, rename the ID

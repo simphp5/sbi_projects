@@ -72,7 +72,7 @@ AREA_ACTS = {
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
 if not ok and act != "init":
-    can = act in ("doc_print_opts", "doc_rename")  # checked against the document's own permissions
+    can = act in ("doc_print_opts", "doc_rename", "doc_files", "doc_file_cat", "doc_file_del")  # checked against the document's own permissions
     for ar in AREAS:
         if act in AREA_ACTS.get(ar, []):
             can = True
@@ -1752,6 +1752,12 @@ if act == "order_create":
             k = k + 1
         frappe.get_doc({"doctype": "Payment Terms Template", "template_name": tname, "terms": tdet}).insert(ignore_permissions=True)
         o.payment_terms_template = tname
+    if KIND == "sales":
+        # customer's purchase order number and date (its files are attached after the order is made)
+        if (fd.get("po_no") or "").strip():
+            o.po_no = (fd.get("po_no") or "").strip()[:140]
+        if fd.get("po_date"):
+            o.po_date = fd.get("po_date")
     o.insert(ignore_permissions=True)
     out = {"name": o.name, "doctype": O_DT, "grand_total": o.grand_total, "lines": len(lines), "milestones": len(ms)}
     if KIND == "sales" and not pr.get("sales_order"):
@@ -1807,6 +1813,8 @@ if act == "orders":
                         t["draft_invoice"] = x.name
             if not t["invoice"] and t.sales_invoice and KIND == "sales":
                 t["invoice"] = t.sales_invoice
+    for o in olist:
+        o["doc_count"] = frappe.db.count("File", {"attached_to_doctype": O_DT, "attached_to_name": o.name, "is_folder": 0})
     out["orders"] = olist
     pcol = "customer" if KIND == "sales" else "supplier"
     out["invoices"] = sql("select name, posting_date, " + pcol + " party, ifnull(sbi_stage, '') stage, base_grand_total grand_total, outstanding_amount, status, docstatus from `tab" + INV_DT +
@@ -1939,6 +1947,54 @@ if act == "nonms_bill":
         inv.due_date = frappe.utils.nowdate()
         inv.insert(ignore_permissions=True)
         out = {"name": inv.name, "doctype": INV_DT}
+    done = True
+
+# ================================================================== files attached to a document (customer PO, quotation, drawings, other)
+FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"]
+if act in ("doc_files", "doc_file_cat", "doc_file_del"):
+    fdt = fd.get("doctype") or ""
+    fnm = fd.get("name") or ""
+    if not fdt or not fnm or not frappe.db.exists(fdt, fnm):
+        frappe.throw("Open a saved document first.")
+    fdoc = frappe.get_doc(fdt, fnm)
+    if not fdoc.has_permission("read"):
+        frappe.throw("You cannot open " + fnm + ".")
+    can_edit = fdoc.has_permission("write") or fdoc.has_permission("submit")
+    has_cat = frappe.get_meta("File").has_field("sbi_doc_category")
+    if act in ("doc_file_cat", "doc_file_del"):
+        if not can_edit:
+            frappe.throw("You cannot change the files of " + fnm + ".")
+        fid = fd.get("file") or ""
+        frow = frappe.db.get_value("File", fid, ["attached_to_doctype", "attached_to_name"], as_dict=1)
+        if not frow or frow.attached_to_doctype != fdt or frow.attached_to_name != fnm:
+            frappe.throw("That file is not attached to " + fnm + ".")
+        if act == "doc_file_cat":
+            cat = fd.get("category") or "Other"
+            if cat not in FILE_CATS:
+                cat = "Other"
+            if has_cat:
+                fvals = {"sbi_doc_category": cat}
+                # a password-locked file arrives already encrypted in the browser; keep how to unlock it (never the password)
+                if frappe.utils.cint(fd.get("protected")) and frappe.get_meta("File").has_field("sbi_crypto"):
+                    cr = fd.get("crypto") or ""
+                    if not cr.startswith("{") or "\"salt\"" not in cr or "\"iv\"" not in cr:
+                        frappe.throw("The lock details of this file are missing.")
+                    fvals["sbi_protected"] = 1
+                    fvals["sbi_crypto"] = cr[:4000]
+                frappe.db.set_value("File", fid, fvals, update_modified=False)
+        else:
+            frappe.delete_doc("File", fid, ignore_permissions=True)
+    files = frappe.get_all("File", filters={"attached_to_doctype": fdt, "attached_to_name": fnm, "is_folder": 0},
+        fields=["name", "file_name", "file_url", "is_private", "file_size", "creation", "owner"] + (["sbi_doc_category"] if has_cat else []) +
+            (["sbi_protected", "sbi_crypto"] if frappe.get_meta("File").has_field("sbi_crypto") else []),
+        order_by="creation asc")
+    for fl in files:
+        fl["category"] = (fl.get("sbi_doc_category") or "Other") if has_cat else "Other"
+        fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+        fl["protected"] = frappe.utils.cint(fl.get("sbi_protected"))
+        fl["crypto"] = fl.get("sbi_crypto") or ""
+    out = {"files": files, "categories": FILE_CATS, "can_edit": 1 if can_edit else 0,
+        "po_no": fdoc.get("po_no") or "", "po_date": str(fdoc.get("po_date") or "")}
     done = True
 
 # ================================================================== any document: print options, rename the ID
@@ -3628,7 +3684,19 @@ a.pill.red { cursor: pointer; }
 #crumbs .dtools.hide { display: none; }
 /* financial year picker in the breadcrumb bar */
 #fy { height: 28px; border-radius: 99px; border: 1px solid var(--sb-red); padding: 0 10px; margin-right: 8px; font-size: 12px; font-weight: 600; background: var(--sb-red-soft); color: var(--sb-red-txt, #a50e26); cursor: pointer; }
-@media (max-width: 760px) { #fy { font-size: 11px; padding: 0 6px; margin-right: 4px; } }'''
+@media (max-width: 760px) { #fy { font-size: 11px; padding: 0 6px; margin-right: 4px; } }
+/* documents picker (customer PO, quotation, drawings, other) with optional password lock */
+.fpick { margin-top: 8px; }
+.fpick .fgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.fpick .fcat { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-color) !important; border: 1px dashed var(--border-color); border-radius: 8px; padding: 8px; }
+.fpick .fcat input { font-weight: 400; font-size: 12px; max-width: 100%; }
+.fpick .fl-lock { display: flex !important; flex-direction: row !important; gap: 6px; align-items: center; margin: 10px 0 6px; font-weight: 600; font-size: 13px !important; color: var(--text-color) !important; }
+.fpick .fl-lock input { width: auto !important; }
+.fpick .fp-pw { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 640px; }
+.fpick .fp-pw.hide { display: none; }
+.fpick .fp-pw .warn { grid-column: 1 / -1; }
+@media (max-width: 900px) { .fpick .fgrid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .fpick .fgrid, .fpick .fp-pw { grid-template-columns: 1fr; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -3944,7 +4012,8 @@ function showFrame() {
 function openTabLink() {
 	setTimeout(syncDocTools, 300);
 	return `<span class="dtools hide"><a data-act="doc-print" title="Print or download this document as PDF">🖨 Print</a>
-		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a></span>
+		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a>
+		<a data-act="doc-files" title="Customer PO, quotation, drawings and other files – can be locked with a password">📎 Files</a></span>
 		<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
 }
 // the document open in the embedded desk: [doctype, name] of a saved form, or null
@@ -4007,6 +4076,174 @@ function docPrintGo(d, v, how) {
 	window.open("/printview?" + p.toString(), "_blank");
 	if (S.printDlg && how !== "view") S.printDlg.hide();
 }
+// ------------------------------------------------------------------ documents on a record: customer PO, quotation, drawings, other – optionally locked with a password
+// A locked file is encrypted here in the browser (AES-GCM 256, key from the password by PBKDF2-SHA256) before it is uploaded;
+// the server keeps only the scrambled file and the salt / iv. Without the password nobody – not even an administrator – can open it.
+const FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"];
+const LOCK_IT = 250000;
+const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function lockKey(pw, salt, it) {
+	const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+	return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: it, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function lockFile(file, pw) {
+	const salt = crypto.getRandomValues(new Uint8Array(16));
+	const iv = crypto.getRandomValues(new Uint8Array(12));
+	const key = await lockKey(pw, salt, LOCK_IT);
+	const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, await file.arrayBuffer());
+	return { blob: new Blob([ct], { type: "application/octet-stream" }),
+		crypto: JSON.stringify({ v: 1, alg: "AES-GCM-256", kdf: "PBKDF2-SHA256", it: LOCK_IT, salt: b64(salt), iv: b64(iv), name: file.name, type: file.type || "application/octet-stream", size: file.size }) };
+}
+const fileSize = (n) => { n = Number(n) || 0; return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : n > 1024 ? Math.round(n / 1024) + " KB" : n + " B"; };
+// upload picked files (each {file, category}) to a record; pw = lock password or ""
+async function filesUpload(dt, dn, picks, pw, onStep) {
+	const done = [];
+	for (let i = 0; i < picks.length; i++) {
+		const p = picks[i];
+		if (onStep) onStep(i + 1, picks.length, p.file.name);
+		let blob = p.file, fname = p.file.name, cr = "";
+		if (pw) { const L = await lockFile(p.file, pw); blob = L.blob; fname = p.file.name + ".locked"; cr = L.crypto; }
+		const fdx = new FormData();
+		fdx.append("file", blob, fname);
+		fdx.append("is_private", "1");
+		fdx.append("doctype", dt);
+		fdx.append("docname", dn);
+		fdx.append("folder", "Home/Attachments");
+		const r = await fetch("/api/method/upload_file", { method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token, Accept: "application/json" }, body: fdx, credentials: "same-origin" });
+		let j = {};
+		try { j = await r.json(); } catch (x) { /* ignore */ }
+		if (!r.ok || !j.message || !j.message.name) {
+			let m = "";
+			try { m = JSON.parse(JSON.parse(j._server_messages)[0]).message; } catch (x) { m = j.exception || ("HTTP " + r.status); }
+			throw new Error(p.file.name + ": " + String(m).replace(/<[^>]+>/g, ""));
+		}
+		await call("doc_file_cat", { doctype: dt, name: dn, file: j.message.name, category: p.category, protected: pw ? 1 : 0, crypto: cr });
+		done.push(j.message.name);
+	}
+	return done;
+}
+// open a file; a locked one asks for its password and is unlocked in this browser only
+function fileOpen(f) {
+	if (!Number(f.protected)) { window.open(f.file_url, "_blank"); return; }
+	let c = {};
+	try { c = JSON.parse(f.crypto || "{}"); } catch (x) { /* ignore */ }
+	if (!c.salt || !c.iv) return frappe.msgprint(__("The lock details of this file are missing."));
+	const viewable = /^(application\/pdf|image\/|text\/)/.test(c.type || "");
+	const dlg = new frappe.ui.Dialog({ title: __("🔒 {0}", [c.name || f.file_name]), fields: [
+		{ fieldname: "pw", fieldtype: "Password", label: __("Password"), reqd: 1 },
+		{ fieldtype: "HTML", options: `<div class="text-muted small">${__("The file is unlocked in this browser only. The password is never sent to the server.")}</div>` },
+	], primary_action_label: viewable ? __("Unlock and open") : __("Unlock and download"), primary_action: async (v) => {
+		const win = viewable ? window.open("", "_blank") : null; // opened now, while the click still counts, so the browser allows it
+		dlg.disable_primary_action();
+		try {
+			const buf = await fetch(f.file_url, { credentials: "same-origin" }).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); });
+			let plain;
+			try {
+				plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(c.iv) }, await lockKey(v.pw, unb64(c.salt), Number(c.it) || LOCK_IT), buf);
+			} catch (x) {
+				if (win) win.close();
+				dlg.enable_primary_action();
+				dlg.set_value("pw", "");
+				return frappe.show_alert({ message: __("Wrong password."), indicator: "red" }, 5);
+			}
+			const url = URL.createObjectURL(new Blob([plain], { type: c.type || "application/octet-stream" }));
+			if (win) win.location.href = url;
+			else { const a = document.createElement("a"); a.href = url; a.download = c.name || "file"; document.body.appendChild(a); a.click(); a.remove(); }
+			setTimeout(() => URL.revokeObjectURL(url), 120000);
+			dlg.hide();
+		} catch (e) {
+			if (win) win.close();
+			dlg.enable_primary_action();
+			frappe.msgprint(__("Could not open the file: {0}", [esc(e.message || e)]));
+		}
+	} });
+	dlg.show();
+}
+// the "add files" block: one picker per kind, and an optional password lock
+function filePickHtml(px, compact) {
+	return `<div class="fpick ${compact ? "compact" : ""}" data-px="${px}">
+		<div class="fgrid">${FILE_CATS.map((c) => `<label class="fcat"><span>${esc(c)}${c === "Other" ? " files" : c === "Drawing" ? "s" : ""}</span>
+			<input type="file" multiple class="fp-in" data-cat="${esc(c)}"></label>`).join("")}</div>
+		<label class="fl-lock"><input type="checkbox" class="fp-lock"> 🔒 Lock these files with a password</label>
+		<div class="fp-pw hide"><input type="password" class="fp-p1" placeholder="Password (at least 6 characters)" autocomplete="new-password">
+			<input type="password" class="fp-p2" placeholder="Type the password again" autocomplete="new-password">
+			<div class="warn small">Keep the password safe: a locked file cannot be opened without it — not even by the administrator.</div></div></div>`;
+}
+// read a picker: {picks:[{file, category}], pw} or {error}
+function filePickRead(root) {
+	const picks = [];
+	root.querySelectorAll(".fp-in").forEach((inp) => [...(inp.files || [])].forEach((f) => picks.push({ file: f, category: inp.dataset.cat })));
+	const lock = root.querySelector(".fp-lock");
+	let pw = "";
+	if (lock && lock.checked && picks.length) {
+		pw = root.querySelector(".fp-p1").value;
+		if (pw.length < 6) return { error: __("The password needs at least 6 characters.") };
+		if (pw !== root.querySelector(".fp-p2").value) return { error: __("The two passwords are not the same.") };
+	}
+	const big = picks.find((p) => p.file.size > 25 * 1048576);
+	if (big) return { error: __("{0} is bigger than 25 MB.", [big.file.name]) };
+	return { picks: picks, pw: pw };
+}
+function fileListHtml(files, canEdit) {
+	if (!files.length) return `<div class="text-muted">${__("No documents yet.")}</div>`;
+	const groups = FILE_CATS.map((c) => [c, files.filter((f) => (f.category || "Other") === c)]).filter((g) => g[1].length);
+	return groups.map((g) => `<div class="fgrp"><div class="fgh">${esc(g[0])} <span class="text-muted">(${g[1].length})</span></div>
+		${g[1].map((f) => {
+			let c = {};
+			try { c = JSON.parse(f.crypto || "{}"); } catch (x) { /* ignore */ }
+			const nm = Number(f.protected) ? (c.name || f.file_name.replace(/\.locked$/, "")) : f.file_name;
+			return `<div class="frow"><a data-dx="open" data-f="${esc(f.name)}">${Number(f.protected) ? "🔒 " : "📄 "}${esc(nm)}</a>
+				<span class="text-muted small">${fileSize(Number(f.protected) ? c.size : f.file_size)} · ${esc(f.by || "")} · ${esc(frappe.datetime.str_to_user(String(f.creation).slice(0, 10)))}</span>
+				${canEdit ? `<select data-dx="cat" data-f="${esc(f.name)}" class="fcatsel">${FILE_CATS.map((x) => `<option ${x === (f.category || "Other") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+				<a class="text-danger" data-dx="del" data-f="${esc(f.name)}" title="${__("Remove")}">✕</a>` : ""}</div>`;
+		}).join("")}</div>`).join("");
+}
+async function filesDialog(dt, dn, after) {
+	let d = await call("doc_files", { doctype: dt, name: dn });
+	const dlg = new frappe.ui.Dialog({ title: __("📎 Documents · {0} {1}", [__(dt), dn]), size: "large", fields: [
+		{ fieldname: "list", fieldtype: "HTML" },
+		{ fieldtype: "Section Break", label: __("Add files"), hidden: d.can_edit ? 0 : 1 },
+		{ fieldname: "add", fieldtype: "HTML", options: `<style>${FILE_CSS}</style>${filePickHtml("dl")}` },
+	], primary_action_label: __("Upload"), primary_action: async () => {
+		const box = dlg.$wrapper[0].querySelector(".fpick");
+		const rd = filePickRead(box);
+		if (rd.error) return frappe.msgprint(rd.error);
+		if (!rd.picks.length) return frappe.msgprint(__("Choose at least one file."));
+		dlg.disable_primary_action();
+		try {
+			await filesUpload(dt, dn, rd.picks, rd.pw, (i, n, nm) => dlg.set_title(__("Uploading {0} of {1}: {2}", [i, n, nm])));
+			frappe.show_alert({ message: __("{0} file(s) added{1}.", [rd.picks.length, rd.pw ? __(" and locked") : ""]), indicator: "green" }, 6);
+			box.querySelectorAll("input").forEach((x) => { if (x.type === "checkbox") x.checked = false; else x.value = ""; });
+			box.querySelector(".fp-pw").classList.add("hide");
+			await refresh();
+		} catch (e) { frappe.msgprint(esc(e.message || String(e))); }
+		dlg.set_title(__("📎 Documents · {0} {1}", [__(dt), dn]));
+		dlg.enable_primary_action();
+	} });
+	const refresh = async () => {
+		d = await call("doc_files", { doctype: dt, name: dn });
+		dlg.fields_dict.list.$wrapper.html(`<style>${FILE_CSS}</style>${d.po_no ? `<div class="fpo">${__("Customer PO")}: <b>${esc(d.po_no)}</b>${d.po_date ? " · " + esc(frappe.datetime.str_to_user(d.po_date)) : ""}</div>` : ""}${fileListHtml(d.files || [], d.can_edit)}`);
+		if (after) after(d);
+	};
+	if (!d.can_edit) dlg.get_primary_btn().addClass("hide");
+	dlg.$wrapper.on("change", ".fp-lock", (e) => dlg.$wrapper.find(".fp-pw").toggleClass("hide", !e.target.checked));
+	dlg.$wrapper.on("click", "[data-dx=open]", (e) => { const f = (d.files || []).find((x) => x.name === e.currentTarget.dataset.f); if (f) fileOpen(f); });
+	dlg.$wrapper.on("change", "[data-dx=cat]", async (e) => { await call("doc_file_cat", { doctype: dt, name: dn, file: e.target.dataset.f, category: e.target.value }); frappe.show_alert({ message: __("Saved"), indicator: "green" }, 2); });
+	dlg.$wrapper.on("click", "[data-dx=del]", (e) => {
+		const f = (d.files || []).find((x) => x.name === e.currentTarget.dataset.f);
+		if (!f) return;
+		frappe.confirm(__("Remove {0}? It cannot be brought back.", [esc(f.file_name)]), async () => { await call("doc_file_del", { doctype: dt, name: dn, file: f.name }); await refresh(); });
+	});
+	await refresh();
+	dlg.show();
+}
+const FILE_CSS = `.fpick .fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.fpick .fcat{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;border:1px dashed #cbd5e1;border-radius:8px;padding:8px}
+	.fpick .fcat input{font-weight:400;font-size:12px;max-width:100%}.fpick .fl-lock{display:flex;gap:6px;align-items:center;margin:10px 0 6px;font-weight:600}
+	.fpick .fp-pw{display:grid;grid-template-columns:1fr 1fr;gap:8px}.fpick .fp-pw .warn{grid-column:1/-1;color:#b45309}.fpick .fp-pw input{padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px}.fpick .hide{display:none}
+	.fgrp{margin-bottom:10px}.fgh{font-weight:600;margin-bottom:4px}.frow{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid #eef0f3}.frow a{cursor:pointer}
+	.frow>a:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fcatsel{font-size:12px;padding:2px 4px}.fpo{margin-bottom:8px}`;
+
 async function docRename() {
 	const d = frameDoc();
 	if (!d) return frappe.msgprint(__("Open a saved document first."));
@@ -4303,12 +4540,14 @@ async function viewOrders(p, kind, mode) {
 	}
 	orders.forEach((o) => {
 		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · billed ${Math.round(o.per_billed || 0)}%</span>
-			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a></h3>
+			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a>
+			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a></h3>
 			<div class="chips"><span class="chip ms">MS work ${money(o.ms_net)}</span><span class="chip non">Non-MS ${money(o.non_net)}</span></div>`;
 		if (o.docstatus === 0) {
 			h += `<div class="box mswait"><div class="ico">⏳</div><div><b>${esc(o.name)} is waiting for your “Submit”.</b>
 				<div class="muted">${esc(o.party)} · ${money(o.grand_total)} · ${o.lines.length} line(s). Open it, check it, then click <b>Submit</b>. Billing starts after that.</div></div>
-				<button class="btn pri" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">Open and submit</button></div>`;
+				<button class="btn pri" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">Open and submit</button>
+				<button class="btn" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}">📎 Documents${o.doc_count ? " (" + o.doc_count + ")" : ""}</button></div>`;
 			return;
 		}
 		h += `<div class="box">${head}`;
@@ -4887,6 +5126,11 @@ async function viewOrderForm(p, kind) {
 				<button class="btn sm" data-act="ms-blank">Type my own milestones</button>
 				<button class="btn sm" data-act="ms-setsave">💾 Save these milestones for future use</button>
 				<span id="ms-total" class="mstot"></span></div></div>
+		${kind === "sales" ? `<div class="fm" id="od-box"><div class="t"><span class="num">4</span> Customer PO and documents <span class="muted">(optional)</span></div>
+			<div class="g g4"><label>Customer PO no.<input id="od-pono" placeholder="as on the customer's PO"></label>
+				<label>Customer PO date<input id="od-podate" type="date"></label><div></div><div></div></div>
+			<div class="muted small">Attach the customer's PO, the quotation, drawings and any other files. Several files at a time are fine.</div>
+			${filePickHtml("od")}</div>` : ""}
 		<div class="bar"><button class="btn pri big" data-act="o-save">Create ${k.word}</button>
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
 		<div class="hint">${noMs ? "After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then make the supplier's invoice from it under Purchase → Purchase orders."
@@ -5110,11 +5354,24 @@ async function orderSave(btn) {
 	const bad = lines.find((l) => !(l.description || "").trim() || !(Number(l.qty) > 0));
 	if (bad) return frappe.msgprint(__("Step 2: every line needs a description and an area / quantity."));
 	if (S.ms.msNet && !S.ms.noMs && Math.abs(msTotals() - 100) > 0.01) return frappe.msgprint(__("Step 3: the milestones must add up to 100% of the MS work."));
+	const odBox = q("#od-box");
+	const od = odBox ? filePickRead(odBox) : { picks: [], pw: "" };
+	if (od.error) return frappe.msgprint(__("Step 4: {0}", [od.error]));
+	if (odBox) { args.po_no = val("#od-pono"); args.po_date = val("#od-podate"); }
 	btn.disabled = true;
 	try {
 		const r = await call("order_create", args);
 		olDraftClear();
-		frappe.show_alert({ message: __("{0} made with {1} line(s) and {2} milestone(s). Check it and click Submit.", [r.name, r.lines, r.milestones]), indicator: "green" }, 8);
+		if (od.picks.length) {
+			try {
+				await filesUpload(r.doctype, r.name, od.picks, od.pw, (i, n, nm) => frappe.dom.freeze(__("Attaching document {0} of {1}: {2}", [i, n, esc(nm)])));
+				frappe.dom.unfreeze();
+			} catch (e) {
+				frappe.dom.unfreeze();
+				frappe.msgprint(__("{0} was made, but a file could not be attached: {1}. Add it again with 📎 Documents.", [r.name, esc(e.message || String(e))]));
+			}
+		}
+		frappe.show_alert({ message: __("{0} made with {1} line(s) and {2} milestone(s){3}. Check it and click Submit.", [r.name, r.lines, r.milestones, od.picks.length ? __(", {0} document(s) attached", [od.picks.length]) : ""]), indicator: "green" }, 8);
 		frameForm(r.doctype, r.name, ordersBack(p, kind, "ms"));
 	} catch (x) { btn.disabled = false; }
 }
@@ -7454,6 +7711,8 @@ R.addEventListener("click", async (e) => {
 	}
 	else if (a === "doc-print") docPrint();
 	else if (a === "doc-rename") docRename();
+	else if (a === "doc-files") { const fd2 = frameDoc(); if (fd2) filesDialog(fd2[0], fd2[1]); else frappe.msgprint(__("Open a saved document first.")); }
+	else if (a === "o-docs") filesDialog(el.dataset.dt, el.dataset.name, () => { const c = el.querySelector(".dn"); if (c) c.textContent = ""; });
 	else if (a === "newtab") {
 		let url = BASE;
 		try { url = q("#frame").contentWindow.location.href; } catch (x) { /* ignore */ }
@@ -7644,6 +7903,7 @@ R.addEventListener("change", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.name === "o-mode2") { olRead(); olSetLump(e.target.value === "lump"); return; }
 	if (/^ol-l(u|ms)$/.test(e.target.id)) { olTotals(); return; }
+	if (e.target.classList.contains("fp-lock")) { const pb = e.target.closest(".fpick"); if (pb) pb.querySelector(".fp-pw").classList.toggle("hide", !e.target.checked); return; }
 	if (e.target.id === "tl-all") { R.querySelectorAll(".tl-pick").forEach((x) => (x.checked = e.target.checked)); return; }
 	const id = e.target.id;
 	if (id === "company") {
@@ -10077,6 +10337,20 @@ for tdt in ["Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry
             tcf.description = "Blank = waiting to be sent (when Tally Settings sends ERPNext to Tally). Send = send this one now (Lite ERP). After fixing a Failed record set Retry. Skip = never send."
             tcf.save(ignore_permissions=True)
             log("Tally status: Send added on " + tdt)
+# files attached in Lite ERP carry a kind: customer PO, quotation, drawing or other
+if not frappe.db.exists("Custom Field", "File-sbi_doc_category"):
+    frappe.get_doc({"doctype": "Custom Field", "dt": "File", "fieldname": "sbi_doc_category", "label": "Document kind (Lite ERP)",
+        "fieldtype": "Select", "options": "\nCustomer PO\nQuotation\nDrawing\nOther", "insert_after": "file_name", "in_list_view": 1,
+        "in_standard_filter": 1}).insert(ignore_permissions=True)
+    log("File: document kind field added")
+# password-locked attachments: the file is encrypted in the browser; these keep the flag and how to unlock it (salt, iv – never the password)
+for lf in [{"fieldname": "sbi_protected", "label": "Locked with a password (Lite ERP)", "fieldtype": "Check", "insert_after": "sbi_doc_category", "read_only": 1},
+           {"fieldname": "sbi_crypto", "label": "Lock details", "fieldtype": "Small Text", "insert_after": "sbi_protected", "read_only": 1, "hidden": 1}]:
+    if not frappe.db.exists("Custom Field", "File-" + lf["fieldname"]):
+        lfd = {"doctype": "Custom Field", "dt": "File"}
+        lfd.update(lf)
+        frappe.get_doc(lfd).insert(ignore_permissions=True)
+        log("File: " + lf["fieldname"] + " field added")
 # milestone sets typed in Lite ERP and saved for future orders
 ORDER_FIELDS.append({"dt": "Payment Terms Template", "fieldname": "sbi_ms_set", "label": "Lite ERP milestone set", "fieldtype": "Check", "default": "0",
     "insert_after": "template_name", "in_list_view": 1, "in_standard_filter": 1,

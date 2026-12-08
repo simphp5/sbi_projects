@@ -234,6 +234,20 @@ for tdt in ["Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry
             tcf.description = "Blank = waiting to be sent (when Tally Settings sends ERPNext to Tally). Send = send this one now (Lite ERP). After fixing a Failed record set Retry. Skip = never send."
             tcf.save(ignore_permissions=True)
             log("Tally status: Send added on " + tdt)
+# files attached in Lite ERP carry a kind: customer PO, quotation, drawing or other
+if not frappe.db.exists("Custom Field", "File-sbi_doc_category"):
+    frappe.get_doc({"doctype": "Custom Field", "dt": "File", "fieldname": "sbi_doc_category", "label": "Document kind (Lite ERP)",
+        "fieldtype": "Select", "options": "\nCustomer PO\nQuotation\nDrawing\nOther", "insert_after": "file_name", "in_list_view": 1,
+        "in_standard_filter": 1}).insert(ignore_permissions=True)
+    log("File: document kind field added")
+# password-locked attachments: the file is encrypted in the browser; these keep the flag and how to unlock it (salt, iv – never the password)
+for lf in [{"fieldname": "sbi_protected", "label": "Locked with a password (Lite ERP)", "fieldtype": "Check", "insert_after": "sbi_doc_category", "read_only": 1},
+           {"fieldname": "sbi_crypto", "label": "Lock details", "fieldtype": "Small Text", "insert_after": "sbi_protected", "read_only": 1, "hidden": 1}]:
+    if not frappe.db.exists("Custom Field", "File-" + lf["fieldname"]):
+        lfd = {"doctype": "Custom Field", "dt": "File"}
+        lfd.update(lf)
+        frappe.get_doc(lfd).insert(ignore_permissions=True)
+        log("File: " + lf["fieldname"] + " field added")
 # milestone sets typed in Lite ERP and saved for future orders
 ORDER_FIELDS.append({"dt": "Payment Terms Template", "fieldname": "sbi_ms_set", "label": "Lite ERP milestone set", "fieldtype": "Check", "default": "0",
     "insert_after": "template_name", "in_list_view": 1, "in_standard_filter": 1,

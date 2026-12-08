@@ -591,3 +591,15 @@ a.pill.red { cursor: pointer; }
 /* financial year picker in the breadcrumb bar */
 #fy { height: 28px; border-radius: 99px; border: 1px solid var(--sb-red); padding: 0 10px; margin-right: 8px; font-size: 12px; font-weight: 600; background: var(--sb-red-soft); color: var(--sb-red-txt, #a50e26); cursor: pointer; }
 @media (max-width: 760px) { #fy { font-size: 11px; padding: 0 6px; margin-right: 4px; } }
+/* documents picker (customer PO, quotation, drawings, other) with optional password lock */
+.fpick { margin-top: 8px; }
+.fpick .fgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.fpick .fcat { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-color) !important; border: 1px dashed var(--border-color); border-radius: 8px; padding: 8px; }
+.fpick .fcat input { font-weight: 400; font-size: 12px; max-width: 100%; }
+.fpick .fl-lock { display: flex !important; flex-direction: row !important; gap: 6px; align-items: center; margin: 10px 0 6px; font-weight: 600; font-size: 13px !important; color: var(--text-color) !important; }
+.fpick .fl-lock input { width: auto !important; }
+.fpick .fp-pw { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 640px; }
+.fpick .fp-pw.hide { display: none; }
+.fpick .fp-pw .warn { grid-column: 1 / -1; }
+@media (max-width: 900px) { .fpick .fgrid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .fpick .fgrid, .fpick .fp-pw { grid-template-columns: 1fr; } }
