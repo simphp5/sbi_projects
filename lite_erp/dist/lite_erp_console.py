@@ -10669,6 +10669,11 @@ PROPS = [
     ["Employee", "default_shift", "hidden", "1", "Check"],
     ["Attendance Request", "shift", "hidden", "1", "Check"],
     ["Employee", "employee_number", "label", "Employee ID No.", "Data"],
+    # Payment Due Date is not used by Shiv Bharat: hidden on sales invoices (ERPNext still fills it with the posting date by itself)
+    ["Sales Invoice", "due_date", "hidden", "1", "Check"],
+    ["Sales Invoice", "due_date", "in_list_view", "0", "Check"],
+    ["Sales Invoice", "due_date", "in_standard_filter", "0", "Check"],
+    ["Sales Invoice", "due_date", "print_hide", "1", "Check"],
 ]
 for pp in PROPS:
     if not frappe.db.exists("DocType", pp[0]) or not frappe.get_meta(pp[0]).has_field(pp[1]):
