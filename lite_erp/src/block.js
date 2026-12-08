@@ -950,7 +950,7 @@ async function orderBill(el, act) {
 	const kind = el.dataset.kind;
 	frappe.dom.freeze(__("Making the bill…"));
 	try {
-		const r = await call(act, { kind: kind, order: el.dataset.o, row: el.dataset.row || "" });
+		const r = await call(act, { kind: kind, order: el.dataset.o, row: el.dataset.row || "", project: el.dataset.p || "" });
 		frappe.dom.unfreeze();
 		if (r.existing) frappe.show_alert({ message: __("A bill was already started: {0}", [r.name]), indicator: "orange" }, 5);
 		frameForm(r.doctype, r.name, ordersBack(p, kind, act === "nonms_bill" ? "nonms" : "ms"));

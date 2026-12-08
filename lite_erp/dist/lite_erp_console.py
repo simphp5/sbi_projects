@@ -1235,6 +1235,20 @@ else:
     DATE_F = "delivery_date"
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
+
+# the project a sales invoice goes to: the project page it was made from, the order's project, or a project that points to the order –
+# the first one whose customer is the order's customer (ERPNext refuses a project of another customer)
+def order_project(o, page_project=""):
+    cands = []
+    for x in [page_project, o.get("project") or ""] + frappe.get_all("Project", filters={"sales_order": o.name}, pluck="name", order_by="creation desc"):
+        if x and x not in cands and frappe.db.exists("Project", x):
+            cands.append(x)
+    for x in cands:
+        pc = frappe.db.get_value("Project", x, "customer") or ""
+        if not pc or pc == o.customer:
+            return x
+    return ""
+
 MS_PENDING = "Milestones pending"
 
 # ---------------------------------------------------------------- save typed milestones as a named set for future orders
@@ -2222,9 +2236,7 @@ if act == "ms_bill":
     o = frappe.get_doc(O_DT, oname)
     if o.docstatus != 1:
         frappe.throw(O_DT + " " + oname + " is not submitted yet. Open it and click Submit first.")
-    prj = o.get("project") or ""
-    if not prj and KIND == "sales":
-        prj = frappe.db.get_value("Project", {"sales_order": oname}, "name") or ""
+    prj = order_project(o, project) if KIND == "sales" else (o.get("project") or "")
     cc = frappe.db.get_value("Project", prj, "cost_center") if prj else ""
     term = None
     for t in o.payment_schedule:
@@ -2312,9 +2324,7 @@ if act == "nonms_bill":
     o = frappe.get_doc(O_DT, oname)
     if o.docstatus != 1:
         frappe.throw(O_DT + " " + oname + " is not submitted yet. Open it and click Submit first.")
-    prj = o.get("project") or ""
-    if not prj and KIND == "sales":
-        prj = frappe.db.get_value("Project", {"sales_order": oname}, "name") or ""
+    prj = order_project(o, project) if KIND == "sales" else (o.get("project") or "")
     cc = frappe.db.get_value("Project", prj, "cost_center") if prj else ""
     nonset = {}
     for it in o.items:
@@ -5079,7 +5089,7 @@ async function orderBill(el, act) {
 	const kind = el.dataset.kind;
 	frappe.dom.freeze(__("Making the bill…"));
 	try {
-		const r = await call(act, { kind: kind, order: el.dataset.o, row: el.dataset.row || "" });
+		const r = await call(act, { kind: kind, order: el.dataset.o, row: el.dataset.row || "", project: el.dataset.p || "" });
 		frappe.dom.unfreeze();
 		if (r.existing) frappe.show_alert({ message: __("A bill was already started: {0}", [r.name]), indicator: "orange" }, 5);
 		frameForm(r.doctype, r.name, ordersBack(p, kind, act === "nonms_bill" ? "nonms" : "ms"));
