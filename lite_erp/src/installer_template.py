@@ -707,8 +707,8 @@ for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFF
     fdoc.insert(ignore_permissions=True)
     log("file saved: " + fdoc.file_url)
 
-# Android app (APK) for staff to download: /files/SBI-Office-v1.0.apk
-APK_NAME = "SBI-Office-v1.0.apk"
+# Android app (APK) for staff to download: /files/SBI-Office-v1.1.apk (v1.1: alarm sound, exact time)
+APK_NAME = "SBI-Office-v1.1.apk"
 if frappe.get_all("File", filters={"file_url": "/files/" + APK_NAME}, pluck="name"):
     log("android app kept: /files/" + APK_NAME)
 else:

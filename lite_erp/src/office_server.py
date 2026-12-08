@@ -297,6 +297,106 @@ if act == "month" and emp:
         r["d"] = str(r.d)
     out["month_view"] = {"from": mf, "to": mt, "days": rows, "hours": round(tot, 2), "late": late, "back": back}
 
+# today / tomorrow on leave (approved or waiting), so the app does not nag; next holidays for everyone
+if emp and act in ("status", "punch"):
+    tmr = str(frappe.utils.add_days(today, 1))
+    out["on_leave"] = 0
+    out["tomorrow_leave"] = 0
+    for pair in [["on_leave", str(today)], ["tomorrow_leave", tmr]]:
+        if frappe.db.sql("""select name from `tabLeave Application` where employee=%s and docstatus < 2 and status in ('Open', 'Approved')
+                and %s between from_date and to_date limit 1""", (emp.name, pair[1])):
+            out[pair[0]] = 1
+        elif frappe.db.sql("""select name from `tabAttendance Request` where employee=%s and docstatus = 1 and %s between from_date and to_date limit 1""",
+                (emp.name, pair[1])):
+            out[pair[0]] = 1
+    out["holidays_next"] = []
+    if hl:
+        out["holidays_next"] = frappe.db.sql("""select holiday_date d, description, ifnull(weekly_off, 0) weekly_off from `tabHoliday`
+            where parent=%s and holiday_date >= %s and ifnull(weekly_off, 0) = 0 order by holiday_date limit 4""", (hl, today), as_dict=1)
+        for h in out["holidays_next"]:
+            h["d"] = str(h.d)
+            h["description"] = frappe.utils.strip_html(h.description or "").strip()
+
+# holidays: HR / owner add or remove them from the app
+if act in ("holidays", "holiday_add", "holiday_remove", "holiday_weekly", "holiday_list_new"):
+    if not is_mgr:
+        frappe.throw("Only HR or the owner can change holidays.")
+    hcomp = frappe.db.get_default("company") or (emp.company if emp else "") or (frappe.get_all("Company", pluck="name") or [""])[0]
+    def_hl = frappe.db.get_value("Company", hcomp, "default_holiday_list") if hcomp else ""
+    hl_name = fd.get("holiday_list") or def_hl or ""
+    if act == "holiday_list_new":
+        yr = frappe.utils.cint(fd.get("year")) or frappe.utils.getdate(today).year
+        nm = "SBI Holidays " + str(yr)
+        if not frappe.db.exists("Holiday List", nm):
+            hdoc = frappe.get_doc({"doctype": "Holiday List", "holiday_list_name": nm, "from_date": str(yr) + "-01-01", "to_date": str(yr) + "-12-31"})
+            hdoc.insert(ignore_permissions=True)
+        if hcomp and not def_hl:
+            frappe.db.set_value("Company", hcomp, "default_holiday_list", nm)
+        hl_name = nm
+    if act in ("holiday_add", "holiday_remove", "holiday_weekly"):
+        if not hl_name or not frappe.db.exists("Holiday List", hl_name):
+            frappe.throw("Create a holiday list first.")
+        hdoc = frappe.get_doc("Holiday List", hl_name)
+        if act == "holiday_add":
+            hd = fd.get("date") or ""
+            desc = (fd.get("description") or "").strip()
+            if not hd or not desc:
+                frappe.throw("Give the date and the name of the holiday (e.g. Pongal).")
+            if hd < str(hdoc.from_date) or hd > str(hdoc.to_date):
+                frappe.throw("This holiday list covers " + frappe.utils.formatdate(hdoc.from_date) + " to " + frappe.utils.formatdate(hdoc.to_date) +
+                    ". For another year press “New list for next year”.")
+            found = None
+            for h in hdoc.holidays:
+                if str(h.holiday_date) == hd:
+                    found = h
+            if found:
+                found.description = desc
+                found.weekly_off = 0
+            else:
+                hdoc.append("holidays", {"holiday_date": hd, "description": desc, "weekly_off": 0})
+        elif act == "holiday_remove":
+            hd = fd.get("date") or ""
+            keep = []
+            for h in hdoc.holidays:
+                if str(h.holiday_date) != hd:
+                    keep.append(h)
+            if len(keep) == len(hdoc.holidays):
+                frappe.throw("That date is not in the holiday list.")
+            hdoc.set("holidays", keep)
+        else:
+            wd = fd.get("weekday") or "Sunday"
+            names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            if wd not in names:
+                frappe.throw("Unknown day.")
+            have = {}
+            for h in hdoc.holidays:
+                have[str(h.holiday_date)] = 1
+            dd = frappe.utils.getdate(hdoc.from_date)
+            added = 0
+            while str(dd) <= str(hdoc.to_date):
+                if names[dd.weekday()] == wd and str(dd) not in have:
+                    hdoc.append("holidays", {"holiday_date": str(dd), "description": wd, "weekly_off": 1})
+                    added = added + 1
+                dd = frappe.utils.add_days(dd, 1)
+            out["added"] = added
+        hdoc.flags.ignore_permissions = True
+        hdoc.save(ignore_permissions=True)
+    lists = frappe.db.sql("""select name, from_date, to_date from `tabHoliday List` where to_date >= %s order by from_date""",
+        (frappe.utils.add_days(today, -400),), as_dict=1)
+    for l in lists:
+        l["from_date"] = str(l.from_date)
+        l["to_date"] = str(l.to_date)
+        l["is_default"] = 1 if l.name == def_hl else 0
+    if not hl_name and lists:
+        hl_name = lists[-1].name
+    rows = []
+    if hl_name:
+        for h in frappe.db.sql("""select holiday_date d, description, ifnull(weekly_off, 0) weekly_off from `tabHoliday` where parent=%s
+                order by holiday_date""", hl_name, as_dict=1):
+            rows.append({"d": str(h.d), "description": frappe.utils.strip_html(h.description or "").strip(), "weekly_off": h.weekly_off})
+    out["holiday_admin"] = {"list": hl_name, "lists": lists, "rows": rows, "company": hcomp, "default": def_hl or ""}
+    frappe.response["message"] = out
+
 # attendance & usage report for HR / owner: any date range
 if act == "report":
     if not is_mgr:

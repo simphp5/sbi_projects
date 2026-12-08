@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.0.apk";
+	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.1.apk";
 	const S = { d: null, pos: null, gpsErr: "", stream: null, shot: "", watch: null, tab: "punch", csrf: "", month: null, back: 0, busy: false };
 	const $ = (s) => document.querySelector(s);
 	const esc = (v) => String(v === null || v === undefined ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -229,32 +229,59 @@
 	function remTargets() {
 		const d = S.d || {}, o = d.office || {};
 		const rem = Number(o.reminder || 0);
-		if (!d.employee || !rem || d.is_holiday) return [];
+		if (!d.employee || d.is_holiday || S.asEmp) return [];
 		const today = ymd(new Date()), out = [];
-		const at = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m - rem, 0, 0); return x; };
-		if (o.in_time && !(d.logs || []).length) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
+		const at = (hhmm, plus) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m + (plus === undefined ? -rem : plus), 0, 0); return x; };
+		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-LATE", when: at(o.in_time, LATE_AFTER), late: 1, title: "You have not punched IN today",
+			body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." });
+		if (!rem) return out;
+		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
 		if (o.out_time && d.next === "OUT") out.push({ key: today + "-OUT", when: at(o.out_time), title: "Punch OUT in " + rem + " min", body: "Office ends at " + o.out_time + ". Punch OUT before you leave." });
 		return out;
 	}
 	const NATIVE = window.SBIApp && typeof window.SBIApp.schedule === "function" ? window.SBIApp : null;
+	const LATE_AFTER = 60;
+	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	function nativeSchedule() {
 		// Android app: real phone alarms that ring even when the app is closed
 		if (!NATIVE || !S.d || !S.d.employee || S.asEmp) return;
 		const o = S.d.office || {}, rem = Number(o.reminder || 0);
-		["IN-today", "OUT-today", "IN-next"].forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
-		if (!rem) return;
+		["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"].forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			if (t.when.getTime() > now) { try { NATIVE.schedule(t.key.slice(11) + "-today", String(t.when.getTime()), t.title, t.body); } catch (e) { /* ignore */ } }
 		});
-		if (o.in_time && !S.d.tomorrow_holiday) {
+		if (o.in_time && !S.d.tomorrow_holiday && !S.d.tomorrow_leave) {
 			const [h, m] = o.in_time.split(":").map(Number);
-			const x = new Date(); x.setDate(x.getDate() + 1); x.setHours(h, m - rem, 0, 0);
-			try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
+			const x = new Date(); x.setDate(x.getDate() + 1);
+			if (rem) {
+				x.setHours(h, m - rem, 0, 0);
+				try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
+			}
+			x.setHours(h, m + LATE_AFTER, 0, 0);
+			try { NATIVE.schedule("LATE-next", String(x.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
 		}
 	}
+	// short alarm tone, played when a reminder comes while the app is open
+	function chime() {
+		try {
+			const AC = window.AudioContext || window.webkitAudioContext;
+			if (!AC) return;
+			const ac = S.ac || (S.ac = new AC());
+			if (ac.state === "suspended") ac.resume();
+			[0, 0.35, 0.7, 1.4, 1.75, 2.1].forEach((t0, i) => {
+				const o = ac.createOscillator(), g = ac.createGain();
+				o.type = "sine"; o.frequency.value = i % 3 === 2 ? 1320 : 880;
+				g.gain.setValueAtTime(0.0001, ac.currentTime + t0);
+				g.gain.exponentialRampToValueAtTime(0.5, ac.currentTime + t0 + 0.02);
+				g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + t0 + 0.3);
+				o.connect(g); g.connect(ac.destination); o.start(ac.currentTime + t0); o.stop(ac.currentTime + t0 + 0.32);
+			});
+		} catch (e) { /* no sound on this browser */ }
+	}
 	async function notify(t) {
-		try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) { /* ignore */ }
+		try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) { /* ignore */ }
+		if (!document.hidden) { if (!NATIVE || APP_VER < "1.1") chime(); toast(t.title + " – " + t.body, "warn"); }
 		if (NATIVE) { try { NATIVE.notify(t.title, t.body); return; } catch (e) { /* fall back */ } }
 		if (!("Notification" in window) || Notification.permission !== "granted") { toast(t.title + " – " + t.body, "info"); return; }
 		const opt = { body: t.body, tag: "sbo-" + t.key, renotify: true, icon: (S.d && S.d.logo) || undefined, data: { url: APP } };
@@ -305,6 +332,12 @@
 			${staff.map((s) => `<option value="${esc(s.name)}" ${S.asEmp === s.name ? "selected" : ""}>${esc(s.employee_name)}${s.designation ? " · " + esc(s.designation) : ""}</option>`).join("")}</select>
 			${S.asEmp ? `<div class="sbo-mut" style="margin-top:6px">You are punching <b>for this employee</b>. The punch is saved as “by HR” with your name, and the office-area limit does not apply.</div>` : ""}</div>`;
 	}
+	function isLateNoPunch() {
+		const d = S.d || {}, o = d.office || {};
+		if (!d.employee || d.is_holiday || d.on_leave || (d.logs || []).length || !o.in_time || S.asEmp) return false;
+		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + LATE_AFTER, 0, 0);
+		return Date.now() >= x.getTime();
+	}
 	function viewPunch() {
 		const d = S.d, e = d.employee, o = d.office || {};
 		if (!e && d.is_manager) return picker() + `<div class="sbo-card"><div class="sbo-mut">Your own login (${esc(d.user)}) is not linked to an employee, so you cannot punch for yourself.
@@ -320,6 +353,11 @@
 		if (!NATIVE && "Notification" in window && Notification.permission === "default" && Number(o.reminder))
 			h += `<div class="sbo-banner info">🔔 Get a reminder ${o.reminder} min before office time.<button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
+		if (NATIVE && APP_VER < "1.1") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.1:</b> punch reminders ring with an alarm sound on time. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK}" download>Update</a></div>`;
+		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
+			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave or working outside, tell HR here.</div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
+			<button class="sbo-btn" data-a="golite" data-k="me-att">Attendance request</button></div></div>`;
 		if (!o.set) h += `<div class="sbo-banner warn">The office place is not set yet. ${d.is_manager ? "Open Team → Office place, stand inside the office and press “Set office here”." : "Ask HR to set it."}</div>`;
 		h += `<div class="sbo-card"><div class="sbo-who"><div class="sbo-av">${e.image ? `<img src="${esc(e.image)}" alt="">` : esc(ini)}</div>
 			<div><div class="sbo-name">${esc(e.employee_name)}</div><div class="sbo-mut">${esc([e.designation, e.department].filter(Boolean).join(" · ") || e.name)}</div></div></div>
@@ -334,6 +372,9 @@
 			<div class="sbo-faces">${["front", "left", "right"].map((k) => e["sbi_face_" + k] ? `<a href="${esc(e["sbi_face_" + k])}" target="_blank"><img src="${esc(e["sbi_face_" + k])}" alt=""><i>${k}</i></a>` : "").join("")}</div>
 			${d.is_manager ? `<div class="sbo-row"><button class="sbo-btn sm" data-a="resetface">Retake face photos</button></div>` : ""}</div>`
 			: `<div class="sbo-banner info">📸 First punch: the app takes 3 face photos (front, left, right) for your record. It takes 20 seconds.</div>`;
+		const hn = d.holidays_next || [];
+		if (hn.length || d.is_manager) appCard += `<div class="sbo-card"><h3>🗓 Next holidays ${d.is_manager ? `<a class="sbo-mut" data-a="tab" data-t="team">Add / remove ›</a>` : ""}</h3>
+			${hn.length ? `<ul class="sbo-hl">${hn.map((x) => `<li><b>${esc(dmy(x.d))}</b> <span class="sbo-mut">${esc(new Date(x.d + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short" }))}</span> ${esc(x.description)}</li>`).join("")}</ul>` : `<div class="sbo-mut">No holidays added yet.</div>`}</div>`;
 		h += appCard + `<div class="sbo-card"><h3>Today</h3>${logs.length ? `<ul class="sbo-tl">${logs.map((l) => `<li><span class="sbo-tag ${l.log_type === "OUT" ? "out" : ""}">${esc(l.log_type)}</span>
 			<span class="t">${esc(l.t)}</span><span class="m">${l.distance ? km(l.distance) + " from office" : ""}${l.within === 0 ? ` <span class="sbo-pill r">outside</span>` : ""}
 			${l.address ? `<br>📍 ${esc(l.address)}` : ""}${l.photo ? `<br><a href="${esc(l.photo)}" target="_blank">selfie</a>` : ""}${l.latitude ? ` · <a href="https://maps.google.com/?q=${l.latitude},${l.longitude}" target="_blank">map</a>` : ""}</span></li>`).join("")}</ul>`
@@ -353,6 +394,44 @@
 				<td>${esc(r.last_out || "–")}${r.outside ? ` <span class="sbo-pill r">outside</span>` : ""}</td><td class="r">${r.hours ? r.hours.toFixed(2) : "–"}</td></tr>`).join("")}</tbody></table>`
 			: `<div class="sbo-mut">No punches in this month.</div>`}</div>`;
 	}
+	// ---- holidays: HR / owner add and remove them here
+	function viewHolidays() {
+		const H = S.hol;
+		if (!H) { if (!S.holBusy) { S.holBusy = 1; holAction("holidays", {}); } return `<div class="sbo-card"><h3>🗓 Holidays</h3><div class="sbo-mut">Loading…</div></div>`; }
+		const today = ymd(new Date());
+		const yr = new Date().getFullYear();
+		const lists = H.lists || [];
+		const cur = lists.find((l) => l.name === H.list);
+		const rows = (H.rows || []).filter((r) => S.holAll || r.d >= today);
+		const named = rows.filter((r) => !r.weekly_off), weekly = rows.filter((r) => r.weekly_off);
+		const hasNext = lists.some((l) => l.from_date <= (yr + 1) + "-01-01" && l.to_date >= (yr + 1) + "-01-01");
+		let h = `<div class="sbo-card"><h3>🗓 Holidays <span class="sbo-mut">HR / owner</span></h3>`;
+		if (!lists.length) return h + `<div class="sbo-mut">No holiday list yet.</div><div class="sbo-row"><button class="sbo-btn pri" data-a="hol-new" data-y="${yr}">Create holiday list for ${yr}</button></div></div>`;
+		h += `<div class="sbo-rp-f"><select id="sbo-hol-l">${lists.map((l) => `<option value="${esc(l.name)}" ${l.name === H.list ? "selected" : ""}>${esc(l.name)}${l.is_default ? " (company default)" : ""}</option>`).join("")}</select></div>
+			${cur ? `<div class="sbo-mut">Covers ${esc(dmy(cur.from_date))} to ${esc(dmy(cur.to_date))}. Staff are not reminded and not marked absent on these days.</div>` : ""}
+			<div class="sbo-rp-f" style="margin-top:8px"><input type="date" id="sbo-hol-d" min="${cur ? esc(cur.from_date) : ""}" max="${cur ? esc(cur.to_date) : ""}">
+				<input id="sbo-hol-n" placeholder="Holiday name, e.g. Pongal"><button class="sbo-btn pri" data-a="hol-add">Add holiday</button></div>
+			<ul class="sbo-hl">${named.length ? named.map((r) => `<li><b>${esc(dmy(r.d))}</b> <span class="sbo-mut">${esc(new Date(r.d + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short" }))}</span> ${esc(r.description)}
+				${r.d >= today ? `<a class="sbo-x" data-a="hol-del" data-d="${esc(r.d)}" title="Remove">✕</a>` : ""}</li>`).join("") : `<li class="sbo-mut">No ${S.holAll ? "" : "coming "}festival holidays in this list.</li>`}</ul>
+			<div class="sbo-mut">Weekly offs: ${weekly.length} ${S.holAll ? "" : "coming "}day(s)${weekly.length ? " (" + esc([...new Set(weekly.map((w) => w.description))].join(", ")) + ")" : ""}.
+				<a data-a="hol-week" data-w="Sunday">+ all Sundays</a> · <a data-a="hol-week" data-w="Saturday">+ all Saturdays</a> · <a data-a="hol-all">${S.holAll ? "show coming only" : "show past too"}</a></div>
+			${!hasNext && new Date().getMonth() >= 9 ? `<div class="sbo-row"><button class="sbo-btn" data-a="hol-new" data-y="${yr + 1}">New list for ${yr + 1}</button></div>` : ""}</div>`;
+		return h;
+	}
+	async function holAction(act, args) {
+		try {
+			const r = await call(act, Object.assign({ holiday_list: (S.hol || {}).list || "" }, args || {}));
+			S.hol = r.holiday_admin || S.hol;
+			if (act === "holiday_add") toast("Holiday added", "ok");
+			else if (act === "holiday_remove") toast("Holiday removed", "ok");
+			else if (act === "holiday_weekly") toast((r.added || 0) + " day(s) added", "ok");
+			else if (act === "holiday_list_new") toast("Holiday list ready", "ok");
+		} catch (e) { toast(e.message || "Could not change the holidays", "warn"); if (!S.hol) S.hol = { lists: [], rows: [] }; }
+		S.holBusy = 0;
+		if (S.tab === "team") render();
+		if (act !== "holidays") load().catch(() => {});
+	}
+
 	// ---- attendance & usage report (any dates)
 	function repRange(p) {
 		const t = new Date(); const y = t.getFullYear(), m = t.getMonth(), sd = Math.max(1, Math.min(28, Number((S.d || {}).start_day) || 1));
@@ -430,6 +509,7 @@
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
 				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
 		h += viewReport();
+		h = viewHolidays() + h;
 		h += `<div class="sbo-card"><h3>Office place <span class="sbo-mut">HR / owner</span></h3>
 			<div class="sbo-mut">${o.set ? `${esc(o.name || "Office")} · ${Number(o.lat).toFixed(6)}, ${Number(o.lng).toFixed(6)} · allowed area ${o.radius} m ·
 				<a href="https://maps.google.com/?q=${o.lat},${o.lng}" target="_blank">map</a>` : "Not set yet. Stand inside the office and press “Set office here”."}</div>
@@ -937,6 +1017,12 @@
 		}
 		else if (a === "notify") askNotify();
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
+		else if (a === "golite") { try { sessionStorage.setItem("sbi_lite_go", el.dataset.k); } catch (e) { /* ignore */ } location.href = "/desk/lite-erp"; }
+		else if (a === "hol-add") holAction("holiday_add", { date: ($("#sbo-hol-d") || {}).value, description: (($("#sbo-hol-n") || {}).value || "").trim() });
+		else if (a === "hol-del") { if (confirm("Remove the holiday on " + dmy(el.dataset.d) + "?")) holAction("holiday_remove", { date: el.dataset.d }); }
+		else if (a === "hol-week") { if (confirm("Add every " + el.dataset.w + " of this list as a holiday?")) holAction("holiday_weekly", { weekday: el.dataset.w }); }
+		else if (a === "hol-new") holAction("holiday_list_new", { year: el.dataset.y });
+		else if (a === "hol-all") { S.holAll = !S.holAll; render(); }
 		else if (a === "rp-show") loadReport();
 		else if (a === "rp-csv") reportCsv();
 		else if (a === "rp-row") { const i = Number(el.dataset.i); S.rpOpen = S.rpOpen === i ? -1 : i; render(); }
@@ -971,6 +1057,7 @@
 	});
 	document.addEventListener("input", (ev) => { if (ev.target && ev.target.id === "sbo-zoom") zoomApply(ev.target.value); });
 	document.addEventListener("change", (ev) => {
+		if (ev.target.id === "sbo-hol-l") { S.hol.list = ev.target.value; holAction("holidays", { holiday_list: ev.target.value }); return; }
 		if (ev.target.id === "sbo-rp-p") {
 			const p = ev.target.value; S.rp.preset = p;
 			if (p !== "custom") { const r = repRange(p); S.rp.from = r[0]; S.rp.to = r[1]; $("#sbo-rp-from").value = r[0]; $("#sbo-rp-to").value = r[1]; loadReport(); }

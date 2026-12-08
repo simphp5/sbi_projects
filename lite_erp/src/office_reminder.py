@@ -12,13 +12,15 @@ rem = frappe.utils.cint(def_val["rem"])
 now = frappe.utils.now_datetime()
 today = frappe.utils.nowdate()
 jobs = []
-for pair in [["IN", def_val["in"]], ["OUT", def_val["out"]]]:
+# LATE: one hour after office start, staff who have not punched IN are asked to punch or apply leave
+LATE_AFTER = 60
+for pair in [["IN", def_val["in"]], ["OUT", def_val["out"]], ["LATE", def_val["in"]]]:
     tp = str(pair[1] or "").split(":")
-    if rem <= 0 or not tp[0]:
+    if not tp[0] or (rem <= 0 and pair[0] != "LATE"):
         continue
     hhmm = ("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]
     at = frappe.utils.get_datetime(today + " " + hhmm + ":00")
-    send_at = frappe.utils.add_to_date(at, minutes=-rem)
+    send_at = frappe.utils.add_to_date(at, minutes=(LATE_AFTER if pair[0] == "LATE" else -rem))
     gap = frappe.utils.time_diff_in_seconds(now, send_at)
     if gap >= 0 and gap < 300:
         jobs.append([pair[0], hhmm])
@@ -31,17 +33,22 @@ for job in jobs:
         where e.status = 'Active' and ifnull(e.user_id, '') != ''""", today, as_dict=1)
     sent = 0
     for e in staff:
-        if lt == "IN" and e.last_type:
+        if lt in ("IN", "LATE") and e.last_type:
             continue
         if lt == "OUT" and e.last_type != "IN":
             continue
         hl = e.holiday_list or frappe.db.get_value("Company", e.company, "default_holiday_list")
         if hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today}):
             continue
-        if frappe.db.exists("DocType", "Leave Application") and frappe.db.sql("""select name from `tabLeave Application` where employee=%s and docstatus=1
-                and status='Approved' and %s between from_date and to_date limit 1""", (e.name, today)):
+        if frappe.db.exists("DocType", "Leave Application") and frappe.db.sql("""select name from `tabLeave Application` where employee=%s and docstatus < 2
+                and status in ('Open', 'Approved') and %s between from_date and to_date limit 1""", (e.name, today)):
             continue
-        if lt == "IN":
+        if lt == "LATE" and frappe.db.sql("""select name from `tabAttendance Request` where employee=%s and docstatus < 2
+                and %s between from_date and to_date limit 1""", (e.name, today)):
+            continue
+        if lt == "LATE":
+            subj = "You have not punched IN today (office started at " + hhmm + "). Punch IN now, or if you are on leave, apply for leave in SBI Office."
+        elif lt == "IN":
             subj = "Punch IN reminder: office starts at " + hhmm + ". Open SBI Office and punch IN."
         else:
             subj = "Punch OUT reminder: office ends at " + hhmm + ". Open SBI Office and punch OUT before you leave."

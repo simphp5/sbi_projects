@@ -160,3 +160,10 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 .rp-x td { background: #fafafa; }
 .rp-d ol { margin: 6px 0 8px 18px; padding: 0; }
 @media (min-width: 700px) { .sbo-sum.rp { grid-template-columns: repeat(6, 1fr); } }
+
+.sbo-late { border: 2px solid #f59e0b; background: #fffbeb; }
+.sbo-hl { list-style: none; margin: 8px 0; padding: 0; }
+.sbo-hl li { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 13.5px; }
+.sbo-hl li:last-child { border-bottom: 0; }
+.sbo-x { margin-left: auto; color: #c8102e !important; cursor: pointer; text-decoration: none !important; padding: 0 6px; }
+.sbo-card a[data-a] { color: var(--red); cursor: pointer; }

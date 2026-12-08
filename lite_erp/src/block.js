@@ -3180,7 +3180,7 @@ call("init").then((d) => {
 	if (d.punch_window && S.me) {
 		const k = "sbi_punch_auto_" + frappe.datetime.get_today() + "_" + d.punch_window;
 		let seen = "";
-		try { seen = sessionStorage.getItem(k) || ""; } catch (x) { /* ignore */ }
+		try { seen = sessionStorage.getItem(k) || sessionStorage.getItem("sbi_lite_go") || ""; } catch (x) { /* ignore */ }
 		if (!seen) {
 			try { sessionStorage.setItem(k, "1"); } catch (x) { /* ignore */ }
 			window.location.href = "/sbi_office";
@@ -3198,7 +3198,12 @@ call("init").then((d) => {
 	q("#company").innerHTML = S.companies.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
 	S.company = def;
 	if (def) q("#company").value = def;
-	go("home", "home");
+	// opened from SBI Office ("Apply leave", "Attendance request"): go straight to that screen
+	let goKey = "";
+	try { goKey = sessionStorage.getItem("sbi_lite_go") || ""; sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
+	const goMenu = goKey ? MENUS.find((m) => m.items.some((it) => it[0] === goKey)) : null;
+	if (goMenu) go(goKey, goMenu.id);
+	else go("home", "home");
 	setTimeout(fit, 60);
 	setTimeout(fit, 600);
 	setTimeout(fit, 1500);
