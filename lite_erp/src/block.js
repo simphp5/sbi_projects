@@ -769,7 +769,7 @@ async function viewOrderForm(p, kind) {
 	const itemOpts = (d.items || []).map((i) => `<option value="${esc(i.name)}" ${i.name === d.default_item ? "selected" : ""}>${esc(i.item_name || i.name)}${i.hsn ? " · HSN " + esc(i.hsn) : ""}</option>`).join("");
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
 	const imps = d.imports || [];
-	const impBtns = imps.map((m, i) => `<button class="btn sm imp" data-act="ms-import" data-i="${i}">${esc(m.label)} <span class="pill">${m.items.length}</span></button>`).join("");
+	const impBtns = impButtons(imps);
 	S.partyWord = k.party;
 	showView(`<h2 class="t">New ${k.word} · ${esc(pLabel(p))}</h2>
 		<div class="sub">Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately.</div>
@@ -796,7 +796,7 @@ async function viewOrderForm(p, kind) {
 				<div class="muted small" id="ol-lrate"></div>
 				<div class="muted small">The order gets one line: all the descriptions above (numbered) with this total area and cost.</div></div></div>
 		<div class="fm" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
-			${imps.length ? `<div class="presets imps"><span class="muted">Bring in from:</span>${impBtns}</div>` : ""}
+			<div class="presets imps" id="ms-imps" ${imps.length ? "" : 'style="display:none"'}><span class="muted">Bring in from:</span>${impBtns}</div>
 			<div class="presets"><span class="muted">Or quick start:</span>
 				<button class="btn sm" data-act="ms-preset" data-k="a">Advance + 3 parts</button>
 				<button class="btn sm" data-act="ms-preset" data-k="b">3 parts 30/40/30</button>
@@ -805,12 +805,53 @@ async function viewOrderForm(p, kind) {
 			<datalist id="ms-stages">${(d.stages || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>
 			<table class="mst"><thead><tr><th>#</th><th>Milestone name</th><th class="r">% of MS work</th><th class="r">Amount (before GST)</th><th>Bill on date</th><th></th></tr></thead>
 			<tbody id="ms-rows"></tbody></table>
-			<div class="bar"><button class="btn sm" data-act="ms-add">＋ Add milestone</button><span id="ms-total" class="mstot"></span></div></div>
+			<div class="bar"><button class="btn sm" data-act="ms-add">＋ Add milestone</button>
+				<button class="btn sm" data-act="ms-blank">Type my own milestones</button>
+				<button class="btn sm" data-act="ms-setsave">💾 Save these milestones for future use</button>
+				<span id="ms-total" class="mstot"></span></div></div>
 		<div class="bar"><button class="btn pri big" data-act="o-save">Create ${k.word}</button>
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
 		<div class="hint">After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”.</div>`);
 	if (draft) olDraftApply(draft);
 	else { olRender(); if (imps.length) msImport(0); else msPreset("b"); }
+}
+function impButtons(imps) {
+	return imps.map((m, i) => `<span class="impw"><button class="btn sm imp ${m.saved ? "saved" : ""}" data-act="ms-import" data-i="${i}" title="${m.saved ? "Your saved milestone set" : "Payment terms"}">${m.saved ? "★ " : ""}${esc(m.label)} <span class="pill">${m.items.length}</span></button>${m.saved ? `<a class="impx" data-act="ms-setdel" data-n="${esc(m.label)}" title="Remove this saved set">✕</a>` : ""}</span>`).join("");
+}
+function impRedraw() {
+	const box = q("#ms-imps");
+	if (!box) return;
+	const imps = S.ms.d.imports || [];
+	box.style.display = imps.length ? "" : "none";
+	box.innerHTML = `<span class="muted">Bring in from:</span>` + impButtons(imps);
+}
+function msSetSave() {
+	msRead();
+	const rows = S.ms.rows.filter((r) => (r.name || "").trim() || Number(r.percent));
+	if (!rows.length) { frappe.msgprint(__("Type the milestones first (name and %).")); return; }
+	if (rows.some((r) => !(r.name || "").trim())) { frappe.msgprint(__("Every milestone needs a name.")); return; }
+	const tot = Math.round(rows.reduce((a, r) => a + Number(r.percent || 0), 0) * 100) / 100;
+	if (Math.abs(tot - 100) > 0.01) { frappe.msgprint(__("The milestones add up to {0}% – make them 100% first.", [tot])); return; }
+	const today = frappe.datetime.get_today();
+	const payload = rows.map((r) => ({ name: r.name.trim(), percent: Number(r.percent), days: r.due_date ? Math.max(0, frappe.datetime.get_day_diff(r.due_date, today)) : 0 }));
+	const imps = S.ms.d.imports || [];
+	frappe.prompt([{ fieldname: "set_name", fieldtype: "Data", label: __("Name for this milestone set"), reqd: 1,
+		description: __("e.g. PEB civil 9 stages. It will be under “Bring in from” for every new order.") }], async (v) => {
+		const name = (v.set_name || "").trim();
+		const exists = imps.find((m) => m.saved && m.label === name);
+		const send = async (over) => {
+			const r = await call("ms_set_save", { kind: S.ms.kind, set_name: name, rows: JSON.stringify(payload), overwrite: over ? 1 : 0 });
+			const list = (S.ms.d.imports || []).filter((m) => m.key !== r.import.key);
+			const firstOther = list.findIndex((m) => !m.saved);
+			if (firstOther < 0) list.push(r.import); else list.splice(firstOther, 0, r.import);
+			S.ms.d.imports = list;
+			impRedraw();
+			R.querySelectorAll(".imp").forEach((b) => b.classList.toggle("on", (S.ms.d.imports[Number(b.dataset.i)] || {}).key === r.import.key));
+			frappe.show_alert({ message: __("Saved as “{0}” – it is under Bring in from for new orders.", [r.name]), indicator: "green" }, 6);
+		};
+		if (exists) frappe.confirm(__("A milestone set named “{0}” exists. Replace it with these milestones?", [name]), () => send(true));
+		else send(false);
+	}, __("Save milestones for future use"), __("Save"));
 }
 function olDraftKey(kind, p) { return "sbi_lite_draft_" + kind + "_" + p; }
 function olDraftGet(kind, p) { try { return JSON.parse(sessionStorage.getItem(olDraftKey(kind, p)) || "null"); } catch (x) { return null; } }
@@ -905,7 +946,7 @@ function msImport(i) {
 		let pc = tot > 0 ? Math.round((Number(x.weight) || 0) / tot * 10000) / 100 : Math.round(10000 / m.items.length) / 100;
 		if (k === m.items.length - 1) pc = Math.round((100 - used) * 100) / 100;
 		used += pc;
-		const due = x.due_date && x.due_date >= today ? x.due_date : frappe.datetime.add_days(today, 30 * (k + 1));
+		const due = Number(x.days) > 0 ? frappe.datetime.add_days(today, Number(x.days)) : (x.due_date && x.due_date >= today ? x.due_date : frappe.datetime.add_days(today, 30 * (k + 1)));
 		return { name: x.name, percent: pc, due_date: due };
 	});
 	R.querySelectorAll(".imp").forEach((b) => b.classList.toggle("on", b.dataset.i === String(i)));
@@ -3329,6 +3370,17 @@ R.addEventListener("click", async (e) => {
 	else if (a === "direct-si") directSales(findProject(el.dataset.p));
 	else if (a === "ms-preset") msPreset(el.dataset.k);
 	else if (a === "ms-import") msImport(Number(el.dataset.i));
+	else if (a === "ms-blank") { S.ms.rows = [{ name: "", percent: 100, due_date: frappe.datetime.add_days(frappe.datetime.get_today(), 30) }]; R.querySelectorAll(".imp").forEach((b) => b.classList.remove("on")); msRender(); const f = q("#ms-rows .ms-n"); if (f) f.focus(); }
+	else if (a === "ms-setsave") msSetSave();
+	else if (a === "ms-setdel") {
+		e.stopPropagation();
+		const n = el.dataset.n;
+		frappe.confirm(__("Remove the saved milestone set “{0}”? Orders already made keep their milestones.", [n]), async () => {
+			await call("ms_set_delete", { kind: S.ms.kind, set_name: n });
+			S.ms.d.imports = (S.ms.d.imports || []).filter((m) => !(m.saved && m.label === n));
+			impRedraw();
+		});
+	}
 	else if (a === "ms-add") { msRead(); S.ms.rows.push({ name: "", percent: Math.max(0, Math.round((100 - msTotals()) * 100) / 100), due_date: frappe.datetime.add_days(frappe.datetime.get_today(), 30 * (S.ms.rows.length + 1)) }); msRender(); }
 	else if (a === "ms-del") { msRead(); S.ms.rows.splice(Number(el.dataset.i), 1); msRender(); }
 	else if (a === "boq") { e.stopPropagation(); viewBoq(findProject(el.dataset.p), el.dataset.stage); }

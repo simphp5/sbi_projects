@@ -554,3 +554,8 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .omode input { display: inline-block !important; width: auto !important; height: auto !important; margin: 0 !important; flex: none; }
 .olt.lump th:nth-child(n+3):not(:last-child), .olt.lump td:nth-child(n+3):not(:last-child) { display: none; }
 .olump { margin-top: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-light-gray, #f6f7f9); }
+
+.impw { display: inline-flex; align-items: center; }
+.imp.saved { border-color: #f59e0b; }
+.impx { margin-left: -4px; margin-right: 6px; padding: 0 4px; font-size: 11px; color: var(--text-muted) !important; cursor: pointer; }
+.impx:hover { color: var(--sb-red) !important; }

@@ -62,8 +62,8 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin"],
+    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
+    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1210,6 +1210,76 @@ else:
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
 
+# ---------------------------------------------------------------- save typed milestones as a named set for future orders
+if act in ("ms_set_save", "ms_set_delete"):
+    if not frappe.get_meta("Payment Terms Template").has_field("sbi_ms_set"):
+        frappe.throw("Run the Lite ERP update once more (milestone sets are not set up).")
+    sname = (fd.get("set_name") or "").strip()
+    if not sname:
+        frappe.throw("Give a name for the milestone set.")
+    if act == "ms_set_delete":
+        if not frappe.db.get_value("Payment Terms Template", sname, "sbi_ms_set"):
+            frappe.throw("Only milestone sets saved from Lite ERP can be removed here.")
+        frappe.delete_doc("Payment Terms Template", sname, ignore_permissions=True)
+        out = {"deleted": sname}
+    else:
+        rows = json.loads(fd.get("rows") or "[]")
+        clean = []
+        tot = 0.0
+        for r in rows:
+            nm = (r.get("name") or "").strip()
+            pc = frappe.utils.flt(r.get("percent"))
+            if not nm and not pc:
+                continue
+            if not nm:
+                frappe.throw("Every milestone needs a name.")
+            if pc <= 0:
+                frappe.throw("Milestone " + nm + ": percent must be more than 0.")
+            clean.append({"name": nm[:120], "percent": pc, "days": frappe.utils.cint(r.get("days"))})
+            tot = tot + pc
+        if not clean:
+            frappe.throw("Type at least one milestone.")
+        if abs(tot - 100) > 0.01:
+            frappe.throw("The milestones add up to " + str(round(tot, 2)) + "% - they must make 100%.")
+        if frappe.db.exists("Payment Terms Template", sname):
+            if not frappe.db.get_value("Payment Terms Template", sname, "sbi_ms_set"):
+                frappe.throw("The name " + sname + " is already used by another payment terms template. Choose another name.")
+            if fd.get("overwrite") not in ("1", 1, "true"):
+                frappe.throw("A milestone set named " + sname + " already exists.")
+            tdoc = frappe.get_doc("Payment Terms Template", sname)
+            tdoc.set("terms", [])
+        else:
+            tdoc = frappe.new_doc("Payment Terms Template")
+            tdoc.template_name = sname
+        tdoc.sbi_ms_set = 1
+        used = 0.0
+        for i in range(len(clean)):
+            m = clean[i]
+            pc = m["percent"]
+            pct = str(int(pc)) if pc == int(pc) else str(round(pc, 2))
+            term = m["name"] + " " + pct + "%"
+            if not frappe.db.exists("Project Stage", m["name"]):
+                top = sql("select max(ifnull(sequence, 0)) from `tabProject Stage`")[0][0] or 0
+                frappe.get_doc({"doctype": "Project Stage", "stage_name": m["name"], "is_active": 1, "sequence": int(top) + 1}).insert(ignore_permissions=True)
+            if not frappe.db.exists("Payment Term", term):
+                frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": pc,
+                    "due_date_based_on": "Day(s) after invoice date", "credit_days": 0,
+                    "description": pct + "% of milestone work - " + m["name"], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
+            portion = round(100 - used, 2) if i == len(clean) - 1 else pc
+            used = used + portion
+            tdoc.append("terms", {"payment_term": term, "invoice_portion": portion, "due_date_based_on": "Day(s) after invoice date",
+                "credit_days": m["days"] if m["days"] > 0 else 0, "description": pct + "% of milestone work - " + m["name"]})
+        tdoc.flags.ignore_permissions = True
+        if tdoc.is_new():
+            tdoc.insert(ignore_permissions=True)
+        else:
+            tdoc.save(ignore_permissions=True)
+        items = []
+        for m in clean:
+            items.append({"name": m["name"], "weight": m["percent"], "due_date": "", "days": m["days"]})
+        out = {"name": tdoc.name, "import": {"key": "tpl:" + tdoc.name, "label": tdoc.name, "saved": 1, "items": items}}
+    done = True
+
 # ---------------------------------------------------------------- customer / supplier GST: check, add new with GSTIN, add GSTIN to an existing one
 GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana",
     "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland",
@@ -1396,12 +1466,24 @@ if act == "order_setup":
             if uom.lower() not in have:
                 uom = "Nos"
             out["boq_lines"].append({"sl": b.sl, "description": b.description or "", "qty": frappe.utils.flt(b.qty), "uom": uom, "rate": frappe.utils.flt(b.rate), "stage": b.stage})
-    for tp in frappe.get_all("Payment Terms Template", pluck="name", order_by="modified desc", limit_page_length=8):
-        terms = sql("""select ifnull(pt.sbi_stage, '') stage, ptd.payment_term, ptd.invoice_portion w
+    # saved milestone sets first (all of them), then the latest other payment terms templates
+    HAS_SET = frappe.get_meta("Payment Terms Template").has_field("sbi_ms_set")
+    tpls = []
+    if HAS_SET:
+        for tp in frappe.get_all("Payment Terms Template", filters={"sbi_ms_set": 1}, pluck="name", order_by="template_name asc", limit_page_length=100):
+            tpls.append([tp, 1])
+    for tp in frappe.get_all("Payment Terms Template", filters={"sbi_ms_set": 0} if HAS_SET else {}, pluck="name", order_by="modified desc", limit_page_length=6):
+        tpls.append([tp, 0])
+    for tpp in tpls:
+        tp = tpp[0]
+        terms = sql("""select ifnull(pt.sbi_stage, '') stage, ptd.payment_term, ptd.invoice_portion w, ifnull(ptd.credit_days, 0) days
             from `tabPayment Terms Template Detail` ptd left join `tabPayment Term` pt on pt.name = ptd.payment_term
             where ptd.parent=%s and ifnull(ptd.payment_term, '')!=%s order by ptd.idx""", (tp, NON_MS_TERM), as_dict=1)
         if terms:
-            imports.append({"key": "tpl:" + tp, "label": tp, "items": [{"name": t.stage or t.payment_term, "weight": frappe.utils.flt(t.w), "due_date": ""} for t in terms]})
+            titems = []
+            for t in terms:
+                titems.append({"name": t.stage or t.payment_term, "weight": frappe.utils.flt(t.w), "due_date": "", "days": frappe.utils.cint(t.days) if tpp[1] else 0})
+            imports.append({"key": "tpl:" + tp, "label": tp, "saved": tpp[1], "items": titems})
     out["imports"] = imports
     done = True
 
@@ -2927,7 +3009,12 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .omode label { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; cursor: pointer; color: var(--text-color) !important; font-size: 13px !important; margin: 0 !important; }
 .omode input { display: inline-block !important; width: auto !important; height: auto !important; margin: 0 !important; flex: none; }
 .olt.lump th:nth-child(n+3):not(:last-child), .olt.lump td:nth-child(n+3):not(:last-child) { display: none; }
-.olump { margin-top: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-light-gray, #f6f7f9); }'''
+.olump { margin-top: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-light-gray, #f6f7f9); }
+
+.impw { display: inline-flex; align-items: center; }
+.imp.saved { border-color: #f59e0b; }
+.impx { margin-left: -4px; margin-right: 6px; padding: 0 4px; font-size: 11px; color: var(--text-muted) !important; cursor: pointer; }
+.impx:hover { color: var(--sb-red) !important; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -3700,7 +3787,7 @@ async function viewOrderForm(p, kind) {
 	const itemOpts = (d.items || []).map((i) => `<option value="${esc(i.name)}" ${i.name === d.default_item ? "selected" : ""}>${esc(i.item_name || i.name)}${i.hsn ? " · HSN " + esc(i.hsn) : ""}</option>`).join("");
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
 	const imps = d.imports || [];
-	const impBtns = imps.map((m, i) => `<button class="btn sm imp" data-act="ms-import" data-i="${i}">${esc(m.label)} <span class="pill">${m.items.length}</span></button>`).join("");
+	const impBtns = impButtons(imps);
 	S.partyWord = k.party;
 	showView(`<h2 class="t">New ${k.word} · ${esc(pLabel(p))}</h2>
 		<div class="sub">Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately.</div>
@@ -3727,7 +3814,7 @@ async function viewOrderForm(p, kind) {
 				<div class="muted small" id="ol-lrate"></div>
 				<div class="muted small">The order gets one line: all the descriptions above (numbered) with this total area and cost.</div></div></div>
 		<div class="fm" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
-			${imps.length ? `<div class="presets imps"><span class="muted">Bring in from:</span>${impBtns}</div>` : ""}
+			<div class="presets imps" id="ms-imps" ${imps.length ? "" : 'style="display:none"'}><span class="muted">Bring in from:</span>${impBtns}</div>
 			<div class="presets"><span class="muted">Or quick start:</span>
 				<button class="btn sm" data-act="ms-preset" data-k="a">Advance + 3 parts</button>
 				<button class="btn sm" data-act="ms-preset" data-k="b">3 parts 30/40/30</button>
@@ -3736,12 +3823,53 @@ async function viewOrderForm(p, kind) {
 			<datalist id="ms-stages">${(d.stages || []).map((s) => `<option value="${esc(s)}">`).join("")}</datalist>
 			<table class="mst"><thead><tr><th>#</th><th>Milestone name</th><th class="r">% of MS work</th><th class="r">Amount (before GST)</th><th>Bill on date</th><th></th></tr></thead>
 			<tbody id="ms-rows"></tbody></table>
-			<div class="bar"><button class="btn sm" data-act="ms-add">＋ Add milestone</button><span id="ms-total" class="mstot"></span></div></div>
+			<div class="bar"><button class="btn sm" data-act="ms-add">＋ Add milestone</button>
+				<button class="btn sm" data-act="ms-blank">Type my own milestones</button>
+				<button class="btn sm" data-act="ms-setsave">💾 Save these milestones for future use</button>
+				<span id="ms-total" class="mstot"></span></div></div>
 		<div class="bar"><button class="btn pri big" data-act="o-save">Create ${k.word}</button>
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
 		<div class="hint">After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”.</div>`);
 	if (draft) olDraftApply(draft);
 	else { olRender(); if (imps.length) msImport(0); else msPreset("b"); }
+}
+function impButtons(imps) {
+	return imps.map((m, i) => `<span class="impw"><button class="btn sm imp ${m.saved ? "saved" : ""}" data-act="ms-import" data-i="${i}" title="${m.saved ? "Your saved milestone set" : "Payment terms"}">${m.saved ? "★ " : ""}${esc(m.label)} <span class="pill">${m.items.length}</span></button>${m.saved ? `<a class="impx" data-act="ms-setdel" data-n="${esc(m.label)}" title="Remove this saved set">✕</a>` : ""}</span>`).join("");
+}
+function impRedraw() {
+	const box = q("#ms-imps");
+	if (!box) return;
+	const imps = S.ms.d.imports || [];
+	box.style.display = imps.length ? "" : "none";
+	box.innerHTML = `<span class="muted">Bring in from:</span>` + impButtons(imps);
+}
+function msSetSave() {
+	msRead();
+	const rows = S.ms.rows.filter((r) => (r.name || "").trim() || Number(r.percent));
+	if (!rows.length) { frappe.msgprint(__("Type the milestones first (name and %).")); return; }
+	if (rows.some((r) => !(r.name || "").trim())) { frappe.msgprint(__("Every milestone needs a name.")); return; }
+	const tot = Math.round(rows.reduce((a, r) => a + Number(r.percent || 0), 0) * 100) / 100;
+	if (Math.abs(tot - 100) > 0.01) { frappe.msgprint(__("The milestones add up to {0}% – make them 100% first.", [tot])); return; }
+	const today = frappe.datetime.get_today();
+	const payload = rows.map((r) => ({ name: r.name.trim(), percent: Number(r.percent), days: r.due_date ? Math.max(0, frappe.datetime.get_day_diff(r.due_date, today)) : 0 }));
+	const imps = S.ms.d.imports || [];
+	frappe.prompt([{ fieldname: "set_name", fieldtype: "Data", label: __("Name for this milestone set"), reqd: 1,
+		description: __("e.g. PEB civil 9 stages. It will be under “Bring in from” for every new order.") }], async (v) => {
+		const name = (v.set_name || "").trim();
+		const exists = imps.find((m) => m.saved && m.label === name);
+		const send = async (over) => {
+			const r = await call("ms_set_save", { kind: S.ms.kind, set_name: name, rows: JSON.stringify(payload), overwrite: over ? 1 : 0 });
+			const list = (S.ms.d.imports || []).filter((m) => m.key !== r.import.key);
+			const firstOther = list.findIndex((m) => !m.saved);
+			if (firstOther < 0) list.push(r.import); else list.splice(firstOther, 0, r.import);
+			S.ms.d.imports = list;
+			impRedraw();
+			R.querySelectorAll(".imp").forEach((b) => b.classList.toggle("on", (S.ms.d.imports[Number(b.dataset.i)] || {}).key === r.import.key));
+			frappe.show_alert({ message: __("Saved as “{0}” – it is under Bring in from for new orders.", [r.name]), indicator: "green" }, 6);
+		};
+		if (exists) frappe.confirm(__("A milestone set named “{0}” exists. Replace it with these milestones?", [name]), () => send(true));
+		else send(false);
+	}, __("Save milestones for future use"), __("Save"));
 }
 function olDraftKey(kind, p) { return "sbi_lite_draft_" + kind + "_" + p; }
 function olDraftGet(kind, p) { try { return JSON.parse(sessionStorage.getItem(olDraftKey(kind, p)) || "null"); } catch (x) { return null; } }
@@ -3836,7 +3964,7 @@ function msImport(i) {
 		let pc = tot > 0 ? Math.round((Number(x.weight) || 0) / tot * 10000) / 100 : Math.round(10000 / m.items.length) / 100;
 		if (k === m.items.length - 1) pc = Math.round((100 - used) * 100) / 100;
 		used += pc;
-		const due = x.due_date && x.due_date >= today ? x.due_date : frappe.datetime.add_days(today, 30 * (k + 1));
+		const due = Number(x.days) > 0 ? frappe.datetime.add_days(today, Number(x.days)) : (x.due_date && x.due_date >= today ? x.due_date : frappe.datetime.add_days(today, 30 * (k + 1)));
 		return { name: x.name, percent: pc, due_date: due };
 	});
 	R.querySelectorAll(".imp").forEach((b) => b.classList.toggle("on", b.dataset.i === String(i)));
@@ -6260,6 +6388,17 @@ R.addEventListener("click", async (e) => {
 	else if (a === "direct-si") directSales(findProject(el.dataset.p));
 	else if (a === "ms-preset") msPreset(el.dataset.k);
 	else if (a === "ms-import") msImport(Number(el.dataset.i));
+	else if (a === "ms-blank") { S.ms.rows = [{ name: "", percent: 100, due_date: frappe.datetime.add_days(frappe.datetime.get_today(), 30) }]; R.querySelectorAll(".imp").forEach((b) => b.classList.remove("on")); msRender(); const f = q("#ms-rows .ms-n"); if (f) f.focus(); }
+	else if (a === "ms-setsave") msSetSave();
+	else if (a === "ms-setdel") {
+		e.stopPropagation();
+		const n = el.dataset.n;
+		frappe.confirm(__("Remove the saved milestone set “{0}”? Orders already made keep their milestones.", [n]), async () => {
+			await call("ms_set_delete", { kind: S.ms.kind, set_name: n });
+			S.ms.d.imports = (S.ms.d.imports || []).filter((m) => !(m.saved && m.label === n));
+			impRedraw();
+		});
+	}
 	else if (a === "ms-add") { msRead(); S.ms.rows.push({ name: "", percent: Math.max(0, Math.round((100 - msTotals()) * 100) / 100), due_date: frappe.datetime.add_days(frappe.datetime.get_today(), 30 * (S.ms.rows.length + 1)) }); msRender(); }
 	else if (a === "ms-del") { msRead(); S.ms.rows.splice(Number(el.dataset.i), 1); msRender(); }
 	else if (a === "boq") { e.stopPropagation(); viewBoq(findProject(el.dataset.p), el.dataset.stage); }
@@ -8737,6 +8876,10 @@ if not frappe.get_meta("Sales Invoice").has_field("sbi_source_sales_order"):
         "insert_after": "sbi_source_sales_order", "read_only": 1, "hidden": 1, "no_copy": 1})
 if not frappe.get_meta("Sales Invoice").has_field("sbi_stage"):
     ORDER_FIELDS.append({"dt": "Sales Invoice", "fieldname": "sbi_stage", "label": "Stage / Milestone", "fieldtype": "Data", "insert_after": "project"})
+# milestone sets typed in Lite ERP and saved for future orders
+ORDER_FIELDS.append({"dt": "Payment Terms Template", "fieldname": "sbi_ms_set", "label": "Lite ERP milestone set", "fieldtype": "Check", "default": "0",
+    "insert_after": "template_name", "in_list_view": 1, "in_standard_filter": 1,
+    "description": "Saved from Lite ERP (Save these milestones for future use). Shown first under Bring in from."})
 # CRM: leads, opportunities and quotations can belong to a project (extra work, change orders, repeat orders)
 for pair in [["Lead", "company_name"], ["Opportunity", "party_name"], ["Quotation", "party_name"]]:
     ORDER_FIELDS.append({"dt": pair[0], "fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project",

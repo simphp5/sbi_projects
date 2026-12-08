@@ -36,8 +36,8 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin"],
+    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
+    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1184,6 +1184,76 @@ else:
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
 
+# ---------------------------------------------------------------- save typed milestones as a named set for future orders
+if act in ("ms_set_save", "ms_set_delete"):
+    if not frappe.get_meta("Payment Terms Template").has_field("sbi_ms_set"):
+        frappe.throw("Run the Lite ERP update once more (milestone sets are not set up).")
+    sname = (fd.get("set_name") or "").strip()
+    if not sname:
+        frappe.throw("Give a name for the milestone set.")
+    if act == "ms_set_delete":
+        if not frappe.db.get_value("Payment Terms Template", sname, "sbi_ms_set"):
+            frappe.throw("Only milestone sets saved from Lite ERP can be removed here.")
+        frappe.delete_doc("Payment Terms Template", sname, ignore_permissions=True)
+        out = {"deleted": sname}
+    else:
+        rows = json.loads(fd.get("rows") or "[]")
+        clean = []
+        tot = 0.0
+        for r in rows:
+            nm = (r.get("name") or "").strip()
+            pc = frappe.utils.flt(r.get("percent"))
+            if not nm and not pc:
+                continue
+            if not nm:
+                frappe.throw("Every milestone needs a name.")
+            if pc <= 0:
+                frappe.throw("Milestone " + nm + ": percent must be more than 0.")
+            clean.append({"name": nm[:120], "percent": pc, "days": frappe.utils.cint(r.get("days"))})
+            tot = tot + pc
+        if not clean:
+            frappe.throw("Type at least one milestone.")
+        if abs(tot - 100) > 0.01:
+            frappe.throw("The milestones add up to " + str(round(tot, 2)) + "% - they must make 100%.")
+        if frappe.db.exists("Payment Terms Template", sname):
+            if not frappe.db.get_value("Payment Terms Template", sname, "sbi_ms_set"):
+                frappe.throw("The name " + sname + " is already used by another payment terms template. Choose another name.")
+            if fd.get("overwrite") not in ("1", 1, "true"):
+                frappe.throw("A milestone set named " + sname + " already exists.")
+            tdoc = frappe.get_doc("Payment Terms Template", sname)
+            tdoc.set("terms", [])
+        else:
+            tdoc = frappe.new_doc("Payment Terms Template")
+            tdoc.template_name = sname
+        tdoc.sbi_ms_set = 1
+        used = 0.0
+        for i in range(len(clean)):
+            m = clean[i]
+            pc = m["percent"]
+            pct = str(int(pc)) if pc == int(pc) else str(round(pc, 2))
+            term = m["name"] + " " + pct + "%"
+            if not frappe.db.exists("Project Stage", m["name"]):
+                top = sql("select max(ifnull(sequence, 0)) from `tabProject Stage`")[0][0] or 0
+                frappe.get_doc({"doctype": "Project Stage", "stage_name": m["name"], "is_active": 1, "sequence": int(top) + 1}).insert(ignore_permissions=True)
+            if not frappe.db.exists("Payment Term", term):
+                frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": pc,
+                    "due_date_based_on": "Day(s) after invoice date", "credit_days": 0,
+                    "description": pct + "% of milestone work - " + m["name"], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
+            portion = round(100 - used, 2) if i == len(clean) - 1 else pc
+            used = used + portion
+            tdoc.append("terms", {"payment_term": term, "invoice_portion": portion, "due_date_based_on": "Day(s) after invoice date",
+                "credit_days": m["days"] if m["days"] > 0 else 0, "description": pct + "% of milestone work - " + m["name"]})
+        tdoc.flags.ignore_permissions = True
+        if tdoc.is_new():
+            tdoc.insert(ignore_permissions=True)
+        else:
+            tdoc.save(ignore_permissions=True)
+        items = []
+        for m in clean:
+            items.append({"name": m["name"], "weight": m["percent"], "due_date": "", "days": m["days"]})
+        out = {"name": tdoc.name, "import": {"key": "tpl:" + tdoc.name, "label": tdoc.name, "saved": 1, "items": items}}
+    done = True
+
 # ---------------------------------------------------------------- customer / supplier GST: check, add new with GSTIN, add GSTIN to an existing one
 GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana",
     "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland",
@@ -1370,12 +1440,24 @@ if act == "order_setup":
             if uom.lower() not in have:
                 uom = "Nos"
             out["boq_lines"].append({"sl": b.sl, "description": b.description or "", "qty": frappe.utils.flt(b.qty), "uom": uom, "rate": frappe.utils.flt(b.rate), "stage": b.stage})
-    for tp in frappe.get_all("Payment Terms Template", pluck="name", order_by="modified desc", limit_page_length=8):
-        terms = sql("""select ifnull(pt.sbi_stage, '') stage, ptd.payment_term, ptd.invoice_portion w
+    # saved milestone sets first (all of them), then the latest other payment terms templates
+    HAS_SET = frappe.get_meta("Payment Terms Template").has_field("sbi_ms_set")
+    tpls = []
+    if HAS_SET:
+        for tp in frappe.get_all("Payment Terms Template", filters={"sbi_ms_set": 1}, pluck="name", order_by="template_name asc", limit_page_length=100):
+            tpls.append([tp, 1])
+    for tp in frappe.get_all("Payment Terms Template", filters={"sbi_ms_set": 0} if HAS_SET else {}, pluck="name", order_by="modified desc", limit_page_length=6):
+        tpls.append([tp, 0])
+    for tpp in tpls:
+        tp = tpp[0]
+        terms = sql("""select ifnull(pt.sbi_stage, '') stage, ptd.payment_term, ptd.invoice_portion w, ifnull(ptd.credit_days, 0) days
             from `tabPayment Terms Template Detail` ptd left join `tabPayment Term` pt on pt.name = ptd.payment_term
             where ptd.parent=%s and ifnull(ptd.payment_term, '')!=%s order by ptd.idx""", (tp, NON_MS_TERM), as_dict=1)
         if terms:
-            imports.append({"key": "tpl:" + tp, "label": tp, "items": [{"name": t.stage or t.payment_term, "weight": frappe.utils.flt(t.w), "due_date": ""} for t in terms]})
+            titems = []
+            for t in terms:
+                titems.append({"name": t.stage or t.payment_term, "weight": frappe.utils.flt(t.w), "due_date": "", "days": frappe.utils.cint(t.days) if tpp[1] else 0})
+            imports.append({"key": "tpl:" + tp, "label": tp, "saved": tpp[1], "items": titems})
     out["imports"] = imports
     done = True
 
