@@ -852,7 +852,7 @@ async function viewOrders(p, kind, mode) {
 				: `<button class="btn" data-act="p-buy" data-p="${esc(p.name)}">Purchase from BOQ instead</button>`}</div></div>`;
 	}
 	orders.forEach((o) => {
-		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · billed ${Math.round(o.per_billed || 0)}%</span>
+		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · ${o.ms_count ? `milestones billed <b>${o.ms_billed} of ${o.ms_count}</b> · ` : ""}invoiced ${Math.round(o.per_billed || 0)}%</span>
 			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a>
 			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a></h3>
 			<div class="chips"><span class="chip ms">MS work ${money(o.ms_net)}</span><span class="chip non">Non-MS ${money(o.non_net)}</span></div>`;
@@ -887,6 +887,13 @@ async function viewOrders(p, kind, mode) {
 		const terms = (o.terms || []).filter((t) => !t.non_ms);
 		if (!o.ms_net) { h += `<div class="hint">No MS = Yes lines in this order. Use “Non-MS bills”.</div></div>`; return; }
 		if (!terms.length) { h += `<div class="warn">This order has no milestones (payment terms). Make a new ${k.word} from Lite ERP, or add a Payment Terms Template to it.</div></div>`; return; }
+		const openTerms = terms.filter((t) => !t.invoice && !t.draft_invoice);
+		(o.unlinked || []).forEach((x) => {
+			h += `<div class="warn">${Number(x.docstatus) === 1 ? "Invoice" : "Draft invoice"} <a data-act="open" data-dt="${k.inv}" data-name="${esc(x.name)}">${esc(x.name)}</a>
+				(${money(x.net)} before GST, ${dt(x.posting_date)}) was made from this order without a milestone, so the milestones below do not show it.
+				${openTerms.length ? `Which milestone is it for? <select class="ml-row">${openTerms.map((t) => `<option value="${esc(t.row_name)}">${t.idx}. ${esc(t.stage || t.payment_term || t.description)} – ${money(t.amount)}</option>`).join("")}</select>
+				<button class="btn sm pri" data-act="ms-link" data-kind="${kind}" data-o="${esc(o.name)}" data-i="${esc(x.name)}" data-p="${esc(p.name)}">Link</button>` : ""}</div>`;
+		});
 		h += `<div class="cards">`;
 		terms.forEach((t) => {
 			const inv = t.invoice || t.draft_invoice;
@@ -4095,6 +4102,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
+	else if (a === "ms-link") {
+		const sel = el.parentElement.querySelector(".ml-row");
+		call("ms_link", { kind: el.dataset.kind, order: el.dataset.o, invoice: el.dataset.i, row: sel ? sel.value : "" })
+			.then(() => { frappe.show_alert({ message: __("{0} linked to the milestone", [el.dataset.i]), indicator: "green" }); viewOrders(findProject(el.dataset.p), el.dataset.kind, "ms"); });
+	}
 	else if (a === "poi-open") poInvForm(el.dataset.o);
 	else if (a === "poi-save") poInvSave(el);
 	else if (a === "pi-pay") piPay(el.dataset.i);

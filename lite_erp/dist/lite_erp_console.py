@@ -64,8 +64,8 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["project_so", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["project_so", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1808,6 +1808,39 @@ if act == "order_create":
         frappe.db.set_value("Project", project, "sales_order", o.name)
     done = True
 
+def ms_link_rows(inv_dt, inv_name, row, stage, mark_billed):
+    """Tie an invoice to one milestone row of its order (and mark the row billed when the invoice is submitted)."""
+    vals = {"sbi_source_payment_terms": json.dumps([row])}
+    if stage and not frappe.db.get_value(inv_dt, inv_name, "sbi_stage"):
+        vals["sbi_stage"] = str(stage)[:140]
+    frappe.db.set_value(inv_dt, inv_name, vals, update_modified=False)
+    if mark_billed:
+        net = frappe.utils.flt(frappe.db.get_value(inv_dt, inv_name, "base_net_total"))
+        sched = frappe.utils.flt(frappe.db.get_value("Payment Schedule", row, "payment_amount"))
+        frappe.db.set_value("Payment Schedule", row, {"sbi_billed": 1, "sbi_sales_invoice": inv_name, "sbi_billed_amount": net,
+            "sbi_billed_date": frappe.db.get_value(inv_dt, inv_name, "posting_date"),
+            "sbi_status": "Partially Billed" if (sched and net + 1 < sched) else "Fully Billed"}, update_modified=False)
+
+if act == "ms_link":
+    oname = fd.get("order") or ""
+    row = fd.get("row") or ""
+    iname = fd.get("invoice") or ""
+    if not frappe.db.exists(O_DT, oname) or not frappe.db.exists(INV_DT, iname):
+        frappe.throw("Order or invoice not found.")
+    if frappe.db.get_value("Payment Schedule", row, "parent") != oname:
+        frappe.throw("That milestone is not on " + oname + ".")
+    ITEM_ORDER_F = "sales_order" if KIND == "sales" else "purchase_order"
+    if not sql("select name from `tab" + INV_DT + " Item` where parent=%s and " + ITEM_ORDER_F + "=%s limit 1", (iname, oname)):
+        frappe.throw(iname + " is not made from " + oname + ".")
+    taken = sql("select name from `tab" + INV_DT + "` where docstatus < 2 and name != %s and sbi_source_payment_terms like %s", (iname, "%" + row + "%"))
+    if taken:
+        frappe.throw("That milestone is already billed by " + taken[0][0] + ".")
+    ids = frappe.db.get_value(INV_DT, iname, "docstatus")
+    ms_link_rows(INV_DT, iname, row, frappe.db.get_value("Payment Schedule", row, "sbi_stage") or frappe.db.get_value("Payment Schedule", row, "payment_term"),
+        KIND == "sales" and ids == 1)
+    out = {"ok": 1}
+    done = True
+
 if act == "orders":
     if not project:
         frappe.throw("Pick a project.")
@@ -1857,6 +1890,38 @@ if act == "orders":
                         t["draft_invoice"] = x.name
             if not t["invoice"] and t.sales_invoice and KIND == "sales":
                 t["invoice"] = t.sales_invoice
+        # invoices of this order made without a milestone (e.g. from the order's Create → Invoice):
+        # one whose amount equals an open milestone is that milestone's bill – link it; others are listed to link by hand
+        ITEM_ORDER_F = "sales_order" if KIND == "sales" else "purchase_order"
+        loose = sql("select name, docstatus, base_net_total net, posting_date, ifnull(sbi_source_payment_terms, '') terms, ifnull(sbi_stage, '') stage from `tab" + INV_DT +
+            "` where docstatus < 2 and name in (select parent from `tab" + INV_DT + " Item` where " + ITEM_ORDER_F + "=%s) order by creation", o.name, as_dict=1)
+        o["unlinked"] = []
+        for x in loose:
+            if (x.terms and x.terms != "[]") or x.stage == NON_MS_TERM:
+                continue
+            hit = None
+            for t in o["terms"]:
+                if t["non_ms"] or t["invoice"] or t["draft_invoice"] or hit:
+                    continue
+                if abs(frappe.utils.flt(t["amount"]) - frappe.utils.flt(x.net)) <= max(1.0, frappe.utils.flt(t["amount"]) * 0.001):
+                    hit = t
+            if hit:
+                ms_link_rows(INV_DT, x.name, hit.row_name, hit.stage or hit.payment_term or hit.description, KIND == "sales" and x.docstatus == 1)
+                if x.docstatus == 1:
+                    hit["invoice"] = x.name
+                else:
+                    hit["draft_invoice"] = x.name
+            else:
+                o["unlinked"].append({"name": x.name, "docstatus": x.docstatus, "net": x.net, "posting_date": x.posting_date})
+        nb = 0
+        nt = 0
+        for t in o["terms"]:
+            if not t["non_ms"]:
+                nt = nt + 1
+                if t["invoice"]:
+                    nb = nb + 1
+        o["ms_count"] = nt
+        o["ms_billed"] = nb
     for o in olist:
         o["doc_count"] = frappe.db.count("File", {"attached_to_doctype": O_DT, "attached_to_name": o.name, "is_folder": 0})
     out["orders"] = olist
@@ -1923,6 +1988,11 @@ if act == "ms_bill":
             if it.rate > 0:
                 keep.append(it)
         if not keep:
+            loose = sql("select name from `tab" + INV_DT + "` where docstatus < 2 and ifnull(sbi_source_payment_terms, '') in ('', '[]') and name in (select parent from `tab" +
+                INV_DT + " Item` where " + ("sales_order" if KIND == "sales" else "purchase_order") + "=%s)", oname)
+            if loose:
+                frappe.throw("Nothing left to bill on this order: it is already invoiced by " + ", ".join([x[0] for x in loose]) +
+                    ", made without a milestone. Link that invoice to its milestone on the orders page (Reload the page).")
             frappe.throw("Nothing left to bill on this order.")
         inv.set("items", keep)
         inv.sbi_stage = stage[:140]
@@ -4601,7 +4671,7 @@ async function viewOrders(p, kind, mode) {
 				: `<button class="btn" data-act="p-buy" data-p="${esc(p.name)}">Purchase from BOQ instead</button>`}</div></div>`;
 	}
 	orders.forEach((o) => {
-		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · billed ${Math.round(o.per_billed || 0)}%</span>
+		const head = `<h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · ${o.ms_count ? `milestones billed <b>${o.ms_billed} of ${o.ms_count}</b> · ` : ""}invoiced ${Math.round(o.per_billed || 0)}%</span>
 			<a class="muted" data-act="open" data-dt="${k.order}" data-name="${esc(o.name)}">open order</a>
 			<a class="hpill" data-act="o-docs" data-dt="${k.order}" data-name="${esc(o.name)}" title="Customer PO, quotation, drawings, other files">📎 Documents${o.doc_count ? ` <span class="dn">(${o.doc_count})</span>` : ""}</a></h3>
 			<div class="chips"><span class="chip ms">MS work ${money(o.ms_net)}</span><span class="chip non">Non-MS ${money(o.non_net)}</span></div>`;
@@ -4636,6 +4706,13 @@ async function viewOrders(p, kind, mode) {
 		const terms = (o.terms || []).filter((t) => !t.non_ms);
 		if (!o.ms_net) { h += `<div class="hint">No MS = Yes lines in this order. Use “Non-MS bills”.</div></div>`; return; }
 		if (!terms.length) { h += `<div class="warn">This order has no milestones (payment terms). Make a new ${k.word} from Lite ERP, or add a Payment Terms Template to it.</div></div>`; return; }
+		const openTerms = terms.filter((t) => !t.invoice && !t.draft_invoice);
+		(o.unlinked || []).forEach((x) => {
+			h += `<div class="warn">${Number(x.docstatus) === 1 ? "Invoice" : "Draft invoice"} <a data-act="open" data-dt="${k.inv}" data-name="${esc(x.name)}">${esc(x.name)}</a>
+				(${money(x.net)} before GST, ${dt(x.posting_date)}) was made from this order without a milestone, so the milestones below do not show it.
+				${openTerms.length ? `Which milestone is it for? <select class="ml-row">${openTerms.map((t) => `<option value="${esc(t.row_name)}">${t.idx}. ${esc(t.stage || t.payment_term || t.description)} – ${money(t.amount)}</option>`).join("")}</select>
+				<button class="btn sm pri" data-act="ms-link" data-kind="${kind}" data-o="${esc(o.name)}" data-i="${esc(x.name)}" data-p="${esc(p.name)}">Link</button>` : ""}</div>`;
+		});
 		h += `<div class="cards">`;
 		terms.forEach((t) => {
 			const inv = t.invoice || t.draft_invoice;
@@ -7844,6 +7921,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
+	else if (a === "ms-link") {
+		const sel = el.parentElement.querySelector(".ml-row");
+		call("ms_link", { kind: el.dataset.kind, order: el.dataset.o, invoice: el.dataset.i, row: sel ? sel.value : "" })
+			.then(() => { frappe.show_alert({ message: __("{0} linked to the milestone", [el.dataset.i]), indicator: "green" }); viewOrders(findProject(el.dataset.p), el.dataset.kind, "ms"); });
+	}
 	else if (a === "poi-open") poInvForm(el.dataset.o);
 	else if (a === "poi-save") poInvSave(el);
 	else if (a === "pi-pay") piPay(el.dataset.i);
