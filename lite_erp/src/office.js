@@ -2,6 +2,9 @@
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.1.apk";
+	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
+	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
+	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
 	const S = { d: null, pos: null, gpsErr: "", stream: null, shot: "", watch: null, tab: "punch", csrf: "", month: null, back: 0, busy: false };
 	const $ = (s) => document.querySelector(s);
 	const esc = (v) => String(v === null || v === undefined ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -368,7 +371,7 @@
 		if (!NATIVE && "Notification" in window && Notification.permission === "default" && Number(o.reminder))
 			h += `<div class="sbo-banner info">🔔 Get a reminder ${o.reminder} min before office time.<button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
-		if (NATIVE && APP_VER < "1.1") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.1:</b> punch reminders ring with an alarm sound on time. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK}" download>Update</a></div>`;
+		if (NATIVE && APP_VER < "1.1") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.1:</b> punch reminders ring with an alarm sound on time. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener">Update</a></div>`;
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
 			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave or working outside, tell HR here.</div>
 			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
@@ -545,7 +548,7 @@
 			<div class="sbo-row"><button class="sbo-btn pri" data-a="savesettings">Save settings</button></div>
 			<div class="sbo-mut" style="margin-top:6px">Tap a name in “Team today” to open that employee and punch for them.</div></div>
 			<div class="sbo-card"><h3>📱 Android app</h3><div class="sbo-mut">Share this link with staff. They open it on their Android phone, install, and log in once.</div>
-				<div class="sbo-row"><input readonly value="${esc(location.origin + APK)}" onclick="this.select()"><a class="sbo-btn pri" href="${APK}" download>Download APK</a>
+				<div class="sbo-row"><input readonly value="${esc(location.origin + APK)}" onclick="this.select()"><a class="sbo-btn pri" href="${NATIVE ? APK_EXT : APK}" ${NATIVE ? 'target="_blank" rel="noopener"' : "download"}>Download APK</a>
 				<button class="sbo-btn" data-a="sharelink" data-u="${esc(location.origin + APK)}" data-t="SBI Office Android app">Share</button></div></div>
 			<div class="sbo-card"><h3>🍎 iPhone app</h3><div class="sbo-mut">Share this link with staff who use an iPhone. They add it to the Home Screen once; then SBI Office opens like an app, full screen, with its own icon.</div>
 				<div class="sbo-row"><input readonly value="${esc(location.origin + "/sbi_office")}" onclick="this.select()">
