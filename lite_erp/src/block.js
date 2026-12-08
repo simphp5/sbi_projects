@@ -953,7 +953,7 @@ function poBills(bills, T) {
 		const all = [["Purchase Invoice", b.name]];
 		const sub = Number(b.docstatus) === 1;
 		h += `<tr class="pib"><td><b><a data-act="open" data-dt="Purchase Invoice" data-name="${esc(b.name)}">${esc(b.name)}</a></b></td><td>${dt(b.posting_date)}</td>
-			<td>${esc(b.bill_no)}${b.bill_date ? ` <span class="muted">${dt(b.bill_date)}</span>` : ""}</td><td>${statusPill(b.status, b.docstatus)}</td>
+			<td>${esc(b.bill_no)}${b.bill_date ? ` <span class="muted">${dt(b.bill_date)}</span>` : ""}</td><td>${statusPill(b.status, b.docstatus)}${Number(b.rcm) ? ` <span class="pill orange" title="Reverse charge">RCM</span>` : ""}</td>
 			<td class="r">${money(b.grand_total)}</td><td class="r">${sub ? money(b.outstanding_amount) : "–"}</td><td>${tallyPill(b, T)}</td>
 			<td class="acts">${!sub ? `<button class="btn sm pri" data-act="open" data-dt="Purchase Invoice" data-name="${esc(b.name)}">Open and submit</button>` : ""}
 			${sub && canPay && Number(b.outstanding_amount) > 0.5 ? `<button class="btn sm pri" data-act="pi-pay" data-i="${esc(b.name)}">💳 Pay</button>` : ""}
@@ -996,7 +996,7 @@ async function viewPo(p, open) {
 			return;
 		}
 		const left = o.lines.reduce((a, l) => a + Number(l.left_qty || 0) * Number(l.rate || 0), 0);
-		h += `<div class="box po" id="po-${esc(o.name)}"><h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · billed ${Math.round(o.per_billed || 0)}%</span>
+		h += `<div class="box po" id="po-${esc(o.name)}"><h3>${esc(o.name)}${Number(o.rcm) ? ` <span class="pill orange" title="Reverse charge: we pay the GST">RCM</span>` : ""} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} ${Number(o.rcm) ? "(GST paid by us under RCM)" : "with GST"} · billed ${Math.round(o.per_billed || 0)}%</span>
 			<a class="muted" data-act="open" data-dt="Purchase Order" data-name="${esc(o.name)}">open order</a></h3>
 			<table><thead><tr><th>Sl</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost / unit</th><th class="r">Total</th><th class="r">Billed qty</th><th class="r">Left to bill</th></tr></thead><tbody>
 			${o.lines.map((l) => `<tr><td>${esc(l.sl || l.idx)}</td><td>${esc(l.description)}</td><td class="r">${num(l.qty)}</td><td>${esc(UOM_LABEL[l.uom] || l.uom)}</td>
@@ -1264,7 +1264,25 @@ function partyShow(r, apply) {
 	const kindTxt = r.same_state ? "In-state: CGST + SGST" : "Out-of-state: IGST";
 	box.innerHTML = r.gstin ? `<b>GSTIN ${esc(r.gstin)}</b> · ${esc(r.state || "")} · ${kindTxt}`
 		: `<span class="warn-t">No GSTIN</span> (unregistered${r.state ? ", " + esc(r.state) : ""}) · ${kindTxt} · <a data-act="pg-open">add GSTIN</a>`;
-	if (apply !== false && r.template && q("#o-tax")) q("#o-tax").value = r.template;
+	const rc = q("#o-rcm");
+	if (rc) {
+		rc.checked = !!Number(r.rcm);
+		const al = q("#o-rcm-al");
+		if (al) al.checked = !!Number(r.rcm);
+		if (Number(r.rcm)) box.innerHTML += ` · <span class="pill orange">RCM supplier</span>`;
+	}
+	if (apply !== false && q("#o-tax")) {
+		const t = rc && rc.checked ? r.rcm_template : r.template;
+		if (t) q("#o-tax").value = t;
+	}
+}
+// reverse charge ticked / unticked: switch the GST template to the RCM one or back
+function rcmToggle() {
+	const rc = q("#o-rcm"), r = S.pcard || {};
+	if (!rc || !q("#o-tax")) return;
+	const t = rc.checked ? r.rcm_template : r.template;
+	if (rc.checked && !r.rcm_template) frappe.msgprint(__("No RCM GST template found for this company. Choose “Input GST RCM In-state / Out-state” in GST."));
+	if (t) q("#o-tax").value = t;
 }
 function pnForm(mode) {
 	const box = q("#pn-box");
@@ -1395,6 +1413,8 @@ async function viewOrderForm(p, kind) {
 			<label>Item code (HSN for GST)<select id="o-item"><option value="">— choose —</option>${itemOpts}</select></label>
 			<label>GST<select id="o-tax">${taxOpts}</select><span class="plinks" id="o-pinfo"></span></label>
 			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
+			${kind === "purchase" ? `<div class="rcmrow"><label class="fl-lock"><input type="checkbox" id="o-rcm"> <b>Reverse charge (RCM)</b> – we pay this GST to the government, the supplier is paid without GST</label>
+				<label class="fl-lock muted"><input type="checkbox" id="o-rcm-al"> Always for this supplier</label></div>` : ""}
 			<div id="o-pcard" class="pcard hide"></div>
 			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
@@ -1647,9 +1667,11 @@ async function orderSave(btn) {
 			qty: lq, uom: val("#ol-lu"), rate: Math.round(lc / lq * 1000000) / 1000000, ms: val("#ol-lms") === "0" ? 0 : 1, lump_total: lc }];
 	}
 	const args = { kind: kind, project: p.name, party: q("#o-party").value, item: q("#o-item").value, template: q("#o-tax").value,
+		rcm: q("#o-rcm") && q("#o-rcm").checked ? 1 : 0, rcm_always: q("#o-rcm-al") && q("#o-rcm-al").checked ? 1 : 0,
 		lines: JSON.stringify(S.ms.noMs ? lines.map((l) => Object.assign({}, l, { ms: 0 })) : lines), rows: JSON.stringify(S.ms.msNet && !S.ms.noMs ? S.ms.rows : []) };
 	if (!args.party) return frappe.msgprint(__("Step 1: choose the {0}.", [k.who]));
 	if (!args.item) return frappe.msgprint(__("Step 1: choose the item code (it carries the HSN for GST)."));
+	if (args.rcm && !/rcm|reverse/i.test(args.template || "")) return frappe.msgprint(__("Step 1: reverse charge is ticked – choose an RCM GST template."));
 	if (!lines.length) return frappe.msgprint(__("Step 2: add at least one line."));
 	const bad = lines.find((l) => !(l.description || "").trim() || !(Number(l.qty) > 0));
 	if (bad) return frappe.msgprint(__("Step 2: every line needs a description and an area / quantity."));
@@ -2078,6 +2100,8 @@ async function viewGst() {
 		<div class="tile"><div class="l">Input credit (on purchases)</div><div class="v">${money(t.itc)}</div></div>
 		<div class="tile"><div class="l">Net GST for the period</div><div class="v ${t.net < 0 ? "neg" : ""}">${money(t.net)}</div></div>
 		<div class="tile"><div class="l">GST paid in cash</div><div class="v">${money(t.cash)}</div></div>
+		${t.rcm || g.rcm_balance ? `<div class="tile"><div class="l">Reverse charge (RCM) – pay in cash</div><div class="v ${g.rcm_balance > 0.5 ? "neg" : ""}">${money(t.rcm)}</div>
+			<div class="muted small">paid ${money(t.rcm_paid)} · balance ${money(g.rcm_balance)}</div></div>` : ""}
 		<div class="tile"><div class="l">${g.to_pay >= 0 ? "Balance GST to pay" : "Input credit carried forward"}</div><div class="v ${g.to_pay > 0 ? "neg" : ""}">${money(Math.abs(g.to_pay || 0))}</div></div></div>
 		<div class="muted">Balance as on ${dt(r[1])}: output GST ledgers ${money(g.output_balance)} less input credit ${money(g.itc_balance)}.</div>`;
 	if ((g.draft_si || 0) + (g.draft_pi || 0)) {
@@ -2085,13 +2109,15 @@ async function viewGst() {
 	}
 	if ((g.months || []).length) {
 		h += `<div class="box" style="margin-top:12px"><h3>Month by month</h3><table><thead><tr><th>Month</th><th class="r">Output GST</th><th class="r">Input credit</th><th class="r">Net</th>
-			<th class="r">Set off from credit</th><th class="r">Paid in cash</th></tr></thead><tbody>`;
+			<th class="r">Set off from credit</th><th class="r">Paid in cash</th><th class="r">RCM to pay</th><th class="r">RCM paid</th></tr></thead><tbody>`;
 		g.months.forEach((m) => {
 			h += `<tr><td>${moment(m.month + "-01").format("MMM YYYY")}</td><td class="r">${money(m.output)}</td><td class="r">${money(m.itc)}</td>
-				<td class="r ${m.net < 0 ? "neg" : ""}">${money(m.net)}</td><td class="r">${money(m.setoff)}</td><td class="r">${money(m.cash)}</td></tr>`;
+				<td class="r ${m.net < 0 ? "neg" : ""}">${money(m.net)}</td><td class="r">${money(m.setoff)}</td><td class="r">${money(m.cash)}</td>
+				<td class="r">${money(m.rcm)}</td><td class="r">${money(m.rcm_paid)}</td></tr>`;
 		});
 		h += `<tr class="total"><td>Total</td><td class="r">${money(t.output)}</td><td class="r">${money(t.itc)}</td><td class="r">${money(t.net)}</td>
-			<td class="r">${money(t.setoff)}</td><td class="r">${money(t.cash)}</td></tr></tbody></table></div>`;
+			<td class="r">${money(t.setoff)}</td><td class="r">${money(t.cash)}</td><td class="r">${money(t.rcm)}</td><td class="r">${money(t.rcm_paid)}</td></tr></tbody></table>
+			<div class="muted small">Reverse charge (RCM) GST is paid in cash with GSTR-3B (table 3.1(d)); it cannot be set off from input credit. Its input credit is in “Input credit”.</div></div>`;
 	} else {
 		h += `<div class="hint">No GST postings in this period.</div>`;
 	}
@@ -4204,6 +4230,7 @@ R.addEventListener("change", (e) => {
 	if (e.target.name === "o-mode2") { olRead(); olSetLump(e.target.value === "lump"); return; }
 	if (/^ol-l(u|ms)$/.test(e.target.id)) { olTotals(); return; }
 	if (e.target.classList.contains("fp-lock")) { const pb = e.target.closest(".fpick"); if (pb) pb.querySelector(".fp-pw").classList.toggle("hide", !e.target.checked); return; }
+	if (e.target.id === "o-rcm") { rcmToggle(); return; }
 	if (e.target.id === "tl-all") { R.querySelectorAll(".tl-pick").forEach((x) => (x.checked = e.target.checked)); return; }
 	const id = e.target.id;
 	if (id === "company") {

@@ -460,7 +460,8 @@ if act == "gst":
     heads_f = [["CGST", "cgst_account"], ["SGST", "sgst_account"], ["IGST", "igst_account"],
         ["Cess", "cess_account"], ["Cess", "cess_non_advol_account"]]
     for g in rows:
-        side = "in" if (g.get("account_type") or "").strip() == "Input" else "out"
+        gat = (g.get("account_type") or "").strip()
+        side = "in" if gat == "Input" else ("rcm" if "Reverse Charge" in gat else "out")
         for hf in heads_f:
             a = g.get(hf[1])
             if a:
@@ -501,7 +502,15 @@ if act == "gst":
             dr = float(r.dr or 0)
             cr = float(r.cr or 0)
             if r.mon not in months:
-                months[r.mon] = {"month": r.mon, "output": 0.0, "itc": 0.0, "paid": 0.0, "setoff": 0.0}
+                months[r.mon] = {"month": r.mon, "output": 0.0, "itc": 0.0, "paid": 0.0, "setoff": 0.0, "rcm": 0.0, "rcm_paid": 0.0}
+            ispay0 = r.vt in paytypes
+            if sh[0] == "rcm":
+                # reverse charge: the tax we owe for the supplier, paid in cash in GSTR-3B (its input credit is in the Input accounts)
+                if ispay0:
+                    months[r.mon]["rcm_paid"] = months[r.mon]["rcm_paid"] + dr
+                else:
+                    months[r.mon]["rcm"] = months[r.mon]["rcm"] + cr - dr
+                continue
             if sh[1] not in heads:
                 heads[sh[1]] = {"head": sh[1], "output": 0.0, "itc": 0.0}
             m = months[r.mon]
@@ -520,12 +529,12 @@ if act == "gst":
                 if ispay:
                     m["setoff"] = m["setoff"] + cr
         mlist = []
-        tot = {"output": 0.0, "itc": 0.0, "paid": 0.0, "setoff": 0.0}
+        tot = {"output": 0.0, "itc": 0.0, "paid": 0.0, "setoff": 0.0, "rcm": 0.0, "rcm_paid": 0.0}
         for key in sorted(months.keys()):
             m = months[key]
             m["net"] = m["output"] - m["itc"]
             m["cash"] = max(0.0, m["paid"] - m["setoff"])
-            for k in ("output", "itc", "paid", "setoff"):
+            for k in ("output", "itc", "paid", "setoff", "rcm", "rcm_paid"):
                 tot[k] = tot[k] + m[k]
             mlist.append(m)
         tot["net"] = tot["output"] - tot["itc"]
@@ -538,15 +547,18 @@ if act == "gst":
                 hlist.append(h)
         ob = 0.0
         ib = 0.0
+        rb = 0.0
         for r in sql("""select account, sum(debit) dr, sum(credit) cr from `tabGL Entry`
                 where is_cancelled=0 and company=%(c)s and account in %(a)s and posting_date <= %(t)s
                 group by account""", pf, as_dict=1):
             if amap[r.account][0] == "out":
                 ob = ob + float(r.cr or 0) - float(r.dr or 0)
+            elif amap[r.account][0] == "rcm":
+                rb = rb + float(r.cr or 0) - float(r.dr or 0)
             else:
                 ib = ib + float(r.dr or 0) - float(r.cr or 0)
         gst.update({"months": mlist, "heads": hlist, "total": tot,
-            "output_balance": ob, "itc_balance": ib, "to_pay": ob - ib})
+            "output_balance": ob, "itc_balance": ib, "to_pay": ob - ib, "rcm_balance": rb})
     out = gst
     done = True
 
@@ -1463,6 +1475,15 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     # pick the matching tax template: in-state (CGST + SGST) or out-of-state (IGST)
     want = "in" if same else "out"
     sugg = ""
+    rcm_t = ""
+    for t in frappe.get_all(TAX_DT, filters={"company": pco, "disabled": 0}, fields=["name", "tax_category"], order_by="name asc"):
+        tag = " " + ((t.tax_category or "") + " " + t.name).lower().replace("-", " ") + " "
+        if (" rcm " in tag or "reverse" in tag) and not rcm_t:
+            if (want == "in" and ("in state" in tag or "intra" in tag)) or (want == "out" and ("out state" in tag or "inter state" in tag)):
+                rcm_t = t.name
+    p_rcm = 0
+    if PDT == "Supplier" and frappe.get_meta("Supplier").has_field("is_reverse_charge_applicable"):
+        p_rcm = frappe.utils.cint(frappe.db.get_value("Supplier", party, "is_reverse_charge_applicable"))
     for t in frappe.get_all(TAX_DT, filters={"company": pco, "disabled": 0}, fields=["name", "tax_category"], order_by="name asc"):
         tag = " " + ((t.tax_category or "") + " " + t.name).lower().replace("-", " ") + " "
         # never pick reverse charge, SEZ, export or nil templates by itself
@@ -1497,7 +1518,7 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
         "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else "",
         "addr": {"name": a0.get("name") or "", "address_line1": a0.get("address_line1") or "", "address_line2": a0.get("address_line2") or "",
             "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},
-        "email": pmail, "mobile": pmob}
+        "email": pmail, "mobile": pmob, "rcm": p_rcm, "rcm_template": rcm_t}
     if act == "party_new":
         out["created"] = 1
     done = True
@@ -1667,6 +1688,14 @@ if act == "order_create":
     o = frappe.get_doc({"doctype": O_DT, "company": pco, PARTY: party, "project": project, "transaction_date": today, DATE_F: last_due})
     if KIND == "sales":
         o.order_type = "Sales"
+    if KIND == "purchase" and frappe.utils.cint(fd.get("rcm")):
+        # reverse charge: we pay the GST to the government; the supplier is paid without GST
+        if not tmpl or ("rcm" not in tmpl.lower() and "reverse" not in tmpl.lower()):
+            frappe.throw("Reverse charge is ticked: choose an RCM GST template (Input GST RCM In-state / Out-state).")
+        if frappe.get_meta(O_DT).has_field("is_reverse_charge"):
+            o.is_reverse_charge = 1
+        if frappe.utils.cint(fd.get("rcm_always")) and frappe.get_meta("Supplier").has_field("is_reverse_charge_applicable"):
+            frappe.db.set_value("Supplier", party, "is_reverse_charge_applicable", 1)
     for ln in lines:
         o.append("items", {"item_code": item, "item_name": ln["title"], "description": ln["description"], "qty": ln["qty"],
             "uom": ln["uom"], "conversion_factor": 1, "rate": ln["rate"], "sbi_sl_no": ln["sl"], "sbi_ms": ln["ms"], DATE_F: last_due, "project": project})
@@ -2120,8 +2149,8 @@ if act == "po_board":
     if not project:
         frappe.throw("Pick a project.")
     pco = frappe.db.get_value("Project", project, "company") or company
-    olist = sql("""select name, supplier party, transaction_date, base_grand_total grand_total, base_net_total net, per_billed, status, docstatus, company
-        from `tabPurchase Order` where docstatus < 2 and project=%s and not (docstatus = 0 and ifnull(supplier, '') = '')
+    olist = sql("""select name, supplier party, transaction_date, base_grand_total grand_total, base_net_total net, per_billed, status, docstatus, company,
+        ifnull(is_reverse_charge, 0) rcm from `tabPurchase Order` where docstatus < 2 and project=%s and not (docstatus = 0 and ifnull(supplier, '') = '')
         order by creation desc""", project, as_dict=1)
     has_sl = frappe.get_meta("Purchase Order Item").has_field("sbi_sl_no")
     for o in olist:
@@ -2134,7 +2163,7 @@ if act == "po_board":
             ln["left_qty"] = max(0, round(frappe.utils.flt(ln.qty) - ln["billed_qty"], 3))
         o["invoices"] = []
     bills = sql("""select pi.name, pi.posting_date, pi.supplier party, ifnull(pi.bill_no, '') bill_no, pi.bill_date, pi.base_grand_total grand_total,
-        pi.outstanding_amount, pi.status, pi.docstatus, pi.credit_to, ifnull(pi.sbi_stage, '') stage,
+        pi.outstanding_amount, pi.status, pi.docstatus, pi.credit_to, ifnull(pi.sbi_stage, '') stage, ifnull(pi.is_reverse_charge, 0) rcm,
         (select max(pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name) po, """ + tally_cols("Purchase Invoice", "pi") + """
         from `tabPurchase Invoice` pi where pi.project=%s and pi.docstatus < 2 order by pi.posting_date desc, pi.creation desc limit 200""", project, as_dict=1)
     names = []
@@ -2216,6 +2245,8 @@ if act == "po_invoice":
     if not keep:
         frappe.throw("Give the quantity to bill on at least one line.")
     inv.set("items", keep)
+    if frappe.get_meta("Purchase Invoice").has_field("is_reverse_charge"):
+        inv.is_reverse_charge = frappe.utils.cint(o.get("is_reverse_charge"))
     inv.bill_no = bill_no[:140]
     inv.bill_date = bill_date
     inv.set_posting_time = 1

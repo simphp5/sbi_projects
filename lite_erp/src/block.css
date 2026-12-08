@@ -603,3 +603,6 @@ a.pill.red { cursor: pointer; }
 .fpick .fp-pw .warn { grid-column: 1 / -1; }
 @media (max-width: 900px) { .fpick .fgrid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 560px) { .fpick .fgrid, .fpick .fp-pw { grid-template-columns: 1fr; } }
+.rcmrow { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 8px; }
+.rcmrow .fl-lock { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--text-color); flex-direction: row; }
+.rcmrow .fl-lock input { width: auto; }
