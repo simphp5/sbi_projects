@@ -8,25 +8,42 @@ for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem
         v = frappe.db.get_single_value("HR Settings", pair[1])
         if v not in (None, ""):
             def_val[pair[0]] = v
-rem = frappe.utils.cint(def_val["rem"])
+# reminders are on by default (15 minutes before) for everyone
+rem = frappe.utils.cint(def_val["rem"]) or 15
 now = frappe.utils.now_datetime()
 today = frappe.utils.nowdate()
 jobs = []
-# LATE: one hour after office start, staff who have not punched IN are asked to punch or apply leave
+# LATE: from one hour after office start, every 30 minutes until office end, staff who have not punched IN
+# (and have not applied leave / an attendance request) are asked to punch or apply leave
 LATE_AFTER = 60
-for pair in [["IN", def_val["in"]], ["OUT", def_val["out"]], ["LATE", def_val["in"]]]:
-    tp = str(pair[1] or "").split(":")
-    if not tp[0] or (rem <= 0 and pair[0] != "LATE"):
-        continue
-    hhmm = ("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]
-    at = frappe.utils.get_datetime(today + " " + hhmm + ":00")
-    send_at = frappe.utils.add_to_date(at, minutes=(LATE_AFTER if pair[0] == "LATE" else -rem))
-    gap = frappe.utils.time_diff_in_seconds(now, send_at)
-    if gap >= 0 and gap < 300:
-        jobs.append([pair[0], hhmm])
+LATE_EVERY = 30
+def_hhmm = {}
+for k in ["in", "out"]:
+    tp = str(def_val[k] or "").split(":")
+    def_hhmm[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
+# Sundays are weekly off
+if frappe.utils.getdate(today).weekday() != 6:
+    for pair in [["IN", def_hhmm["in"]], ["OUT", def_hhmm["out"]]]:
+        if not pair[1]:
+            continue
+        send_at = frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + pair[1] + ":00"), minutes=-rem)
+        gap = frappe.utils.time_diff_in_seconds(now, send_at)
+        if gap >= 0 and gap < 300:
+            jobs.append([pair[0], pair[1]])
+    if def_hhmm["in"]:
+        start = frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00")
+        end = frappe.utils.get_datetime(today + " " + (def_hhmm["out"] or "18:00") + ":00")
+        for n in range(0, 16):
+            t = frappe.utils.add_to_date(start, minutes=LATE_AFTER + LATE_EVERY * n)
+            if t >= end:
+                break
+            gap = frappe.utils.time_diff_in_seconds(now, t)
+            if gap >= 0 and gap < 300:
+                jobs.append(["LATE", def_hhmm["in"], str(t)[11:16]])
 for job in jobs:
     lt = job[0]
     hhmm = job[1]
+    at_txt = job[2] if len(job) > 2 else ""
     staff = frappe.db.sql("""select e.name, e.employee_name, e.user_id, e.company, ifnull(e.holiday_list, '') holiday_list,
         (select c.log_type from `tabEmployee Checkin` c where c.employee = e.name and date(c.time) = %s order by c.time desc limit 1) last_type
         from `tabEmployee` e join `tabUser` u on u.name = e.user_id and u.enabled = 1
@@ -47,7 +64,7 @@ for job in jobs:
                 and %s between from_date and to_date limit 1""", (e.name, today)):
             continue
         if lt == "LATE":
-            subj = "You have not punched IN today (office started at " + hhmm + "). Punch IN now, or if you are on leave, apply for leave in SBI Office."
+            subj = "Not punched IN yet (" + at_txt + "). Office started at " + hhmm + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."
         elif lt == "IN":
             subj = "Punch IN reminder: office starts at " + hhmm + ". Open SBI Office and punch IN."
         else:

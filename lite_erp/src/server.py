@@ -1999,6 +1999,15 @@ if act in ("me_home", "emp_month"):
     if hl:
         for h in sql("select holiday_date, description from `tabHoliday` where parent=%s and holiday_date between %s and %s", (hl, SAL_FROM, SAL_TO), as_dict=1):
             hols.append({"d": str(h.holiday_date), "description": frappe.utils.strip_html(h.description or "").strip()})
+    # Sundays are weekly off
+    have_h = {}
+    for h in hols:
+        have_h[h["d"]] = 1
+    sd = frappe.utils.getdate(SAL_FROM)
+    while str(sd) <= SAL_TO:
+        if sd.weekday() == 6 and str(sd) not in have_h:
+            hols.append({"d": str(sd), "description": "Sunday (week off)"})
+        sd = frappe.utils.add_days(sd, 1)
     order.sort()
     order.reverse()
     out["employee"] = einfo
@@ -2404,6 +2413,12 @@ if act == "req_action":
             if not has_st:
                 frappe.throw("Run the Lite ERP installer again to allow rejecting.")
             frappe.db.set_value("Attendance Request", nm, {"sbi_status": "Rejected", "sbi_hr_remarks": rem})
+            eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+            if eu:
+                subj = "Your attendance request for " + frappe.utils.formatdate(doc.from_date) + (" to " + frappe.utils.formatdate(doc.to_date) if str(doc.to_date) != str(doc.from_date) else "") + \
+                    " (" + (doc.reason or "") + ") is REJECTED." + ((" HR: " + rem) if rem else "")
+                frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": user, "type": "Alert", "subject": subj,
+                    "document_type": "Attendance Request", "document_name": nm}).insert(ignore_permissions=True)
     elif kind == "leave":
         doc = frappe.get_doc("Leave Application", nm)
         if doc.docstatus != 0:

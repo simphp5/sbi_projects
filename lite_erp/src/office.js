@@ -228,38 +228,53 @@
 	// ---------------------------------------------------------------- reminders (notifications)
 	function remTargets() {
 		const d = S.d || {}, o = d.office || {};
-		const rem = Number(o.reminder || 0);
-		if (!d.employee || d.is_holiday || S.asEmp) return [];
+		const rem = Number(o.reminder || 0) || 15;
+		if (!d.employee || d.is_holiday || S.asEmp || new Date().getDay() === 0) return [];
 		const today = ymd(new Date()), out = [];
 		const at = (hhmm, plus) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m + (plus === undefined ? -rem : plus), 0, 0); return x; };
-		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-LATE", when: at(o.in_time, LATE_AFTER), late: 1, title: "You have not punched IN today",
-			body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." });
-		if (!rem) return out;
+		if (o.in_time && !(d.logs || []).length && !d.on_leave) lateTimes(o, new Date()).forEach((w, i) => out.push({ key: today + "-LATE" + (i + 1), when: w, late: 1,
+			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." }));
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
 		if (o.out_time && d.next === "OUT") out.push({ key: today + "-OUT", when: at(o.out_time), title: "Punch OUT in " + rem + " min", body: "Office ends at " + o.out_time + ". Punch OUT before you leave." });
 		return out;
 	}
 	const NATIVE = window.SBIApp && typeof window.SBIApp.schedule === "function" ? window.SBIApp : null;
-	const LATE_AFTER = 60;
+	const LATE_AFTER = 60, LATE_EVERY = 30, LATE_MAX = 16;
+	// "not punched yet – apply leave" reminders: one hour after start, then every 30 minutes until office end
+	function lateTimes(o, day) {
+		const [h, m] = o.in_time.split(":").map(Number);
+		const end = new Date(day); const [eh, em] = (o.out_time || "18:00").split(":").map(Number); end.setHours(eh, em, 0, 0);
+		const outL = [];
+		for (let n = 0; n < LATE_MAX; n++) {
+			const t = new Date(day); t.setHours(h, m + LATE_AFTER + LATE_EVERY * n, 0, 0);
+			if (t >= end) break;
+			outL.push(t);
+		}
+		return outL;
+	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	function nativeSchedule() {
 		// Android app: real phone alarms that ring even when the app is closed
 		if (!NATIVE || !S.d || !S.d.employee || S.asEmp) return;
-		const o = S.d.office || {}, rem = Number(o.reminder || 0);
-		["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"].forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
+		const o = S.d.office || {}, rem = Number(o.reminder || 0) || 15;
+		const keys = ["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"];
+		for (let n = 1; n <= LATE_MAX; n++) { keys.push("LATE" + n + "-today"); keys.push("LATE" + n + "-next"); }
+		keys.forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			if (t.when.getTime() > now) { try { NATIVE.schedule(t.key.slice(11) + "-today", String(t.when.getTime()), t.title, t.body); } catch (e) { /* ignore */ } }
 		});
-		if (o.in_time && !S.d.tomorrow_holiday && !S.d.tomorrow_leave) {
+		const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+		if (o.in_time && !S.d.tomorrow_holiday && !S.d.tomorrow_leave && tmr.getDay() !== 0) {
 			const [h, m] = o.in_time.split(":").map(Number);
 			const x = new Date(); x.setDate(x.getDate() + 1);
 			if (rem) {
 				x.setHours(h, m - rem, 0, 0);
 				try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
 			}
-			x.setHours(h, m + LATE_AFTER, 0, 0);
-			try { NATIVE.schedule("LATE-next", String(x.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+			lateTimes(o, x).forEach((w, i) => {
+				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+			});
 		}
 	}
 	// short alarm tone, played when a reminder comes while the app is open
@@ -990,6 +1005,15 @@
 		render();
 		remTick();
 		nativeSchedule();
+		showAlerts();
+	}
+	// leave / attendance request approved or rejected: show it once as a phone notification
+	function showAlerts() {
+		const al = (S.d && S.d.alerts) || [];
+		if (!al.length) return;
+		al.forEach((a, i) => setTimeout(() => notify({ key: "alert-" + a.name, title: /REJECTED/.test(a.subject) ? "Request rejected" : "Request approved", body: a.subject }), i * 1500));
+		call("seen", { names: JSON.stringify(al.map((a) => a.name)) }).catch(() => {});
+		S.d.alerts = [];
 	}
 
 	document.addEventListener("click", async (ev) => {

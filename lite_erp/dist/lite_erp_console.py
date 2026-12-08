@@ -2025,6 +2025,15 @@ if act in ("me_home", "emp_month"):
     if hl:
         for h in sql("select holiday_date, description from `tabHoliday` where parent=%s and holiday_date between %s and %s", (hl, SAL_FROM, SAL_TO), as_dict=1):
             hols.append({"d": str(h.holiday_date), "description": frappe.utils.strip_html(h.description or "").strip()})
+    # Sundays are weekly off
+    have_h = {}
+    for h in hols:
+        have_h[h["d"]] = 1
+    sd = frappe.utils.getdate(SAL_FROM)
+    while str(sd) <= SAL_TO:
+        if sd.weekday() == 6 and str(sd) not in have_h:
+            hols.append({"d": str(sd), "description": "Sunday (week off)"})
+        sd = frappe.utils.add_days(sd, 1)
     order.sort()
     order.reverse()
     out["employee"] = einfo
@@ -2430,6 +2439,12 @@ if act == "req_action":
             if not has_st:
                 frappe.throw("Run the Lite ERP installer again to allow rejecting.")
             frappe.db.set_value("Attendance Request", nm, {"sbi_status": "Rejected", "sbi_hr_remarks": rem})
+            eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+            if eu:
+                subj = "Your attendance request for " + frappe.utils.formatdate(doc.from_date) + (" to " + frappe.utils.formatdate(doc.to_date) if str(doc.to_date) != str(doc.from_date) else "") + \
+                    " (" + (doc.reason or "") + ") is REJECTED." + ((" HR: " + rem) if rem else "")
+                frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": user, "type": "Alert", "subject": subj,
+                    "document_type": "Attendance Request", "document_name": nm}).insert(ignore_permissions=True)
     elif kind == "leave":
         doc = frappe.get_doc("Leave Application", nm)
         if doc.docstatus != 0:
@@ -6961,7 +6976,7 @@ OFF["radius"] = frappe.utils.cint(OFF["radius"]) or 200
 OFF["set"] = 1 if (OFF["lat"] and OFF["lng"]) else 0
 OFF["block"] = frappe.utils.cint(OFF["block"])
 OFF["grace"] = frappe.utils.cint(OFF["grace"])
-OFF["reminder"] = frappe.utils.cint(OFF["reminder"])
+OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 15
 for k in ("in_time", "out_time"):
     tp = str(OFF[k] or "").split(":")
     OFF[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
@@ -7185,9 +7200,18 @@ if emp:
     out["hours"] = round(frappe.utils.time_diff_in_hours(last_out, first_in), 2) if (first_in and last_out and last_out > first_in) else 0
     out["is_holiday"] = 0
     hl = frappe.db.get_value("Employee", emp.name, "holiday_list") or frappe.db.get_value("Company", emp.company, "default_holiday_list")
-    if hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today}):
+    # Sundays are always weekly off
+    if (hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today})) or frappe.utils.getdate(today).weekday() == 6:
         out["is_holiday"] = 1
-    out["tomorrow_holiday"] = 1 if (hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": frappe.utils.add_days(today, 1)})) else 0
+    tmr_d = frappe.utils.add_days(today, 1)
+    out["tomorrow_holiday"] = 1 if ((hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": tmr_d})) or frappe.utils.getdate(tmr_d).weekday() == 6) else 0
+    # leave / attendance request decisions not seen yet (shown as phone notifications in the app)
+    out["alerts"] = frappe.db.sql("""select name, subject, document_type, document_name, creation from `tabNotification Log`
+        where for_user=%s and ifnull(`read`, 0)=0 and document_type in ('Leave Application', 'Attendance Request')
+        and creation >= %s order by creation""", (user, frappe.utils.add_days(today, -14)), as_dict=1)
+    for al in out["alerts"]:
+        al["subject"] = frappe.utils.strip_html(al.subject or "")
+        al["creation"] = str(al.creation)
     out["month"] = frappe.db.sql("""select count(distinct date(time)) days from `tabEmployee Checkin` where employee=%s and log_type='IN'
         and time >= %s""", (emp.name, frappe.utils.get_first_day(today)), as_dict=1)[0].days
 
@@ -7416,7 +7440,7 @@ if act == "report":
                     hours = hours + frappe.utils.time_diff_in_hours(p.last_out, p.first_in)
                 if OFF["in_time"] and p.first_in and str(p.first_in)[11:16] > str(frappe.utils.add_to_date(frappe.utils.get_datetime(k + " " + str(OFF["in_time"])[:5] + ":00"), minutes=frappe.utils.cint(OFF["grace"])))[11:16]:
                     late = late + 1
-            if k in hols:
+            if k in hols or frappe.utils.getdate(dd).weekday() == 6:
                 hol_n = hol_n + 1
                 if p and p.first_in:
                     present = present + 1
@@ -7434,9 +7458,11 @@ if act == "report":
                     absent = absent + 1
             dd = frappe.utils.add_days(dd, 1)
         # holidays in the whole range (also future days)
-        for k in hols:
-            if k > end and k <= rt:
+        fd2 = frappe.utils.add_days(end, 1)
+        while str(fd2) <= rt:
+            if str(fd2) in hols or frappe.utils.getdate(fd2).weekday() == 6:
                 hol_n = hol_n + 1
+            fd2 = frappe.utils.add_days(fd2, 1)
         lg = logins.get(e.user_id) if e.user_id else None
         top = []
         pv = 0
@@ -7454,6 +7480,13 @@ if act == "report":
     tot["hours"] = round(tot["hours"], 1)
     out["report"] = {"from": rf, "to": rt, "upto": upto, "rows": rows, "total": tot}
     frappe.response["message"] = out
+
+# the app showed these decision notifications: mark them read
+if act == "seen":
+    for nm in json.loads(fd.get("names") or "[]"):
+        if frappe.db.get_value("Notification Log", nm, "for_user") == user:
+            frappe.db.set_value("Notification Log", nm, "read", 1)
+    out["ok"] = 1
 
 # first login: the default password must be changed in Lite ERP before punching
 if act == "status" and frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password"):
@@ -7885,38 +7918,53 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// ---------------------------------------------------------------- reminders (notifications)
 	function remTargets() {
 		const d = S.d || {}, o = d.office || {};
-		const rem = Number(o.reminder || 0);
-		if (!d.employee || d.is_holiday || S.asEmp) return [];
+		const rem = Number(o.reminder || 0) || 15;
+		if (!d.employee || d.is_holiday || S.asEmp || new Date().getDay() === 0) return [];
 		const today = ymd(new Date()), out = [];
 		const at = (hhmm, plus) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m + (plus === undefined ? -rem : plus), 0, 0); return x; };
-		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-LATE", when: at(o.in_time, LATE_AFTER), late: 1, title: "You have not punched IN today",
-			body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." });
-		if (!rem) return out;
+		if (o.in_time && !(d.logs || []).length && !d.on_leave) lateTimes(o, new Date()).forEach((w, i) => out.push({ key: today + "-LATE" + (i + 1), when: w, late: 1,
+			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." }));
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
 		if (o.out_time && d.next === "OUT") out.push({ key: today + "-OUT", when: at(o.out_time), title: "Punch OUT in " + rem + " min", body: "Office ends at " + o.out_time + ". Punch OUT before you leave." });
 		return out;
 	}
 	const NATIVE = window.SBIApp && typeof window.SBIApp.schedule === "function" ? window.SBIApp : null;
-	const LATE_AFTER = 60;
+	const LATE_AFTER = 60, LATE_EVERY = 30, LATE_MAX = 16;
+	// "not punched yet – apply leave" reminders: one hour after start, then every 30 minutes until office end
+	function lateTimes(o, day) {
+		const [h, m] = o.in_time.split(":").map(Number);
+		const end = new Date(day); const [eh, em] = (o.out_time || "18:00").split(":").map(Number); end.setHours(eh, em, 0, 0);
+		const outL = [];
+		for (let n = 0; n < LATE_MAX; n++) {
+			const t = new Date(day); t.setHours(h, m + LATE_AFTER + LATE_EVERY * n, 0, 0);
+			if (t >= end) break;
+			outL.push(t);
+		}
+		return outL;
+	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	function nativeSchedule() {
 		// Android app: real phone alarms that ring even when the app is closed
 		if (!NATIVE || !S.d || !S.d.employee || S.asEmp) return;
-		const o = S.d.office || {}, rem = Number(o.reminder || 0);
-		["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"].forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
+		const o = S.d.office || {}, rem = Number(o.reminder || 0) || 15;
+		const keys = ["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"];
+		for (let n = 1; n <= LATE_MAX; n++) { keys.push("LATE" + n + "-today"); keys.push("LATE" + n + "-next"); }
+		keys.forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			if (t.when.getTime() > now) { try { NATIVE.schedule(t.key.slice(11) + "-today", String(t.when.getTime()), t.title, t.body); } catch (e) { /* ignore */ } }
 		});
-		if (o.in_time && !S.d.tomorrow_holiday && !S.d.tomorrow_leave) {
+		const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+		if (o.in_time && !S.d.tomorrow_holiday && !S.d.tomorrow_leave && tmr.getDay() !== 0) {
 			const [h, m] = o.in_time.split(":").map(Number);
 			const x = new Date(); x.setDate(x.getDate() + 1);
 			if (rem) {
 				x.setHours(h, m - rem, 0, 0);
 				try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
 			}
-			x.setHours(h, m + LATE_AFTER, 0, 0);
-			try { NATIVE.schedule("LATE-next", String(x.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+			lateTimes(o, x).forEach((w, i) => {
+				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+			});
 		}
 	}
 	// short alarm tone, played when a reminder comes while the app is open
@@ -8647,6 +8695,15 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		render();
 		remTick();
 		nativeSchedule();
+		showAlerts();
+	}
+	// leave / attendance request approved or rejected: show it once as a phone notification
+	function showAlerts() {
+		const al = (S.d && S.d.alerts) || [];
+		if (!al.length) return;
+		al.forEach((a, i) => setTimeout(() => notify({ key: "alert-" + a.name, title: /REJECTED/.test(a.subject) ? "Request rejected" : "Request approved", body: a.subject }), i * 1500));
+		call("seen", { names: JSON.stringify(al.map((a) => a.name)) }).catch(() => {});
+		S.d.alerts = [];
 	}
 
 	document.addEventListener("click", async (ev) => {
@@ -8745,25 +8802,42 @@ for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem
         v = frappe.db.get_single_value("HR Settings", pair[1])
         if v not in (None, ""):
             def_val[pair[0]] = v
-rem = frappe.utils.cint(def_val["rem"])
+# reminders are on by default (15 minutes before) for everyone
+rem = frappe.utils.cint(def_val["rem"]) or 15
 now = frappe.utils.now_datetime()
 today = frappe.utils.nowdate()
 jobs = []
-# LATE: one hour after office start, staff who have not punched IN are asked to punch or apply leave
+# LATE: from one hour after office start, every 30 minutes until office end, staff who have not punched IN
+# (and have not applied leave / an attendance request) are asked to punch or apply leave
 LATE_AFTER = 60
-for pair in [["IN", def_val["in"]], ["OUT", def_val["out"]], ["LATE", def_val["in"]]]:
-    tp = str(pair[1] or "").split(":")
-    if not tp[0] or (rem <= 0 and pair[0] != "LATE"):
-        continue
-    hhmm = ("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]
-    at = frappe.utils.get_datetime(today + " " + hhmm + ":00")
-    send_at = frappe.utils.add_to_date(at, minutes=(LATE_AFTER if pair[0] == "LATE" else -rem))
-    gap = frappe.utils.time_diff_in_seconds(now, send_at)
-    if gap >= 0 and gap < 300:
-        jobs.append([pair[0], hhmm])
+LATE_EVERY = 30
+def_hhmm = {}
+for k in ["in", "out"]:
+    tp = str(def_val[k] or "").split(":")
+    def_hhmm[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
+# Sundays are weekly off
+if frappe.utils.getdate(today).weekday() != 6:
+    for pair in [["IN", def_hhmm["in"]], ["OUT", def_hhmm["out"]]]:
+        if not pair[1]:
+            continue
+        send_at = frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + pair[1] + ":00"), minutes=-rem)
+        gap = frappe.utils.time_diff_in_seconds(now, send_at)
+        if gap >= 0 and gap < 300:
+            jobs.append([pair[0], pair[1]])
+    if def_hhmm["in"]:
+        start = frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00")
+        end = frappe.utils.get_datetime(today + " " + (def_hhmm["out"] or "18:00") + ":00")
+        for n in range(0, 16):
+            t = frappe.utils.add_to_date(start, minutes=LATE_AFTER + LATE_EVERY * n)
+            if t >= end:
+                break
+            gap = frappe.utils.time_diff_in_seconds(now, t)
+            if gap >= 0 and gap < 300:
+                jobs.append(["LATE", def_hhmm["in"], str(t)[11:16]])
 for job in jobs:
     lt = job[0]
     hhmm = job[1]
+    at_txt = job[2] if len(job) > 2 else ""
     staff = frappe.db.sql("""select e.name, e.employee_name, e.user_id, e.company, ifnull(e.holiday_list, '') holiday_list,
         (select c.log_type from `tabEmployee Checkin` c where c.employee = e.name and date(c.time) = %s order by c.time desc limit 1) last_type
         from `tabEmployee` e join `tabUser` u on u.name = e.user_id and u.enabled = 1
@@ -8784,7 +8858,7 @@ for job in jobs:
                 and %s between from_date and to_date limit 1""", (e.name, today)):
             continue
         if lt == "LATE":
-            subj = "You have not punched IN today (office started at " + hhmm + "). Punch IN now, or if you are on leave, apply for leave in SBI Office."
+            subj = "Not punched IN yet (" + at_txt + "). Office started at " + hhmm + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."
         elif lt == "IN":
             subj = "Punch IN reminder: office starts at " + hhmm + ". Open SBI Office and punch IN."
         else:
@@ -9507,6 +9581,43 @@ if rss.flags.is_new_doc:
 else:
     rss.save(ignore_permissions=True)
 log("reminder schedule saved: every 5 minutes")
+
+# tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
+DECISION_SCRIPTS = [
+    ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+if eu and doc.status in ("Approved", "Rejected"):
+    dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
+    subj = "Your leave (" + (doc.leave_type or "") + ") for " + dates + " is " + doc.status.upper() + "."
+    frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": frappe.session.user, "type": "Alert", "subject": subj,
+        "document_type": "Leave Application", "document_name": doc.name}).insert(ignore_permissions=True)
+"""],
+    ["SBI Attendance Request Decision Alert", "Attendance Request", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+if eu:
+    dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
+    subj = "Your attendance request for " + dates + " (" + (doc.reason or "") + ") is APPROVED."
+    frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": frappe.session.user, "type": "Alert", "subject": subj,
+        "document_type": "Attendance Request", "document_name": doc.name}).insert(ignore_permissions=True)
+"""],
+]
+for dsc in DECISION_SCRIPTS:
+    if not frappe.db.exists("DocType", dsc[1]):
+        continue
+    if frappe.db.exists("Server Script", dsc[0]):
+        dss = frappe.get_doc("Server Script", dsc[0])
+    else:
+        dss = frappe.new_doc("Server Script")
+        dss.name = dsc[0]
+        dss.flags.is_new_doc = True
+    dss.script_type = "DocType Event"
+    dss.reference_doctype = dsc[1]
+    dss.doctype_event = dsc[2]
+    dss.disabled = 0
+    dss.script = dsc[3]
+    if dss.flags.is_new_doc:
+        dss.insert(ignore_permissions=True)
+    else:
+        dss.save(ignore_permissions=True)
+    log("decision alert saved: " + dsc[0])
 
 # the app page itself (any logged-in user; the API only lets people punch for their own Employee)
 wp_name = frappe.db.get_value("Web Page", {"route": OFFICE_ROUTE.strip("/")}, "name")

@@ -663,6 +663,43 @@ else:
     rss.save(ignore_permissions=True)
 log("reminder schedule saved: every 5 minutes")
 
+# tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
+DECISION_SCRIPTS = [
+    ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+if eu and doc.status in ("Approved", "Rejected"):
+    dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
+    subj = "Your leave (" + (doc.leave_type or "") + ") for " + dates + " is " + doc.status.upper() + "."
+    frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": frappe.session.user, "type": "Alert", "subject": subj,
+        "document_type": "Leave Application", "document_name": doc.name}).insert(ignore_permissions=True)
+"""],
+    ["SBI Attendance Request Decision Alert", "Attendance Request", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
+if eu:
+    dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
+    subj = "Your attendance request for " + dates + " (" + (doc.reason or "") + ") is APPROVED."
+    frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": frappe.session.user, "type": "Alert", "subject": subj,
+        "document_type": "Attendance Request", "document_name": doc.name}).insert(ignore_permissions=True)
+"""],
+]
+for dsc in DECISION_SCRIPTS:
+    if not frappe.db.exists("DocType", dsc[1]):
+        continue
+    if frappe.db.exists("Server Script", dsc[0]):
+        dss = frappe.get_doc("Server Script", dsc[0])
+    else:
+        dss = frappe.new_doc("Server Script")
+        dss.name = dsc[0]
+        dss.flags.is_new_doc = True
+    dss.script_type = "DocType Event"
+    dss.reference_doctype = dsc[1]
+    dss.doctype_event = dsc[2]
+    dss.disabled = 0
+    dss.script = dsc[3]
+    if dss.flags.is_new_doc:
+        dss.insert(ignore_permissions=True)
+    else:
+        dss.save(ignore_permissions=True)
+    log("decision alert saved: " + dsc[0])
+
 # the app page itself (any logged-in user; the API only lets people punch for their own Employee)
 wp_name = frappe.db.get_value("Web Page", {"route": OFFICE_ROUTE.strip("/")}, "name")
 if wp_name:

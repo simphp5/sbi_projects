@@ -32,7 +32,7 @@ OFF["radius"] = frappe.utils.cint(OFF["radius"]) or 200
 OFF["set"] = 1 if (OFF["lat"] and OFF["lng"]) else 0
 OFF["block"] = frappe.utils.cint(OFF["block"])
 OFF["grace"] = frappe.utils.cint(OFF["grace"])
-OFF["reminder"] = frappe.utils.cint(OFF["reminder"])
+OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 15
 for k in ("in_time", "out_time"):
     tp = str(OFF[k] or "").split(":")
     OFF[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
@@ -256,9 +256,18 @@ if emp:
     out["hours"] = round(frappe.utils.time_diff_in_hours(last_out, first_in), 2) if (first_in and last_out and last_out > first_in) else 0
     out["is_holiday"] = 0
     hl = frappe.db.get_value("Employee", emp.name, "holiday_list") or frappe.db.get_value("Company", emp.company, "default_holiday_list")
-    if hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today}):
+    # Sundays are always weekly off
+    if (hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today})) or frappe.utils.getdate(today).weekday() == 6:
         out["is_holiday"] = 1
-    out["tomorrow_holiday"] = 1 if (hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": frappe.utils.add_days(today, 1)})) else 0
+    tmr_d = frappe.utils.add_days(today, 1)
+    out["tomorrow_holiday"] = 1 if ((hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": tmr_d})) or frappe.utils.getdate(tmr_d).weekday() == 6) else 0
+    # leave / attendance request decisions not seen yet (shown as phone notifications in the app)
+    out["alerts"] = frappe.db.sql("""select name, subject, document_type, document_name, creation from `tabNotification Log`
+        where for_user=%s and ifnull(`read`, 0)=0 and document_type in ('Leave Application', 'Attendance Request')
+        and creation >= %s order by creation""", (user, frappe.utils.add_days(today, -14)), as_dict=1)
+    for al in out["alerts"]:
+        al["subject"] = frappe.utils.strip_html(al.subject or "")
+        al["creation"] = str(al.creation)
     out["month"] = frappe.db.sql("""select count(distinct date(time)) days from `tabEmployee Checkin` where employee=%s and log_type='IN'
         and time >= %s""", (emp.name, frappe.utils.get_first_day(today)), as_dict=1)[0].days
 
@@ -487,7 +496,7 @@ if act == "report":
                     hours = hours + frappe.utils.time_diff_in_hours(p.last_out, p.first_in)
                 if OFF["in_time"] and p.first_in and str(p.first_in)[11:16] > str(frappe.utils.add_to_date(frappe.utils.get_datetime(k + " " + str(OFF["in_time"])[:5] + ":00"), minutes=frappe.utils.cint(OFF["grace"])))[11:16]:
                     late = late + 1
-            if k in hols:
+            if k in hols or frappe.utils.getdate(dd).weekday() == 6:
                 hol_n = hol_n + 1
                 if p and p.first_in:
                     present = present + 1
@@ -505,9 +514,11 @@ if act == "report":
                     absent = absent + 1
             dd = frappe.utils.add_days(dd, 1)
         # holidays in the whole range (also future days)
-        for k in hols:
-            if k > end and k <= rt:
+        fd2 = frappe.utils.add_days(end, 1)
+        while str(fd2) <= rt:
+            if str(fd2) in hols or frappe.utils.getdate(fd2).weekday() == 6:
                 hol_n = hol_n + 1
+            fd2 = frappe.utils.add_days(fd2, 1)
         lg = logins.get(e.user_id) if e.user_id else None
         top = []
         pv = 0
@@ -525,6 +536,13 @@ if act == "report":
     tot["hours"] = round(tot["hours"], 1)
     out["report"] = {"from": rf, "to": rt, "upto": upto, "rows": rows, "total": tot}
     frappe.response["message"] = out
+
+# the app showed these decision notifications: mark them read
+if act == "seen":
+    for nm in json.loads(fd.get("names") or "[]"):
+        if frappe.db.get_value("Notification Log", nm, "for_user") == user:
+            frappe.db.set_value("Notification Log", nm, "read", 1)
+    out["ok"] = 1
 
 # first login: the default password must be changed in Lite ERP before punching
 if act == "status" and frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password"):
