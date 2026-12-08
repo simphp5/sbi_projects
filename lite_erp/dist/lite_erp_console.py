@@ -6352,7 +6352,10 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 .sbo-stage video { transition: transform .08s linear; transform-origin: center center; }
 .sbo-stage video { background: transparent; }
 
-.sbo-lite { margin-left: 10px; padding: 6px 10px; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff !important; font-size: 12px; font-weight: 600; text-decoration: none !important; white-space: nowrap; }'''
+.sbo-lite { margin-left: 10px; padding: 6px 10px; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff !important; font-size: 12px; font-weight: 600; text-decoration: none !important; white-space: nowrap; }
+
+.sbo-steps { margin: 10px 0 6px 18px; padding: 0; font-size: 13.5px; color: var(--ink); line-height: 1.55; }
+.sbo-steps li { margin-bottom: 3px; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -6736,7 +6739,16 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-row"><button class="sbo-btn pri" data-a="savesettings">Save settings</button></div>
 			<div class="sbo-mut" style="margin-top:6px">Tap a name in “Team today” to open that employee and punch for them.</div></div>
 			<div class="sbo-card"><h3>📱 Android app</h3><div class="sbo-mut">Share this link with staff. They open it on their Android phone, install, and log in once.</div>
-				<div class="sbo-row"><input readonly value="${esc(location.origin + APK)}" onclick="this.select()"><a class="sbo-btn pri" href="${APK}" download>Download APK</a></div></div>`;
+				<div class="sbo-row"><input readonly value="${esc(location.origin + APK)}" onclick="this.select()"><a class="sbo-btn pri" href="${APK}" download>Download APK</a>
+				<button class="sbo-btn" data-a="sharelink" data-u="${esc(location.origin + APK)}" data-t="SBI Office Android app">Share</button></div></div>
+			<div class="sbo-card"><h3>🍎 iPhone app</h3><div class="sbo-mut">Share this link with staff who use an iPhone. They add it to the Home Screen once; then SBI Office opens like an app, full screen, with its own icon.</div>
+				<div class="sbo-row"><input readonly value="${esc(location.origin + "/sbi_office")}" onclick="this.select()">
+				<button class="sbo-btn pri" data-a="sharelink" data-u="${esc(location.origin + "/sbi_office")}" data-t="SBI Office for iPhone">Share link</button></div>
+				<ol class="sbo-steps"><li>Open the link in <b>Safari</b> (not Chrome or WhatsApp's browser).</li>
+					<li>Log in with the user id and password.</li>
+					<li>Tap <b>Share</b> (□↑) at the bottom → <b>Add to Home Screen</b> → <b>Add</b>.</li>
+					<li>Open <b>SBI Office</b> from the Home Screen and allow <b>Location</b> and <b>Camera</b> when asked.</li></ol>
+				<div class="sbo-mut">On iPhone the punch reminder shows only while the app is open; staff should keep the office time in mind or set a phone alarm.</div></div>`;
 		return h;
 	}
 	function render() {
@@ -7214,6 +7226,13 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		else if (a === "notify") askNotify();
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
+		else if (a === "sharelink") {
+			const u = el.dataset.u, t = el.dataset.t || "SBI Office";
+			const msg = t + ": " + u;
+			if (navigator.share) { navigator.share({ title: t, text: t, url: u }).catch(() => {}); }
+			else if (navigator.clipboard) { navigator.clipboard.writeText(msg).then(() => toast("Link copied – paste it in WhatsApp")).catch(() => window.prompt("Copy this link", u)); }
+			else window.prompt("Copy this link", u);
+		}
 		else if (a === "savesettings") {
 			try {
 				const r = await call("save_settings", { in_time: $("#sbo-in").value, out_time: $("#sbo-out").value, grace: $("#sbo-grace").value, reminder: $("#sbo-rem").value,

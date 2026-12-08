@@ -144,3 +144,6 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 .sbo-stage video { background: transparent; }
 
 .sbo-lite { margin-left: 10px; padding: 6px 10px; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff !important; font-size: 12px; font-weight: 600; text-decoration: none !important; white-space: nowrap; }
+
+.sbo-steps { margin: 10px 0 6px 18px; padding: 0; font-size: 13.5px; color: var(--ink); line-height: 1.55; }
+.sbo-steps li { margin-bottom: 3px; }
