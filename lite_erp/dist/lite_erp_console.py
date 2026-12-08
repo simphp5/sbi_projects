@@ -2379,6 +2379,8 @@ if act == "ms_bill":
                 d["stock_qty"] = d["qty"] * frappe.utils.flt(d.get("conversion_factor") or 1)
                 orig = frappe.utils.strip_html(src.description or "") or (src.item_name or "")
                 d["description"] = "<b>" + head.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</b>" + (("<br>" + orig.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")) if orig else "")
+                if prj:
+                    d["project"] = prj
                 if KIND == "sales":
                     d["sbi_project"] = prj
                     d["sbi_stage"] = label[:140]
