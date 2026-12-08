@@ -639,14 +639,53 @@ function uomOptions(sel) {
 async function partyInfo(apply) {
 	const box = q("#o-pinfo"), party = val("#o-party");
 	if (!box) return;
-	if (!party) { box.innerHTML = ""; return; }
+	if (!party) { box.innerHTML = ""; partyCard(null); return; }
 	box.innerHTML = `<span class="muted">checking GST…</span>`;
 	try {
 		const r = await call("party_gst", { kind: S.ms.kind, party: party, company: S.ms.d.company || "" });
 		partyShow(r, apply);
 	} catch (e) { box.innerHTML = ""; }
 }
+function partyCard(r, editing) {
+	const c = q("#o-pcard");
+	if (!c) return;
+	if (!r || !r.party) { c.classList.add("hide"); c.innerHTML = ""; return; }
+	S.pcard = r;
+	const a = r.addr || {};
+	c.classList.remove("hide");
+	if (!editing) {
+		const lines = [a.address_line1, a.address_line2, [a.city, a.state].filter(Boolean).join(", ") + (a.pincode ? " – " + a.pincode : "")].filter((x) => (x || "").trim());
+		c.innerHTML = `<div class="pc-h"><b>${esc(r.party)}</b>${r.gstin ? ` <span class="muted">· GSTIN ${esc(r.gstin)}</span>` : ""}
+			<button class="btn sm" data-act="pc-edit">✎ Edit</button></div>
+			<div class="pc-g"><div><div class="l">Address</div><div>${lines.length ? lines.map(esc).join("<br>") : `<span class="muted">no address</span>`}</div></div>
+			<div><div class="l">E-mail</div><div>${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : `<span class="muted">–</span>`}</div></div>
+			<div><div class="l">Mobile</div><div>${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : `<span class="muted">–</span>`}</div></div></div>`;
+		return;
+	}
+	c.innerHTML = `<div class="pc-h"><b>Edit ${esc(r.party)}</b></div>
+		<div class="g g4"><label>Address line 1 *<input id="pc-a1" value="${esc(a.address_line1 || "")}"></label>
+			<label>Address line 2<input id="pc-a2" value="${esc(a.address_line2 || "")}"></label>
+			<label>City *<input id="pc-city" value="${esc(a.city || "")}"></label>
+			<label>Pincode<input id="pc-pin" maxlength="6" inputmode="numeric" value="${esc(a.pincode || "")}"></label>
+			<label>State<input id="pc-state" value="${esc(a.state || r.state || "")}" ${a.gstin ? "disabled title='Comes from the GSTIN'" : ""}></label>
+			<label>E-mail<input id="pc-mail" type="email" value="${esc(r.email || "")}"></label>
+			<label>Mobile<input id="pc-mob" inputmode="tel" value="${esc(r.mobile || "")}"></label></div>
+		<div class="bar"><button class="btn pri sm" data-act="pc-save">Save</button><button class="btn sm" data-act="pc-cancel">Cancel</button></div>`;
+}
+async function partyCardSave(btn) {
+	const r = S.pcard || {};
+	if (!val("#pc-a1") || !val("#pc-city")) { frappe.msgprint(__("Address line 1 and city are needed.")); return; }
+	btn.disabled = true;
+	try {
+		const x = await call("party_update", { kind: S.ms.kind, company: S.ms.d.company || "", party: r.party, address_name: (r.addr || {}).name || "",
+			address_line1: val("#pc-a1"), address_line2: val("#pc-a2"), city: val("#pc-city"), pincode: val("#pc-pin"),
+			state: (r.addr || {}).gstin ? "" : val("#pc-state"), email: val("#pc-mail"), mobile: val("#pc-mob") });
+		partyShow(x, false);
+		frappe.show_alert({ message: __("Saved"), indicator: "green" });
+	} catch (e) { btn.disabled = false; }
+}
 function partyShow(r, apply) {
+	partyCard(r, false);
 	const box = q("#o-pinfo");
 	if (!box) return;
 	const kindTxt = r.same_state ? "In-state: CGST + SGST" : "Out-of-state: IGST";
@@ -781,6 +820,7 @@ async function viewOrderForm(p, kind) {
 			<label>Item code (HSN for GST)<select id="o-item"><option value="">— choose —</option>${itemOpts}</select></label>
 			<label>GST<select id="o-tax">${taxOpts}</select><span class="plinks" id="o-pinfo"></span></label>
 			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
+			<div id="o-pcard" class="pcard hide"></div>
 			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
 			<div class="omode"><label><input type="radio" name="o-mode2" value="each" checked> Area and rate for each line</label>
@@ -3385,6 +3425,9 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pg-open") { e.preventDefault(); pnForm("gstin"); }
 	else if (a === "pn-close") q("#pn-box").classList.add("hide");
 	else if (a === "pn-save") pnSave(el);
+	else if (a === "pc-edit") partyCard(S.pcard, true);
+	else if (a === "pc-cancel") partyCard(S.pcard, false);
+	else if (a === "pc-save") partyCardSave(el);
 	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
 	else if (a === "crm-projpage") viewProject(el.dataset.p);
 	else if (a === "mf-go") mfGo();

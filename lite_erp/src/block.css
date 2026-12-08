@@ -563,3 +563,10 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .omode input[type=radio] { -webkit-appearance: radio !important; appearance: auto !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important;
   width: 16px !important; height: 16px !important; min-width: 16px; vertical-align: middle; accent-color: var(--sb-red); }
 .hint a, #o-restored a { color: var(--sb-red); cursor: pointer; font-weight: 600; }
+
+.pcard { margin-top: 10px; border: 1px solid var(--border-color); border-radius: 10px; padding: 10px 12px; background: var(--bg-light-gray, #f8f9fb); font-size: 13px; }
+.pc-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pc-h .btn { margin-left: auto; }
+.pc-g { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+.pc-g .l { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .3px; margin-bottom: 2px; }
+@media (max-width: 860px) { .pc-g { grid-template-columns: 1fr; } }

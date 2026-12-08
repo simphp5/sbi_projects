@@ -62,8 +62,8 @@ AREA_ACTS = {
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
-    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "ms_set_save", "ms_set_delete"],
+    "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -76,7 +76,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -1287,7 +1287,7 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
-if act in ("party_gst", "party_new", "party_gstin"):
+if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     pco = fd.get("company") or company
     # company's own GST state
@@ -1373,9 +1373,102 @@ if act in ("party_gst", "party_new", "party_gstin"):
     pg = frappe.db.get_value(PDT, party, ["gstin", "gst_category"], as_dict=1) if gst_fields else {}
     pg = pg or {}
     pst = ""
-    adr = sql("""select a.name, ifnull(a.gstin, '') gstin, ifnull(a.gst_state, a.state) st, a.city, a.address_line1 from `tabAddress` a
+    # change address / e-mail / mobile (only when the user pressed Edit and Save)
+    PCF = "customer_primary_contact" if PDT == "Customer" else "supplier_primary_contact"
+    PAF = "customer_primary_address" if PDT == "Customer" else "supplier_primary_address"
+    if act == "party_update":
+        pmeta = frappe.get_meta(PDT)
+        aname = fd.get("address_name") or ""
+        line1 = (fd.get("address_line1") or "").strip()
+        city = (fd.get("city") or "").strip()
+        if line1 or city or aname:
+            if not line1 or not city:
+                frappe.throw("Address line 1 and city are needed.")
+            if aname and frappe.db.exists("Address", aname):
+                ad = frappe.get_doc("Address", aname)
+            else:
+                ad = frappe.new_doc("Address")
+                ad.address_title = party
+                ad.address_type = "Billing"
+                ad.country = "India"
+                ad.is_primary_address = 1
+                ad.append("links", {"link_doctype": PDT, "link_name": party})
+            ad.address_line1 = line1
+            ad.address_line2 = (fd.get("address_line2") or "").strip()
+            ad.city = city
+            ad.pincode = (fd.get("pincode") or "").strip()
+            st = (fd.get("state") or "").strip()
+            if st:
+                ad.state = st
+                if ad.meta.has_field("gst_state"):
+                    ad.gst_state = st
+            if not ad.state:
+                ad.state = comp_state
+            ad.flags.ignore_permissions = True
+            if ad.is_new():
+                ad.insert(ignore_permissions=True)
+            else:
+                ad.save(ignore_permissions=True)
+            if pmeta.has_field(PAF) and not frappe.db.get_value(PDT, party, PAF):
+                frappe.db.set_value(PDT, party, PAF, ad.name)
+        em = (fd.get("email") or "").strip()
+        mob = (fd.get("mobile") or "").strip()
+        cname = frappe.db.get_value(PDT, party, PCF) if pmeta.has_field(PCF) else None
+        if not cname:
+            cl = sql("""select c.name from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name = %s order by c.is_primary_contact desc, c.creation limit 1""", (PDT, party))
+            cname = cl[0][0] if cl else None
+        if em or mob or cname:
+            if cname:
+                ct = frappe.get_doc("Contact", cname)
+            else:
+                ct = frappe.new_doc("Contact")
+                ct.first_name = party[:140]
+                ct.is_primary_contact = 1
+                ct.append("links", {"link_doctype": PDT, "link_name": party})
+            found = False
+            for r in ct.get("email_ids") or []:
+                if r.is_primary:
+                    r.email_id = em
+                    found = True
+            if em and not found:
+                for r in ct.get("email_ids") or []:
+                    r.is_primary = 0
+                ct.append("email_ids", {"email_id": em, "is_primary": 1})
+            found = False
+            for r in ct.get("phone_nos") or []:
+                if r.is_primary_mobile_no:
+                    r.phone = mob
+                    found = True
+            if mob and not found:
+                ct.append("phone_nos", {"phone": mob, "is_primary_mobile_no": 1})
+            keep_e = []
+            for r in ct.get("email_ids") or []:
+                if (r.email_id or "").strip():
+                    keep_e.append(r)
+            ct.set("email_ids", keep_e)
+            keep_p = []
+            for r in ct.get("phone_nos") or []:
+                if (r.phone or "").strip():
+                    keep_p.append(r)
+            ct.set("phone_nos", keep_p)
+            ct.flags.ignore_permissions = True
+            if ct.is_new():
+                ct.insert(ignore_permissions=True)
+            else:
+                ct.save(ignore_permissions=True)
+            if pmeta.has_field(PCF):
+                frappe.db.set_value(PDT, party, PCF, ct.name)
+            if pmeta.has_field("email_id"):
+                frappe.db.set_value(PDT, party, "email_id", em)
+            if pmeta.has_field("mobile_no"):
+                frappe.db.set_value(PDT, party, "mobile_no", mob)
+
+    adr = sql("""select a.name, ifnull(a.gstin, '') gstin, ifnull(a.gst_state, a.state) st, a.city, a.address_line1, ifnull(a.address_line2, '') address_line2,
+        ifnull(a.pincode, '') pincode, ifnull(a.state, '') state from `tabAddress` a
         join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address' where dl.link_doctype = %s and dl.link_name = %s
-        and ifnull(a.disabled, 0) = 0 order by (ifnull(a.gstin, '') = ''), a.is_primary_address desc limit 1""", (PDT, party), as_dict=1)
+        and ifnull(a.disabled, 0) = 0 order by (a.name = ifnull((select """ + PAF + """ from `tab""" + PDT + """` where name = %s), '')) desc,
+        (ifnull(a.gstin, '') = ''), a.is_primary_address desc limit 1""", (PDT, party, party), as_dict=1)
     if adr:
         pst = adr[0].st or ""
     if not pst and pg.get("gstin"):
@@ -1395,8 +1488,30 @@ if act in ("party_gst", "party_new", "party_gstin"):
             sugg = t.name
         if want == "out" and ("out state" in tag or "inter state" in tag or "out of state" in tag):
             sugg = t.name
+    # e-mail and mobile: the party's own fields, else its primary contact
+    pmail = ""
+    pmob = ""
+    pm2 = frappe.get_meta(PDT)
+    if pm2.has_field("email_id"):
+        pmail = frappe.db.get_value(PDT, party, "email_id") or ""
+    if pm2.has_field("mobile_no"):
+        pmob = frappe.db.get_value(PDT, party, "mobile_no") or ""
+    if not pmail or not pmob:
+        cn = frappe.db.get_value(PDT, party, PCF) if pm2.has_field(PCF) else None
+        if not cn:
+            cl = sql("""select c.name from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name = %s order by c.is_primary_contact desc, c.creation limit 1""", (PDT, party))
+            cn = cl[0][0] if cl else None
+        if cn:
+            cv = frappe.db.get_value("Contact", cn, ["email_id", "mobile_no", "phone"], as_dict=1) or {}
+            pmail = pmail or cv.get("email_id") or ""
+            pmob = pmob or cv.get("mobile_no") or cv.get("phone") or ""
+    a0 = adr[0] if adr else {}
     out = {"party": party, "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
-        "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else ""}
+        "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else "",
+        "addr": {"name": a0.get("name") or "", "address_line1": a0.get("address_line1") or "", "address_line2": a0.get("address_line2") or "",
+            "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},
+        "email": pmail, "mobile": pmob}
     if act == "party_new":
         out["created"] = 1
     done = True
@@ -3018,7 +3133,14 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 
 .omode input[type=radio] { -webkit-appearance: radio !important; appearance: auto !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important;
   width: 16px !important; height: 16px !important; min-width: 16px; vertical-align: middle; accent-color: var(--sb-red); }
-.hint a, #o-restored a { color: var(--sb-red); cursor: pointer; font-weight: 600; }'''
+.hint a, #o-restored a { color: var(--sb-red); cursor: pointer; font-weight: 600; }
+
+.pcard { margin-top: 10px; border: 1px solid var(--border-color); border-radius: 10px; padding: 10px 12px; background: var(--bg-light-gray, #f8f9fb); font-size: 13px; }
+.pc-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pc-h .btn { margin-left: auto; }
+.pc-g { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+.pc-g .l { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .3px; margin-bottom: 2px; }
+@media (max-width: 860px) { .pc-g { grid-template-columns: 1fr; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -3661,14 +3783,53 @@ function uomOptions(sel) {
 async function partyInfo(apply) {
 	const box = q("#o-pinfo"), party = val("#o-party");
 	if (!box) return;
-	if (!party) { box.innerHTML = ""; return; }
+	if (!party) { box.innerHTML = ""; partyCard(null); return; }
 	box.innerHTML = `<span class="muted">checking GST…</span>`;
 	try {
 		const r = await call("party_gst", { kind: S.ms.kind, party: party, company: S.ms.d.company || "" });
 		partyShow(r, apply);
 	} catch (e) { box.innerHTML = ""; }
 }
+function partyCard(r, editing) {
+	const c = q("#o-pcard");
+	if (!c) return;
+	if (!r || !r.party) { c.classList.add("hide"); c.innerHTML = ""; return; }
+	S.pcard = r;
+	const a = r.addr || {};
+	c.classList.remove("hide");
+	if (!editing) {
+		const lines = [a.address_line1, a.address_line2, [a.city, a.state].filter(Boolean).join(", ") + (a.pincode ? " – " + a.pincode : "")].filter((x) => (x || "").trim());
+		c.innerHTML = `<div class="pc-h"><b>${esc(r.party)}</b>${r.gstin ? ` <span class="muted">· GSTIN ${esc(r.gstin)}</span>` : ""}
+			<button class="btn sm" data-act="pc-edit">✎ Edit</button></div>
+			<div class="pc-g"><div><div class="l">Address</div><div>${lines.length ? lines.map(esc).join("<br>") : `<span class="muted">no address</span>`}</div></div>
+			<div><div class="l">E-mail</div><div>${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : `<span class="muted">–</span>`}</div></div>
+			<div><div class="l">Mobile</div><div>${r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : `<span class="muted">–</span>`}</div></div></div>`;
+		return;
+	}
+	c.innerHTML = `<div class="pc-h"><b>Edit ${esc(r.party)}</b></div>
+		<div class="g g4"><label>Address line 1 *<input id="pc-a1" value="${esc(a.address_line1 || "")}"></label>
+			<label>Address line 2<input id="pc-a2" value="${esc(a.address_line2 || "")}"></label>
+			<label>City *<input id="pc-city" value="${esc(a.city || "")}"></label>
+			<label>Pincode<input id="pc-pin" maxlength="6" inputmode="numeric" value="${esc(a.pincode || "")}"></label>
+			<label>State<input id="pc-state" value="${esc(a.state || r.state || "")}" ${a.gstin ? "disabled title='Comes from the GSTIN'" : ""}></label>
+			<label>E-mail<input id="pc-mail" type="email" value="${esc(r.email || "")}"></label>
+			<label>Mobile<input id="pc-mob" inputmode="tel" value="${esc(r.mobile || "")}"></label></div>
+		<div class="bar"><button class="btn pri sm" data-act="pc-save">Save</button><button class="btn sm" data-act="pc-cancel">Cancel</button></div>`;
+}
+async function partyCardSave(btn) {
+	const r = S.pcard || {};
+	if (!val("#pc-a1") || !val("#pc-city")) { frappe.msgprint(__("Address line 1 and city are needed.")); return; }
+	btn.disabled = true;
+	try {
+		const x = await call("party_update", { kind: S.ms.kind, company: S.ms.d.company || "", party: r.party, address_name: (r.addr || {}).name || "",
+			address_line1: val("#pc-a1"), address_line2: val("#pc-a2"), city: val("#pc-city"), pincode: val("#pc-pin"),
+			state: (r.addr || {}).gstin ? "" : val("#pc-state"), email: val("#pc-mail"), mobile: val("#pc-mob") });
+		partyShow(x, false);
+		frappe.show_alert({ message: __("Saved"), indicator: "green" });
+	} catch (e) { btn.disabled = false; }
+}
 function partyShow(r, apply) {
+	partyCard(r, false);
 	const box = q("#o-pinfo");
 	if (!box) return;
 	const kindTxt = r.same_state ? "In-state: CGST + SGST" : "Out-of-state: IGST";
@@ -3803,6 +3964,7 @@ async function viewOrderForm(p, kind) {
 			<label>Item code (HSN for GST)<select id="o-item"><option value="">— choose —</option>${itemOpts}</select></label>
 			<label>GST<select id="o-tax">${taxOpts}</select><span class="plinks" id="o-pinfo"></span></label>
 			<label>Company<input value="${esc(d.company || "")}" disabled></label></div>
+			<div id="o-pcard" class="pcard hide"></div>
 			<div id="pn-box" class="pnbox hide"></div></div>
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
 			<div class="omode"><label><input type="radio" name="o-mode2" value="each" checked> Area and rate for each line</label>
@@ -6407,6 +6569,9 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pg-open") { e.preventDefault(); pnForm("gstin"); }
 	else if (a === "pn-close") q("#pn-box").classList.add("hide");
 	else if (a === "pn-save") pnSave(el);
+	else if (a === "pc-edit") partyCard(S.pcard, true);
+	else if (a === "pc-cancel") partyCard(S.pcard, false);
+	else if (a === "pc-save") partyCardSave(el);
 	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
 	else if (a === "crm-projpage") viewProject(el.dataset.p);
 	else if (a === "mf-go") mfGo();
