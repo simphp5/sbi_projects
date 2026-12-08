@@ -1772,6 +1772,12 @@ if act == "order_create":
             frappe.throw("The MS lines need milestones. Add at least one milestone.")
         if abs(tot - 100) > 0.01:
             frappe.throw("The milestones add up to " + str(round(tot, 2)) + "%. They must add up to 100% of the MS work.")
+    # ERPNext does not allow two milestones with the same bill-on date: move a repeated date one day later
+    used_dd = {}
+    for m in ms:
+        while m["due_date"] in used_dd:
+            m["due_date"] = str(frappe.utils.add_days(m["due_date"], 1))
+        used_dd[m["due_date"]] = 1
     last_due = today
     for m in ms:
         if m["due_date"] > last_due:
