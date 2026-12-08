@@ -1,6 +1,16 @@
 // SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
 const R = root_element;
+// Typing in our boxes must not reach the desk: inside the shadow root the desk sees the key as typed on the page
+// itself and opens the search bar / runs keyboard shortcuts. Plain keys stop here; Ctrl / Cmd / Alt shortcuts still pass.
+["keydown", "keypress", "keyup"].forEach((evName) => {
+	R.addEventListener(evName, (ev) => {
+		const t = ev.composedPath ? ev.composedPath()[0] : ev.target;
+		const editable = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""));
+		if (!editable || ev.ctrlKey || ev.metaKey || ev.altKey || ev.key === "Escape") return;
+		ev.stopPropagation();
+	});
+});
 const q = (s) => R.querySelector(s);
 const API = "sbi_lite_erp";
 // v16 desk lives at /desk (older sites use /app)
