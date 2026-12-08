@@ -310,10 +310,14 @@ for f in HR_FIELDS:
 module = "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "Accounts"
 # ---------------------------------------------------------------- staff: logins by user id, self-service requests, letters
 STAFF_ROLE = "SBI Staff"
+# "SBI CRM": Lite ERP shows only the CRM menu (with Sales User for the document rights), not the Sales menu
+if not frappe.db.exists("Role", "SBI CRM"):
+    frappe.get_doc({"doctype": "Role", "role_name": "SBI CRM", "desk_access": 1}).insert(ignore_permissions=True)
+    log("role added: SBI CRM")
 if not frappe.db.exists("Role", STAFF_ROLE):
     frappe.get_doc({"doctype": "Role", "role_name": STAFF_ROLE, "desk_access": 1}).insert(ignore_permissions=True)
     log("role added: " + STAFF_ROLE)
-for r in [STAFF_ROLE, "Employee", "Employee Self Service", "Sales User", "Sales Manager", "Purchase User", "Purchase Manager", "Projects User", "Projects Manager"]:
+for r in [STAFF_ROLE, "SBI CRM", "Employee", "Employee Self Service", "Sales User", "Sales Manager", "Purchase User", "Purchase Manager", "Projects User", "Projects Manager"]:
     if frappe.db.exists("Role", r) and r not in roles:
         roles.append(r)
 

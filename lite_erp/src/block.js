@@ -2446,7 +2446,7 @@ async function viewEmpForm(name) {
 	const inp = (f, label, type, req, ph) => has(f) ? `<label>${label}${req ? " *" : ""}<input id="ef-${f}" type="${type || "text"}" value="${v(f)}" placeholder="${esc(ph || "")}"></label>` : "";
 	const ta = (f, label) => has(f) ? `<label>${label}<textarea id="ef-${f}" rows="2">${v(f)}</textarea></label>` : "";
 	const mods = [["attendance", "Attendance only", "Punch, my attendance, leave and requests (everyone gets this)"], ["hr", "HR", "Employees, attendance, leave, payroll"],
-		["sales", "Sales", "Sales orders and invoices"], ["purchase", "Purchase", "Purchase orders and bills"], ["projects", "Projects", "Projects, BOQ, site cash"],
+		["crm", "CRM only", "Leads, opportunities, quotations (CRM menu)"], ["sales", "Sales + CRM", "Sales orders, invoices and CRM"], ["purchase", "Purchase", "Purchase orders and bills"], ["projects", "Projects", "Projects, BOQ, site cash"],
 		["accounts", "Accounts", "Full accounts: cash, bank, GST, Tally"]];
 	const on = L.modules || [];
 	S.empFields = d.fields || [];

@@ -9,7 +9,7 @@ sql = frappe.db.sql
 allowed = ("System Manager", "Accounts Manager", "Accounts User", "Business Owner")
 hr_roles = ("HR Manager", "HR User")
 ROLE_AREAS = {"HR Manager": ["hr", "requests"], "HR User": ["hr", "requests"], "Sales User": ["sales", "crm"], "Sales Manager": ["sales", "crm"],
-    "Purchase User": ["purchase"], "Purchase Manager": ["purchase"], "Projects User": ["projects", "site"], "Projects Manager": ["projects", "site"]}
+    "SBI CRM": ["crm"], "Purchase User": ["purchase"], "Purchase Manager": ["purchase"], "Projects User": ["projects", "site"], "Projects Manager": ["projects", "site"]}
 ok = user == "Administrator"
 hr_ok = False
 MY_ROLES = []
@@ -23,6 +23,8 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
     for ar in ROLE_AREAS.get(r[0], []):
         if ar not in AREAS:
             AREAS.append(ar)
+if "SBI CRM" in MY_ROLES and "Sales Manager" not in MY_ROLES and "sales" in AREAS:
+    AREAS.remove("sales")  # CRM-only login: Sales User gives the rights, but Lite ERP shows only the CRM menu
 if ok:
     AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
 ME = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"},
@@ -2256,7 +2258,7 @@ if act == "tally_list":
 
 # ================================================================== STAFF (my attendance, my requests, my details) + HR employees / approvals
 DEFAULT_PW = "SBI@2026"
-MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
+MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "crm": ["SBI CRM", "Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
     "accounts": ["Accounts User"], "attendance": []}
 SELF_FIELDS = ["cell_number", "personal_email", "current_address", "permanent_address", "date_of_birth", "blood_group", "marital_status",
     "person_to_be_contacted", "emergency_phone_number", "relation", "bank_name", "bank_ac_no", "ifsc_code"]
@@ -2602,6 +2604,8 @@ if act == "emp_get":
         mods = []
         for m in MOD_ROLES:
             if MOD_ROLES[m] and MOD_ROLES[m][0] in roles:
+                if m == "sales" and "SBI CRM" in roles:
+                    continue
                 mods.append(m)
         out["login"] = {"user": uid, "username": frappe.db.get_value("User", uid, "username") or "", "enabled": frappe.db.get_value("User", uid, "enabled"),
             "modules": mods, "must_change": frappe.db.get_value("User", uid, "sbi_must_change_password") if frappe.get_meta("User").has_field("sbi_must_change_password") else 0}
@@ -2688,6 +2692,8 @@ if act == "emp_save":
             for rl in MOD_ROLES.get(m, []):
                 if rl not in want:
                     want.append(rl)
+        if "sales" in mods and "SBI CRM" in want:
+            want.remove("SBI CRM")  # Sales includes CRM
         managed = []
         for m in MOD_ROLES:
             for rl in MOD_ROLES[m]:
