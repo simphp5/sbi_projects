@@ -708,7 +708,7 @@ async function viewPo(p, open) {
 				<td class="r">${money(l.rate)}</td><td class="r">${money(l.amount)}</td><td class="r">${num(l.billed_qty)}</td><td class="r"><b>${num(l.left_qty)}</b></td></tr>`).join("")}</tbody></table>
 			<div class="bar">${left > 0.5 ? `<button class="btn pri" data-act="poi-open" data-o="${esc(o.name)}">🧾 Create invoice from this order (${money(left)} left before GST)</button>`
 				: `<span class="pill green">Fully billed</span>`}</div>
-			<div class="poi hide" id="poi-${esc(o.name)}"></div>
+			<div class="poi fm hide" id="poi-${esc(o.name)}"></div>
 			${poBills(o.invoices || [], T)}</div>`;
 	});
 	if ((d.other || []).length) h += `<div class="box"><h3>Other purchase bills of this project <span class="muted">(not from a purchase order)</span></h3>${poBills(d.other, T)}</div>`;

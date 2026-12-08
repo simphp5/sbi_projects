@@ -585,3 +585,4 @@ table.pobills tr.pich td { font-size: 12.5px; background: rgba(0,0,0,.015); bord
 table.pobills td.acts { white-space: nowrap; text-align: right; }
 table.pobills td.acts .btn { margin-left: 4px; }
 a.pill.red { cursor: pointer; }
+@media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }

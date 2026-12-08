@@ -3523,7 +3523,8 @@ table.pobills tr.pib td { border-top: 2px solid var(--border-color, #e5e7eb); }
 table.pobills tr.pich td { font-size: 12.5px; background: rgba(0,0,0,.015); border-top: 0; }
 table.pobills td.acts { white-space: nowrap; text-align: right; }
 table.pobills td.acts .btn { margin-left: 4px; }
-a.pill.red { cursor: pointer; }'''
+a.pill.red { cursor: pointer; }
+@media (max-width: 760px) { .box.po > table, table.pobills, .poi table { display: block; overflow-x: auto; white-space: nowrap; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -4235,7 +4236,7 @@ async function viewPo(p, open) {
 				<td class="r">${money(l.rate)}</td><td class="r">${money(l.amount)}</td><td class="r">${num(l.billed_qty)}</td><td class="r"><b>${num(l.left_qty)}</b></td></tr>`).join("")}</tbody></table>
 			<div class="bar">${left > 0.5 ? `<button class="btn pri" data-act="poi-open" data-o="${esc(o.name)}">🧾 Create invoice from this order (${money(left)} left before GST)</button>`
 				: `<span class="pill green">Fully billed</span>`}</div>
-			<div class="poi hide" id="poi-${esc(o.name)}"></div>
+			<div class="poi fm hide" id="poi-${esc(o.name)}"></div>
 			${poBills(o.invoices || [], T)}</div>`;
 	});
 	if ((d.other || []).length) h += `<div class="box"><h3>Other purchase bills of this project <span class="muted">(not from a purchase order)</span></h3>${poBills(d.other, T)}</div>`;
