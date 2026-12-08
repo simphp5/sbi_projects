@@ -39,10 +39,19 @@ ROOT_TYPE_GROUP = {
 ACCOUNT_TYPE_GROUP = {"Bank": "Bank Accounts", "Cash": "Cash-in-Hand", "Tax": "Duties & Taxes"}
 
 
+SEND_NOW = "Send"  # set per voucher (Lite ERP "Send to Tally"): goes to Tally whatever the sync direction
+
+
 def enabled_doctypes(s):
+	"""Doctypes sent by themselves (blank / Retry status) - only when ERPNext -> Tally is on."""
 	if not exports_on(s):
 		return []
 	return [dt for dt, flag in DOCTYPES if cint(s.get(flag))]
+
+
+def voucher_doctypes(s):
+	"""Doctypes to look at for vouchers to send: every doctype, because a voucher marked Send goes in any case."""
+	return [dt for dt, _ in DOCTYPES]
 
 
 # ---------------------------------------------------------------- pending vouchers
@@ -51,11 +60,15 @@ def pending_docs(s, doctype, limit):
 	base = [["docstatus", "=", 1], ["company", "=", s.company], ["posting_date", ">=", s.start_date]]
 	if frappe.get_meta(doctype).has_field("tally_guid"):
 		base.append(["tally_guid", "is", "not set"])
-	docs = frappe.get_all(doctype, filters=base + [["tally_sync_status", "=", "Retry"]], fields=fields,
-		order_by="posting_date asc, name asc", limit_page_length=limit)
-	if len(docs) < limit:
-		docs += frappe.get_all(doctype, filters=base + [["tally_sync_status", "is", "not set"]],
-			fields=fields, order_by="posting_date asc, name asc", limit_page_length=limit - len(docs))
+	queues = [["tally_sync_status", "=", SEND_NOW], ["tally_sync_status", "=", "Retry"]]
+	if doctype in enabled_doctypes(s):
+		queues.append(["tally_sync_status", "is", "not set"])
+	docs = []
+	for queue in queues:
+		if len(docs) >= limit:
+			break
+		docs += frappe.get_all(doctype, filters=base + [queue], fields=fields,
+			order_by="posting_date asc, name asc", limit_page_length=limit - len(docs))
 	return docs
 
 
@@ -153,12 +166,10 @@ def master_job(s, doctype, name, reverse_map):
 
 
 def export_masters_jobs(s):
-	if not exports_on(s):
-		return [], False
 	reverse_map = _reverse_group_map(s)
 	needed, seen = [], set()
 	limit = cint(s.batch_size) or 25
-	for doctype in enabled_doctypes(s):
+	for doctype in voucher_doctypes(s):
 		for head in pending_docs(s, doctype, limit):
 			for line in gl_lines(doctype, head.name, cint(s.bill_wise)):
 				master = line["master"]
@@ -167,7 +178,7 @@ def export_masters_jobs(s):
 					needed.append(master)
 
 	more = False
-	if cint(s.export_new_parties):
+	if cint(s.export_new_parties) and exports_on(s):
 		for doctype in ("Customer", "Supplier"):
 			rows = frappe.db.sql("""
 				select p.name from `tab{dt}` p
@@ -210,7 +221,7 @@ def export_vouchers_jobs(s):
 	jobs = []
 	limit = cint(s.batch_size) or 25
 	more = False
-	for doctype in enabled_doctypes(s):
+	for doctype in voucher_doctypes(s):
 		docs = pending_docs(s, doctype, limit)
 		more = more or len(docs) >= limit
 		for head in docs:
@@ -263,7 +274,7 @@ def _delete_jobs(s):
 	jobs = []
 	cursor = get_datetime(s.cancel_cursor or str(s.start_date) + " 00:00:00")
 	newest = cursor
-	for doctype in enabled_doctypes(s):
+	for doctype in voucher_doctypes(s):
 		rows = frappe.get_all(doctype,
 			filters=[["docstatus", "=", 2], ["company", "=", s.company], ["modified", ">=", cursor]],
 			fields=["name", "modified", "posting_date"], order_by="modified asc", limit_page_length=200)

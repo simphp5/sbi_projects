@@ -388,4 +388,7 @@ def pending_export_count(filters=None, company=None):
 				cond.append(["tally_guid", "is", "not set"])
 			total += frappe.db.count(doctype, cond + [["tally_sync_status", "is", "not set"]])
 			total += frappe.db.count(doctype, cond + [["tally_sync_status", "=", "Retry"]])
+		for doctype in exporter.voucher_doctypes(s):
+			cond = [["docstatus", "=", 1], ["company", "=", s.company], ["posting_date", ">=", s.start_date]]
+			total += frappe.db.count(doctype, cond + [["tally_sync_status", "=", exporter.SEND_NOW]])
 	return {"value": total, "fieldtype": "Int"}

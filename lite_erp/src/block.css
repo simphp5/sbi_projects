@@ -570,3 +570,18 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .pc-g { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
 .pc-g .l { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .3px; margin-bottom: 2px; }
 @media (max-width: 860px) { .pc-g { grid-template-columns: 1fr; } }
+/* purchase: no MS column, order -> invoice -> pay / journal -> Tally */
+.olt.noms th:nth-child(7), .olt.noms td:nth-child(7) { display: none; }
+.olt.noms tr.nonms td { background: none; }
+.tstrip { margin: 10px 0 14px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border-color, #e5e7eb); background: var(--fg-color, #fff); font-size: 13px; }
+.tstrip.off { border-color: #fca5a5; background: rgba(254,226,226,.35); }
+.tstrip .small { margin-top: 4px; }
+.poi { margin-top: 12px; border: 1px dashed var(--sb-red); border-radius: 10px; padding: 12px; background: rgba(200,16,46,.03); }
+.poi .t { font-weight: 600; margin-bottom: 8px; }
+.poi td input.q { max-width: 110px; text-align: right; }
+table.pobills { margin-top: 12px; }
+table.pobills tr.pib td { border-top: 2px solid var(--border-color, #e5e7eb); }
+table.pobills tr.pich td { font-size: 12.5px; background: rgba(0,0,0,.015); border-top: 0; }
+table.pobills td.acts { white-space: nowrap; text-align: right; }
+table.pobills td.acts .btn { margin-left: 4px; }
+a.pill.red { cursor: pointer; }

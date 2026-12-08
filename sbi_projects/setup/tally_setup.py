@@ -36,9 +36,10 @@ def _sync_fields(extra=None):
 	fields = [
 		{"fieldname": "tally_section", "label": "Tally", "fieldtype": "Section Break", "collapsible": 1},
 		{"fieldname": "tally_sync_status", "label": "Tally Sync Status", "fieldtype": "Select",
-			"options": "\nSynced\nFailed\nRetry\nSkip", "allow_on_submit": 1, "no_copy": 1,
+			"options": "\nSynced\nFailed\nRetry\nSkip\nSend", "allow_on_submit": 1, "no_copy": 1,
 			"in_standard_filter": 1, "insert_after": "tally_section",
-			"description": "Blank = waiting to be sent. After fixing a Failed record set Retry. Skip = never send."},
+			"description": "Blank = waiting to be sent (when Tally Settings sends ERPNext to Tally). Send = send this one now "
+				"(Lite ERP), whatever the sync direction. After fixing a Failed record set Retry. Skip = never send."},
 		{"fieldname": "tally_synced_on", "label": "Tally Synced On", "fieldtype": "Datetime", "read_only": 1,
 			"allow_on_submit": 1, "no_copy": 1, "insert_after": "tally_sync_status"},
 		{"fieldname": "tally_col", "fieldtype": "Column Break", "insert_after": "tally_synced_on"},

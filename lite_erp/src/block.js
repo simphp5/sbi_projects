@@ -160,14 +160,14 @@ const MENUS = [
 		["receive", "Receive payment", ""],
 	] },
 	{ id: "purchase", label: "Purchase", items: [
-		["po-bill", "Bill a milestone", "Project \u2192 purchase order \u2192 milestone"],
-		["po-nonms", "Non-MS bill", "Purchase order lines not in milestones"],
-		["po-new", "New purchase order", "Sl, description, area, unit, cost, MS"],
+		["po-bill", "Purchase orders \u2192 invoice", "Order \u2192 supplier invoice \u2192 pay / journal \u2192 Tally"],
+		["po-new", "New purchase order", "Sl, description, area, unit, cost"],
 		["list:Purchase Order", "All purchase orders", ""],
 		["purchase", "Purchase from BOQ", "Project \u2192 stage \u2192 BOQ items not yet bought"],
 		["purchase-direct", "Direct purchase bill", "Project \u2192 stage \u2192 blank bill"],
 		["list:Purchase Invoice", "All purchase invoices", ""],
 		["pay", "Pay supplier", ""],
+		["po-tally", "Send to Tally", "Purchase invoices, payments, journals \u2192 Tally"],
 	] },
 	{ id: "cash", label: "Cash Flow", items: [
 		["cash-give", "Give cash to site", ""],
@@ -420,6 +420,8 @@ async function restoreNav(n) {
 	try {
 		if (n.v === "order") return await viewOrderForm(findProject(n.p), n.kind);
 		if (n.v === "orders") return await viewOrders(findProject(n.p), n.kind, n.mode);
+		if (n.v === "po") return await viewPo(findProject(n.p));
+		if (n.v === "po-tally") return await viewTallySend();
 		if (n.v === "project") return await viewProject(n.name);
 		if (n.v === "crm") return await viewCrm(n.project || "");
 		if (n.v === "empmonth") return await viewEmpMonth(n.emp);
@@ -480,8 +482,9 @@ function go(key, menuId) {
 		sales: () => pickProject("Bill a milestone", "Pick the project to bill.", [["Sales", () => go("sales", "sales")]], (p) => viewOrders(p, "sales", "ms")),
 		"sales-nonms": () => pickProject("Non-MS bill", "Pick the project.", [["Sales", () => go("sales-nonms", "sales")]], (p) => viewOrders(p, "sales", "nonms")),
 		"so-new": () => pickProject("New sales order", "Pick the project for the sales order.", [["Sales", () => go("sales", "sales")]], (p) => viewOrderForm(p, "sales")),
-		"po-bill": () => pickProject("Bill a milestone (purchase)", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewOrders(p, "purchase", "ms")),
-		"po-nonms": () => pickProject("Non-MS purchase bill", "Pick the project.", [["Purchase", () => go("po-nonms", "purchase")]], (p) => viewOrders(p, "purchase", "nonms")),
+		"po-bill": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
+		"po-nonms": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
+		"po-tally": () => viewTallySend(),
 		"po-new": () => pickProject("New purchase order", "Pick the project for the purchase order.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewOrderForm(p, "purchase")),
 		"sales-direct": () => pickProject("Direct invoice", "Pick the project. The invoice opens with the project filled in.", [["Sales", () => go("sales", "sales")]],
 			(p) => directSales(p)),
@@ -518,6 +521,7 @@ function directSales(p) {
 }
 
 async function viewOrders(p, kind, mode) {
+	if (kind === "purchase") return viewPo(p);
 	const k = KD[kind];
 	S.here = () => viewOrders(p, kind, mode);
 	saveNav({ v: "orders", p: p.name, kind: kind, mode: mode });
@@ -613,6 +617,278 @@ async function orderBill(el, act) {
 		if (r.existing) frappe.show_alert({ message: __("A bill was already started: {0}", [r.name]), indicator: "orange" }, 5);
 		frameForm(r.doctype, r.name, ordersBack(p, kind, act === "nonms_bill" ? "nonms" : "ms"));
 	} catch (e) { frappe.dom.unfreeze(); }
+}
+
+// ------------------------------------------------------------------ PURCHASE: order → invoice → payment / journal entry → Tally
+function tallyPill(x, T) {
+	if (!T || !T.on) return "";
+	if (Number(x.from_tally)) return `<span class="pill" title="This entry came from Tally">from Tally</span>`;
+	const s = x.tally_status || "";
+	if (s === "Synced") return `<span class="pill green" title="${esc(x.tally_on ? "Sent " + x.tally_on : "")}">In Tally ✓</span>`;
+	if (s === "Send") return `<span class="pill blue" title="Goes to Tally on the connector's next run">Waiting for Tally</span>`;
+	if (s === "Retry") return `<span class="pill orange">Will retry</span>`;
+	if (s === "Failed") return `<a class="pill red" data-act="tl-err" data-e="${esc(x.tally_error || "")}" title="${esc(x.tally_error || "")}">Tally failed – why?</a>`;
+	if (s === "Skip") return `<span class="pill">Not for Tally</span>`;
+	if (Number(x.docstatus) !== 1) return "";
+	return T.direction && T.direction !== "Tally to ERPNext only" ? `<span class="pill blue">Waiting for Tally</span>` : `<span class="pill">Not in Tally</span>`;
+}
+function tallyCanSend(x, T) {
+	return T && T.on && Number(x.docstatus) === 1 && !Number(x.from_tally) && ["Synced", "Send", "Skip"].indexOf(x.tally_status || "") < 0;
+}
+function tallyStrip(T) {
+	if (!T || !T.on) return "";
+	const seen = T.minutes === null || T.minutes === undefined ? "never" : T.minutes < 2 ? "just now" : T.minutes < 120 ? T.minutes + " min ago" : T.minutes < 2880 ? Math.round(T.minutes / 60) + " h ago" : Math.round(T.minutes / 1440) + " days ago";
+	return `<div class="tstrip ${T.online ? "ok" : "off"}"><b>Tally</b> ${T.tally_company ? "· company <b>" + esc(T.tally_company) + "</b>" : `· <span class="warn-t">this company is not linked to a Tally company in Tally Settings</span>`}
+		· connector ${T.online ? `<span class="pill green">online</span>` : `<span class="pill red">offline</span>`} <span class="muted">(last seen ${esc(seen)})</span>
+		${T.online ? "" : `<div class="muted small">Vouchers you send wait here and go to Tally when TallyPrime and the Tally agent are running on the Tally PC.${T.error ? " Last message: " + esc(T.error.slice(0, 160)) : ""}</div>`}
+		${T.send_ready ? "" : `<div class="warn-t small">Send to Tally needs the Lite ERP update to finish (run it once more).</div>`}</div>`;
+}
+function poDocRow(kind, x, T, cls, label, amount, extra) {
+	const dtn = { pay: "Payment Entry", jv: "Journal Entry" }[kind];
+	return `<tr class="${cls}"><td>${label} <a data-act="open" data-dt="${dtn}" data-name="${esc(x.name)}">${esc(x.name)}</a></td><td>${dt(x.posting_date)}</td>
+		<td colspan="2" class="muted">${esc(extra || "")}</td><td class="r">${money(amount)}</td><td>${Number(x.docstatus) === 0 ? `<span class="pill orange">Draft</span>` : ""}</td>
+		<td>${tallyPill(x, T)}</td><td class="acts">${Number(x.docstatus) === 0 ? `<button class="btn sm" data-act="open" data-dt="${dtn}" data-name="${esc(x.name)}">Open and submit</button>` : ""}
+		${tallyCanSend(x, T) && S.po.d.can_pay ? `<button class="btn sm" data-act="tl-send" data-docs="${esc(JSON.stringify([[dtn, x.name]]))}">Send to Tally</button>` : ""}</td></tr>`;
+}
+function poBills(bills, T) {
+	if (!bills.length) return "";
+	const canPay = S.po.d.can_pay;
+	let h = `<table class="pobills"><thead><tr><th>Invoice</th><th>Date</th><th>Supplier bill</th><th>Status</th><th class="r">Amount</th><th class="r">To pay</th><th>Tally</th><th></th></tr></thead><tbody>`;
+	bills.forEach((b) => {
+		const all = [["Purchase Invoice", b.name]];
+		const sub = Number(b.docstatus) === 1;
+		h += `<tr class="pib"><td><b><a data-act="open" data-dt="Purchase Invoice" data-name="${esc(b.name)}">${esc(b.name)}</a></b></td><td>${dt(b.posting_date)}</td>
+			<td>${esc(b.bill_no)}${b.bill_date ? ` <span class="muted">${dt(b.bill_date)}</span>` : ""}</td><td>${statusPill(b.status, b.docstatus)}</td>
+			<td class="r">${money(b.grand_total)}</td><td class="r">${sub ? money(b.outstanding_amount) : "–"}</td><td>${tallyPill(b, T)}</td>
+			<td class="acts">${!sub ? `<button class="btn sm pri" data-act="open" data-dt="Purchase Invoice" data-name="${esc(b.name)}">Open and submit</button>` : ""}
+			${sub && canPay && Number(b.outstanding_amount) > 0.5 ? `<button class="btn sm pri" data-act="pi-pay" data-i="${esc(b.name)}">💳 Pay</button>` : ""}
+			${sub && canPay ? `<button class="btn sm" data-act="pi-jv" data-i="${esc(b.name)}">Journal entry</button>` : ""}
+			${tallyCanSend(b, T) && canPay ? `<button class="btn sm" data-act="tl-send" data-docs="${esc(JSON.stringify([["Purchase Invoice", b.name]]))}">Send to Tally</button>` : ""}</td></tr>`;
+		(b.payments || []).forEach((x) => { h += poDocRow("pay", x, T, "pich", "↳ Payment", x.amount, [x.account, x.reference_no].filter(Boolean).join(" · ")); if (tallyCanSend(x, T)) all.push(["Payment Entry", x.name]); });
+		(b.journals || []).forEach((x) => { h += poDocRow("jv", x, T, "pich", "↳ Journal", x.amount, (x.remark || "").slice(0, 80)); if (tallyCanSend(x, T)) all.push(["Journal Entry", x.name]); });
+		if (canPay && T.on && all.length > 1 && (tallyCanSend(b, T) || all.length > 1)) {
+			const list = all.filter((p, i) => i > 0 || tallyCanSend(b, T));
+			if (list.length > 1) h += `<tr class="pich"><td colspan="8" class="r"><button class="btn sm" data-act="tl-send" data-docs="${esc(JSON.stringify(list))}">Send invoice + payments + journals to Tally (${list.length})</button></td></tr>`;
+		}
+	});
+	return h + `</tbody></table>`;
+}
+async function viewPo(p, open) {
+	S.here = () => viewPo(p);
+	saveNav({ v: "po", p: p.name });
+	setMenu("purchase");
+	crumbs([["Purchase", () => go("po-bill", "purchase")], [pLabel(p), null]]);
+	loading();
+	const d = await call("po_board", { project: p.name });
+	S.po = { p: p, d: d };
+	const T = d.tally || {};
+	const orders = d.orders || [];
+	let h = `<h2 class="t">${esc(pLabel(p))} · purchase</h2>
+		<div class="sub">Make the supplier's invoice from the purchase order. Then pay it or make a journal entry (TDS, deduction…), and send them to Tally.</div>
+		<div class="bar"><button class="btn pri" data-act="o-new" data-kind="purchase" data-p="${esc(p.name)}">＋ New purchase order</button>
+			<button class="btn" data-act="p-buy" data-p="${esc(p.name)}">Purchase from BOQ</button>
+			<button class="btn" data-act="po-direct" data-p="${esc(p.name)}">Direct purchase bill</button>
+			${d.can_pay && T.on ? `<button class="btn" data-go="po-tally" data-m="purchase">Send to Tally…</button>` : ""}</div>
+		${tallyStrip(T)}`;
+	if (!orders.length) h += `<div class="box msempty"><div class="ico">🧾</div><h3>This project has no purchase order yet</h3>
+		<div class="muted">Make the purchase order once: one line per item with area / quantity, unit and cost per unit. Then make the supplier's invoice from it.</div>
+		<div class="bar c"><button class="btn pri big" data-act="o-new" data-kind="purchase" data-p="${esc(p.name)}">＋ Create purchase order</button></div></div>`;
+	orders.forEach((o) => {
+		if (Number(o.docstatus) === 0) {
+			h += `<div class="box mswait"><div class="ico">⏳</div><div><b>${esc(o.name)} is waiting for your “Submit”.</b>
+				<div class="muted">${esc(o.party || "")} · ${money(o.grand_total)} · ${o.lines.length} line(s). Open it, check it, then click <b>Submit</b>. Invoices can be made after that.</div></div>
+				<button class="btn pri" data-act="open" data-dt="Purchase Order" data-name="${esc(o.name)}">Open and submit</button></div>`;
+			return;
+		}
+		const left = o.lines.reduce((a, l) => a + Number(l.left_qty || 0) * Number(l.rate || 0), 0);
+		h += `<div class="box po" id="po-${esc(o.name)}"><h3>${esc(o.name)} <span class="muted">${esc(o.party)} · ${money(o.grand_total)} with GST · billed ${Math.round(o.per_billed || 0)}%</span>
+			<a class="muted" data-act="open" data-dt="Purchase Order" data-name="${esc(o.name)}">open order</a></h3>
+			<table><thead><tr><th>Sl</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost / unit</th><th class="r">Total</th><th class="r">Billed qty</th><th class="r">Left to bill</th></tr></thead><tbody>
+			${o.lines.map((l) => `<tr><td>${esc(l.sl || l.idx)}</td><td>${esc(l.description)}</td><td class="r">${num(l.qty)}</td><td>${esc(UOM_LABEL[l.uom] || l.uom)}</td>
+				<td class="r">${money(l.rate)}</td><td class="r">${money(l.amount)}</td><td class="r">${num(l.billed_qty)}</td><td class="r"><b>${num(l.left_qty)}</b></td></tr>`).join("")}</tbody></table>
+			<div class="bar">${left > 0.5 ? `<button class="btn pri" data-act="poi-open" data-o="${esc(o.name)}">🧾 Create invoice from this order (${money(left)} left before GST)</button>`
+				: `<span class="pill green">Fully billed</span>`}</div>
+			<div class="poi hide" id="poi-${esc(o.name)}"></div>
+			${poBills(o.invoices || [], T)}</div>`;
+	});
+	if ((d.other || []).length) h += `<div class="box"><h3>Other purchase bills of this project <span class="muted">(not from a purchase order)</span></h3>${poBills(d.other, T)}</div>`;
+	showView(h);
+	if (open) poInvForm(open);
+}
+function poInvForm(oname) {
+	const o = (S.po.d.orders || []).find((x) => x.name === oname);
+	const box = q("#poi-" + CSS.escape(oname));
+	if (!o || !box) return;
+	if (!box.classList.contains("hide")) { box.classList.add("hide"); return; }
+	const today = S.po.d.today || frappe.datetime.get_today();
+	box.classList.remove("hide");
+	box.innerHTML = `<div class="t">Supplier's invoice for ${esc(o.name)}</div>
+		<div class="g g4"><label>Supplier invoice no. *<input id="pi-billno" placeholder="as printed on the bill"></label>
+			<label>Supplier invoice date *<input id="pi-billdate" type="date" max="${today}" value="${today}"></label>
+			<label>Posting date<input id="pi-post" type="date" value="${today}"></label><div></div></div>
+		<table class="olt"><thead><tr><th>Sl</th><th>Description</th><th class="r">Left to bill</th><th class="r">Bill now</th><th>Unit</th><th class="r">Cost / unit</th><th class="r">Amount</th></tr></thead><tbody>
+		${o.lines.filter((l) => Number(l.left_qty) > 0).map((l) => `<tr data-row="${esc(l.name)}" data-rate="${Number(l.rate)}"><td>${esc(l.sl || l.idx)}</td><td>${esc(l.description)}</td>
+			<td class="r">${num(l.left_qty)}</td><td class="r"><input class="ol-in q pi-q" type="number" min="0" max="${Number(l.left_qty)}" step="any" value="${Number(l.left_qty)}"></td>
+			<td>${esc(UOM_LABEL[l.uom] || l.uom)}</td><td class="r">${money(l.rate)}</td><td class="r pi-a"></td></tr>`).join("")}</tbody></table>
+		<div class="bar"><span class="otot" id="pi-tot"></span></div>
+		<div class="muted small">Lower “Bill now” if the supplier billed only part of the work. GST is added as in the order.</div>
+		<div class="bar"><button class="btn pri" data-act="poi-save" data-o="${esc(o.name)}" data-submit="1">Save and submit invoice</button>
+			<button class="btn" data-act="poi-save" data-o="${esc(o.name)}" data-submit="0">Save as draft</button>
+			<button class="btn ghost" data-act="poi-open" data-o="${esc(o.name)}">Cancel</button></div>`;
+	poInvTotals(box);
+	q("#pi-billno").focus();
+}
+function poInvTotals(box) {
+	let t = 0;
+	box.querySelectorAll("tr[data-row]").forEach((tr) => {
+		const a = Number(tr.querySelector(".pi-q").value || 0) * Number(tr.dataset.rate || 0);
+		t += a;
+		tr.querySelector(".pi-a").textContent = money(a);
+	});
+	const el = box.querySelector("#pi-tot");
+	if (el) el.innerHTML = `<b>Invoice ${money(t)}</b> <span class="muted">before GST</span>`;
+}
+async function poInvSave(btn) {
+	const oname = btn.dataset.o;
+	const box = q("#poi-" + CSS.escape(oname));
+	const lines = [...box.querySelectorAll("tr[data-row]")].map((tr) => ({ row: tr.dataset.row, qty: Number(tr.querySelector(".pi-q").value || 0) }));
+	if (!val("#pi-billno")) return frappe.msgprint(__("Type the supplier's invoice number."));
+	if (!val("#pi-billdate")) return frappe.msgprint(__("Give the supplier's invoice date."));
+	if (!lines.some((l) => l.qty > 0)) return frappe.msgprint(__("Give the quantity to bill on at least one line."));
+	const over = [...box.querySelectorAll("tr[data-row]")].find((tr) => Number(tr.querySelector(".pi-q").value || 0) > Number(tr.querySelector(".pi-q").max) + 0.0001);
+	if (over) return frappe.msgprint(__("“Bill now” is more than what is left on a line."));
+	btn.disabled = true;
+	frappe.dom.freeze(__("Making the invoice…"));
+	try {
+		const r = await call("po_invoice", { order: oname, bill_no: val("#pi-billno"), bill_date: val("#pi-billdate"), posting_date: val("#pi-post"),
+			lines: JSON.stringify(lines), submit: btn.dataset.submit });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: r.docstatus === 1 ? __("Invoice {0} submitted", [r.name]) : __("Draft invoice {0} saved", [r.name]), indicator: "green" }, 6);
+		viewPo(S.po.p);
+	} catch (e) { frappe.dom.unfreeze(); btn.disabled = false; }
+}
+function poFind(inv) {
+	const all = [].concat(...(S.po.d.orders || []).map((o) => o.invoices || []), S.po.d.other || []);
+	return all.find((b) => b.name === inv);
+}
+function piPay(inv) {
+	const b = poFind(inv);
+	if (!b) return;
+	const acc = S.po.d.acc || {};
+	const banks = (acc.banks || []).map((a) => a.name);
+	let last = "";
+	try { last = localStorage.getItem("sbi_lite_payacc_" + (S.po.d.company || "")) || ""; } catch (x) { /* ignore */ }
+	const dlg = new frappe.ui.Dialog({ title: __("Pay {0} – {1}", [b.party, b.name]), size: "large", fields: [
+		{ fieldtype: "HTML", options: `<div class="text-muted">Supplier bill ${esc(b.bill_no || "-")} · invoice ${money(b.grand_total)} · <b>to pay ${money(b.outstanding_amount)}</b></div>` },
+		{ fieldname: "amount", fieldtype: "Currency", label: __("Amount paid"), reqd: 1, default: Number(b.outstanding_amount) },
+		{ fieldname: "account", fieldtype: "Select", label: __("Paid from (bank / cash)"), reqd: 1, options: [""].concat(banks).join("\n"), default: banks.indexOf(last) >= 0 ? last : "" },
+		{ fieldtype: "Column Break" },
+		{ fieldname: "posting_date", fieldtype: "Date", label: __("Payment date"), reqd: 1, default: frappe.datetime.get_today() },
+		{ fieldname: "reference_no", fieldtype: "Data", label: __("Cheque / UTR / reference no."), description: __("Needed for bank payments") },
+		{ fieldname: "reference_date", fieldtype: "Date", label: __("Cheque / transfer date"), default: frappe.datetime.get_today() },
+		{ fieldtype: "Section Break" },
+		{ fieldname: "remark", fieldtype: "Data", label: __("Remark (optional)") },
+		{ fieldname: "submit", fieldtype: "Check", label: __("Submit now"), default: 1 },
+	], primary_action_label: __("Save payment"), primary_action: async (v) => {
+		if (v.amount > Number(b.outstanding_amount) + 0.5) return frappe.msgprint(__("Only {0} is still to pay.", [money(b.outstanding_amount)]));
+		const isBank = ((acc.banks || []).find((a) => a.name === v.account) || {}).account_type === "Bank";
+		if (isBank && !v.reference_no) return frappe.msgprint(__("Type the cheque / UTR / reference number of the bank payment."));
+		dlg.disable_primary_action();
+		try {
+			const r = await call("pi_pay", Object.assign({ invoice: b.name }, v, { submit: v.submit ? 1 : 0 }));
+			try { localStorage.setItem("sbi_lite_payacc_" + (S.po.d.company || ""), v.account); } catch (x) { /* ignore */ }
+			dlg.hide();
+			frappe.show_alert({ message: __("Payment {0} {1}", [r.name, r.docstatus === 1 ? __("submitted") : __("saved as draft")]), indicator: "green" }, 6);
+			viewPo(S.po.p);
+		} catch (e) { dlg.enable_primary_action(); }
+	} });
+	dlg.show();
+}
+const JV_KINDS = [["TDS deducted", "less", /tds/i], ["Retention held", "less", /retention/i], ["Deduction / penalty / debit note", "less", null],
+	["Extra charges payable (adds to the bill)", "more", null], ["Other", "less", null]];
+function piJv(inv) {
+	const b = poFind(inv);
+	if (!b) return;
+	const ledgers = (S.po.d.acc || {}).ledgers || [];
+	const dlg = new frappe.ui.Dialog({ title: __("Journal entry for {0} – {1}", [b.party, b.name]), size: "large", fields: [
+		{ fieldtype: "HTML", options: `<div class="text-muted">Supplier bill ${esc(b.bill_no || "-")} · invoice ${money(b.grand_total)} · to pay ${money(b.outstanding_amount)}</div>` },
+		{ fieldname: "kind", fieldtype: "Select", label: __("What is it?"), reqd: 1, options: JV_KINDS.map((k) => k[0]).join("\n"), default: JV_KINDS[0][0],
+			onchange: () => {
+				const k = JV_KINDS.find((x) => x[0] === dlg.get_value("kind")) || JV_KINDS[0];
+				dlg.set_value("side", k[1]);
+				if (k[2] && !dlg.get_value("account")) { const hit = ledgers.find((l) => k[2].test(l)); if (hit) dlg.set_value("account", hit); }
+				if (!dlg.get_value("remark") || JV_KINDS.some((x) => x[0] === dlg.get_value("remark"))) dlg.set_value("remark", k[0] === "Other" ? "" : k[0]);
+			} },
+		{ fieldname: "side", fieldtype: "Select", label: __("Effect on what we owe the supplier"), reqd: 1, default: "less",
+			options: [{ value: "less", label: __("Reduces it (supplier debited)") }, { value: "more", label: __("Adds to it (supplier credited)") }] },
+		{ fieldname: "account", fieldtype: "Autocomplete", label: __("Other account"), reqd: 1, options: ledgers, description: __("e.g. TDS Payable, Retention, Discount received") },
+		{ fieldtype: "Column Break" },
+		{ fieldname: "amount", fieldtype: "Currency", label: __("Amount"), reqd: 1 },
+		{ fieldname: "posting_date", fieldtype: "Date", label: __("Date"), reqd: 1, default: frappe.datetime.get_today() },
+		{ fieldname: "remark", fieldtype: "Data", label: __("Remark"), reqd: 1, default: JV_KINDS[0][0] },
+		{ fieldname: "submit", fieldtype: "Check", label: __("Submit now"), default: 1 },
+	], primary_action_label: __("Save journal entry"), primary_action: async (v) => {
+		if (ledgers.indexOf(v.account) < 0) return frappe.msgprint(__("Choose the account from the list."));
+		if (v.side === "less" && v.amount > Number(b.outstanding_amount) + 0.5) return frappe.msgprint(__("Only {0} is outstanding on this invoice.", [money(b.outstanding_amount)]));
+		dlg.disable_primary_action();
+		try {
+			const r = await call("pi_jv", { invoice: b.name, account: v.account, amount: v.amount, side: v.side, posting_date: v.posting_date, remark: v.remark, submit: v.submit ? 1 : 0 });
+			dlg.hide();
+			frappe.show_alert({ message: __("Journal entry {0} {1}", [r.name, r.docstatus === 1 ? __("submitted") : __("saved as draft")]), indicator: "green" }, 6);
+			viewPo(S.po.p);
+		} catch (e) { dlg.enable_primary_action(); }
+	} });
+	dlg.show();
+	setTimeout(() => { const hit = ledgers.find((l) => /tds/i.test(l) && /payable|194/i.test(l)) || ledgers.find((l) => /tds/i.test(l)); if (hit) dlg.set_value("account", hit); }, 50);
+}
+async function tallySend(docs, after) {
+	const T = (S.po && S.po.d && S.po.d.tally) || (S.tl && S.tl.tally) || {};
+	const go2 = async () => {
+		frappe.dom.freeze(__("Marking for Tally…"));
+		try {
+			const r = await call("tally_send", { docs: JSON.stringify(docs) });
+			frappe.dom.unfreeze();
+			const n = (r.queued || []).length;
+			let msg = n ? __("{0} voucher(s) will go to Tally{1}.", [n, T.tally_company ? " (" + T.tally_company + ")" : ""]) + (T.online ? " " + __("Usually within 2–3 minutes.") : " " + __("The Tally connector is offline now – they go when TallyPrime and the agent run on the Tally PC.")) : "";
+			if ((r.skipped || []).length) msg += (msg ? "<br><br>" : "") + __("Not sent:") + "<br>" + r.skipped.map(esc).join("<br>");
+			frappe.msgprint({ title: __("Send to Tally"), message: msg || __("Nothing to send."), indicator: n ? "green" : "orange" });
+			if (after) after();
+		} catch (e) { frappe.dom.unfreeze(); }
+	};
+	frappe.confirm(__("Send {0} voucher(s) to Tally?<br><br><b>Only send entries that are not typed in Tally already</b>, or they will be there twice.", [docs.length]), go2);
+}
+async function viewTallySend() {
+	S.here = viewTallySend;
+	S.current = viewTallySend;
+	saveNav({ v: "po-tally" });
+	setMenu("purchase");
+	crumbs([["Purchase", () => go("po-bill", "purchase")], ["Send to Tally", null]]);
+	loading();
+	const r = periodRange(S.period);
+	const d = await call("tally_list", { from_date: r[0], to_date: r[1] });
+	S.tl = d;
+	const T = d.tally || {};
+	const show = S.tlShow || "todo";
+	const rows = (d.rows || []).filter((x) => show === "all" || (show === "todo" ? tallyCanSend(x, T) : show === "fail" ? x.tally_status === "Failed" : x.tally_status === "Synced" || x.tally_status === "Send"));
+	let h = `<h2 class="t">Send purchase entries to Tally</h2>
+		<div class="sub">Purchase invoices, supplier payments and supplier journal entries made in ERPNext. Tick the ones that are <b>not</b> typed in Tally and send them.</div>
+		${periodBar(`<span class="seg">${[["todo", "Not in Tally"], ["fail", "Failed"], ["done", "Sent / waiting"], ["all", "All"]].map((x) => `<a class="${show === x[0] ? "on" : ""}" data-act="tl-show" data-s="${x[0]}">${x[1]}</a>`).join("")}</span>`)}
+		${tallyStrip(T)}`;
+	if (!T.on) h += `<div class="hint">The Tally connector is not set up on this site.</div>`;
+	else if (!rows.length) h += `<div class="hint">Nothing here for this period.</div>`;
+	else {
+		h += `<div class="bar"><button class="btn pri" data-act="tl-sendpick">Send ticked to Tally</button><span class="muted" id="tl-n"></span></div>
+			<div class="box"><table><thead><tr><th><input type="checkbox" id="tl-all"></th><th>Type</th><th>Entry</th><th>Date</th><th>Supplier</th><th>Reference</th><th class="r">Amount</th><th>Tally</th></tr></thead><tbody>`;
+		rows.forEach((x) => {
+			const can = tallyCanSend(x, T);
+			h += `<tr><td>${can ? `<input type="checkbox" class="tl-pick" data-dt="${esc(x.dt)}" data-n="${esc(x.name)}">` : ""}</td>
+				<td>${esc({ "Purchase Invoice": "Purchase invoice", "Payment Entry": "Payment", "Journal Entry": "Journal" }[x.dt] || x.dt)}</td>
+				<td><a data-act="open" data-dt="${esc(x.dt)}" data-name="${esc(x.name)}">${esc(x.name)}</a></td><td>${dt(x.posting_date)}</td><td>${esc(x.party || "")}</td>
+				<td class="muted">${esc((x.ref || "").slice(0, 60))}</td><td class="r">${money(x.amount)}</td><td>${tallyPill(x, T)}</td></tr>`;
+		});
+		h += `</tbody></table></div>`;
+	}
+	showView(h);
 }
 
 // ---- new order form: lines (Sl, description, area, unit, cost/unit, total, MS) + milestones of the MS work
@@ -790,7 +1066,7 @@ async function pnSave(btn) {
 		frappe.show_alert({ message: r.created ? __("{0} created", [r.party]) : __("GSTIN added"), indicator: "green" });
 	} catch (e) { btn.disabled = false; }
 }
-function olBlank() { return { sl: "", description: "", qty: "", uom: (S.ms.d.uoms || [])[0] || "Nos", rate: "", ms: 1 }; }
+function olBlank() { return { sl: "", description: "", qty: "", uom: (S.ms.d.uoms || [])[0] || "Nos", rate: "", ms: S.ms.noMs ? 0 : 1 }; }
 
 async function viewOrderForm(p, kind) {
 	const k = KD[kind];
@@ -800,7 +1076,8 @@ async function viewOrderForm(p, kind) {
 	crumbs([[k.title, () => go(k.msKey, k.menu)], [pLabel(p), () => viewOrders(p, kind, "ms")], ["New " + k.word, null]]);
 	loading();
 	const d = await call("order_setup", { kind: kind, project: p.name });
-	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [], lump: false };
+	const noMs = kind === "purchase";
+	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [], lump: false, noMs: noMs };
 	const draft = olDraftGet(kind, p.name);
 	const mem = olMemGet(kind, p.name);
 	setTimeout(() => partyInfo(!draft && !mem.tax), 50);
@@ -813,7 +1090,8 @@ async function viewOrderForm(p, kind) {
 	const impBtns = impButtons(imps);
 	S.partyWord = k.party;
 	showView(`<h2 class="t">New ${k.word} · ${esc(pLabel(p))}</h2>
-		<div class="sub">Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately.</div>
+		<div class="sub">${noMs ? "Write one line per item with area / quantity, unit and cost per unit. The supplier's invoices are made from this order later."
+			: "Write one line per item. Mark <b>MS = Yes</b> if the line is billed by milestones, <b>No</b> if it is billed separately."}</div>
 		<div class="fm"><div class="t"><span class="num">1</span> ${k.party} and GST</div><div class="g g4">
 			<label>${k.party}<select id="o-party"><option value="">— choose —</option>${partyOpts}</select>
 				<span class="plinks"><a data-act="pn-open">＋ New ${k.party.toLowerCase()} with GSTIN</a> · <a data-act="pg-open">Add GSTIN</a></span></label>
@@ -825,7 +1103,7 @@ async function viewOrderForm(p, kind) {
 		<div class="fm"><div class="t"><span class="num">2</span> Lines</div>
 			<div class="omode"><label><input type="radio" name="o-mode2" value="each" checked> Area and rate for each line</label>
 				<label><input type="radio" name="o-mode2" value="lump"> One total area and cost for all lines</label></div>
-			<table class="olt" id="o-table"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
+			<table class="olt ${noMs ? "noms" : ""}" id="o-table"><thead><tr><th>Sl. No.</th><th>Description</th><th class="r">Area / Qty</th><th>Unit</th><th class="r">Cost per unit (₹)</th><th class="r">Total cost</th><th>MS</th><th></th></tr></thead>
 			<tbody id="o-lines"></tbody></table>
 			<div class="bar"><button class="btn sm" data-act="ol-add">＋ Add line</button>
 				${(d.boq_lines || []).length ? `<button class="btn sm" data-act="ol-boq">Bring ${d.boq_lines.length} line(s) from the project BOQ</button>` : ""}
@@ -834,10 +1112,10 @@ async function viewOrderForm(p, kind) {
 				<label>Total area / qty<input id="ol-lq" type="number" min="0" step="any" placeholder="e.g. 12500"></label>
 				<label>Unit<select id="ol-lu">${uomOptions((d.uoms || [])[0] || "Nos")}</select></label>
 				<label>Total cost (₹, before GST)<input id="ol-lc" type="number" min="0" step="any" placeholder="e.g. 4500000"></label>
-				<label>MS (milestone)<select id="ol-lms"><option value="1">Yes – billed by milestones</option><option value="0">No – billed separately</option></select></label></div>
+				<label class="${noMs ? "hide" : ""}">MS (milestone)<select id="ol-lms">${noMs ? `<option value="0">No</option>` : `<option value="1">Yes – billed by milestones</option><option value="0">No – billed separately</option>`}</select></label></div>
 				<div class="muted small" id="ol-lrate"></div>
 				<div class="muted small">The order gets one line: all the descriptions above (numbered) with this total area and cost.</div></div></div>
-		<div class="fm" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
+		<div class="fm ${noMs ? "hide" : ""}" id="ms-box"><div class="t"><span class="num">3</span> Milestones of the MS work (saved as payment terms)</div>
 			<div class="presets imps" id="ms-imps" ${imps.length ? "" : 'style="display:none"'}><span class="muted">Bring in from:</span>${impBtns}</div>
 			<div class="presets"><span class="muted">Or quick start:</span>
 				<button class="btn sm" data-act="ms-preset" data-k="a">Advance + 3 parts</button>
@@ -853,14 +1131,15 @@ async function viewOrderForm(p, kind) {
 				<span id="ms-total" class="mstot"></span></div></div>
 		<div class="bar"><button class="btn pri big" data-act="o-save">Create ${k.word}</button>
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
-		<div class="hint">After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”.</div>`);
+		<div class="hint">${noMs ? "After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then make the supplier's invoice from it under Purchase → Purchase orders."
+			: "After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”."}</div>`);
 	if (draft) olDraftApply(draft);
 	else {
 		// customer, item code and GST chosen before stay until the user changes them
 		const set = (id, v) => { const x = q(id); if (x && v && [...x.options].some((o) => (o.value || o.textContent) === v)) x.value = v; };
 		set("#o-party", mem.party); set("#o-item", mem.item);
 		if (mem.tax !== undefined && q("#o-tax") && [...q("#o-tax").options].some((o) => (o.value || o.textContent) === mem.tax)) q("#o-tax").value = mem.tax;
-		olRender(); if (imps.length) msImport(0); else msPreset("b");
+		olRender(); if (!noMs) { if (imps.length) msImport(0); else msPreset("b"); }
 	}
 }
 // last customer / item / GST used: per project, falling back to the last one used anywhere (kept in this browser)
@@ -985,7 +1264,7 @@ function olTotals() {
 	}
 	S.ms.msNet = msn;
 	const el = q("#o-tot");
-	if (el) el.innerHTML = `<span class="chip ms">MS work ${money(msn)}</span><span class="chip non">Non-MS ${money(non)}</span><b>Order ${money(msn + non)}</b> <span class="muted">before GST</span>`;
+	if (el) el.innerHTML = (S.ms.noMs ? "" : `<span class="chip ms">MS work ${money(msn)}</span><span class="chip non">Non-MS ${money(non)}</span>`) + `<b>Order ${money(msn + non)}</b> <span class="muted">before GST</span>`;
 	const box = q("#ms-box");
 	if (box) box.classList.toggle("dim", !msn);
 	msTotals();
@@ -993,10 +1272,10 @@ function olTotals() {
 function olFromBoq() {
 	olRead();
 	const keep = S.ms.lines.filter((l) => (l.description || "").trim() || Number(l.qty) || Number(l.rate));
-	const add = (S.ms.d.boq_lines || []).map((b, i) => ({ sl: b.sl || String(keep.length + i + 1), description: b.description, qty: b.qty, uom: b.uom, rate: b.rate, ms: 1 }));
+	const add = (S.ms.d.boq_lines || []).map((b, i) => ({ sl: b.sl || String(keep.length + i + 1), description: b.description, qty: b.qty, uom: b.uom, rate: b.rate, ms: S.ms.noMs ? 0 : 1 }));
 	S.ms.lines = keep.concat(add);
 	olRender();
-	frappe.show_alert({ message: __("{0} line(s) added from the BOQ. Set MS = No for lines billed separately.", [add.length]), indicator: "blue" }, 6);
+	frappe.show_alert({ message: S.ms.noMs ? __("{0} line(s) added from the BOQ.", [add.length]) : __("{0} line(s) added from the BOQ. Set MS = No for lines billed separately.", [add.length]), indicator: "blue" }, 6);
 }
 function msImport(i) {
 	const m = (S.ms.d.imports || [])[i];
@@ -1066,13 +1345,13 @@ async function orderSave(btn) {
 			qty: lq, uom: val("#ol-lu"), rate: Math.round(lc / lq * 1000000) / 1000000, ms: val("#ol-lms") === "0" ? 0 : 1, lump_total: lc }];
 	}
 	const args = { kind: kind, project: p.name, party: q("#o-party").value, item: q("#o-item").value, template: q("#o-tax").value,
-		lines: JSON.stringify(lines), rows: JSON.stringify(S.ms.msNet ? S.ms.rows : []) };
+		lines: JSON.stringify(S.ms.noMs ? lines.map((l) => Object.assign({}, l, { ms: 0 })) : lines), rows: JSON.stringify(S.ms.msNet && !S.ms.noMs ? S.ms.rows : []) };
 	if (!args.party) return frappe.msgprint(__("Step 1: choose the {0}.", [k.who]));
 	if (!args.item) return frappe.msgprint(__("Step 1: choose the item code (it carries the HSN for GST)."));
 	if (!lines.length) return frappe.msgprint(__("Step 2: add at least one line."));
 	const bad = lines.find((l) => !(l.description || "").trim() || !(Number(l.qty) > 0));
 	if (bad) return frappe.msgprint(__("Step 2: every line needs a description and an area / quantity."));
-	if (S.ms.msNet && Math.abs(msTotals() - 100) > 0.01) return frappe.msgprint(__("Step 3: the milestones must add up to 100% of the MS work."));
+	if (S.ms.msNet && !S.ms.noMs && Math.abs(msTotals() - 100) > 0.01) return frappe.msgprint(__("Step 3: the milestones must add up to 100% of the MS work."));
 	btn.disabled = true;
 	try {
 		const r = await call("order_create", args);
@@ -3178,7 +3457,7 @@ const HELP = {
 		example: "Subcontract order to Apvk Infra: 12,000 sq.ft erection at ₹ 40 (MS = Yes) and crane hire ₹ 60,000 (MS = No). After fabrication, click the “Fabrication 40%” card – a bill of ₹ 1.92 lakh opens. Type Apvk’s bill number, Save, Submit.",
 		words: [["Supplier", "The shop, company or subcontractor you buy from."], ["Purchase order", "Your written order to the supplier."],
 			["Purchase bill", "The supplier’s bill to you."], ["MS", "Milestone. MS = Yes lines are billed in parts."], ["Rate", "Price for one unit."]],
-		links: [["po-new", "New purchase order"], ["po-bill", "Bill a milestone"], ["purchase", "Purchase from BOQ"], ["pay", "Record a payment to a supplier"]] },
+		links: [["po-new", "New purchase order"], ["po-bill", "Purchase orders → invoice → pay → Tally"], ["purchase", "Purchase from BOQ"], ["pay", "Record a payment to a supplier"]] },
 	cash: { title: "Cash Flow (site cash)", where: "Cash Flow menu", color: "#d97706",
 		intro: "Sites need cash for small daily costs. Here you write down cash given to a site and what the site spent, so you always know how much cash is still at the site.",
 		steps: [["Give cash", "Click Cash Flow → “Give cash to site”. Choose the site, type the amount and the name of the person who received it, and click Save."],
@@ -3415,6 +3694,19 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-new") viewOrderForm(findProject(el.dataset.p), el.dataset.kind);
 	else if (a === "o-mode") viewOrders(findProject(el.dataset.p), el.dataset.kind, el.dataset.mode);
 	else if (a === "o-save") orderSave(el);
+	else if (a === "poi-open") poInvForm(el.dataset.o);
+	else if (a === "poi-save") poInvSave(el);
+	else if (a === "pi-pay") piPay(el.dataset.i);
+	else if (a === "pi-jv") piJv(el.dataset.i);
+	else if (a === "po-direct") viewStages(findProject(el.dataset.p), true);
+	else if (a === "tl-send") tallySend(JSON.parse(el.dataset.docs || "[]"), () => (S.here ? S.here() : null));
+	else if (a === "tl-err") frappe.msgprint({ title: __("Tally could not take this entry"), message: esc(el.dataset.e || "") + "<br><br>" + __("Fix it, then click Send to Tally again."), indicator: "red" });
+	else if (a === "tl-show") { S.tlShow = el.dataset.s; viewTallySend(); }
+	else if (a === "tl-sendpick") {
+		const docs = [...R.querySelectorAll(".tl-pick:checked")].map((x) => [x.dataset.dt, x.dataset.n]);
+		if (!docs.length) frappe.msgprint(__("Tick the entries to send."));
+		else tallySend(docs, viewTallySend);
+	}
 	else if (a === "o-fresh") { olDraftClear(); viewOrderForm(S.ms.p, S.ms.kind); }
 	else if (a === "ol-add") { olRead(); const l = olBlank(); l.sl = String(S.ms.lines.length + 1); S.ms.lines.push(l); olRender(); }
 	else if (a === "ol-del") { olRead(); S.ms.lines.splice(Number(el.dataset.i), 1); olRender(); }
@@ -3581,6 +3873,7 @@ R.addEventListener("change", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.name === "o-mode2") { olRead(); olSetLump(e.target.value === "lump"); return; }
 	if (/^ol-l(u|ms)$/.test(e.target.id)) { olTotals(); return; }
+	if (e.target.id === "tl-all") { R.querySelectorAll(".tl-pick").forEach((x) => (x.checked = e.target.checked)); return; }
 	const id = e.target.id;
 	if (id === "company") {
 		S.company = e.target.value;
@@ -3637,6 +3930,7 @@ R.addEventListener("drop", (e) => {
 R.addEventListener("input", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
+	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }
 	if (e.target.id === "pn-gstin") {

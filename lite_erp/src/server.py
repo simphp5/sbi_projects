@@ -37,7 +37,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board"],
     "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1608,6 +1608,8 @@ if act == "order_create":
         if not frappe.db.exists("UOM", uom):
             frappe.throw("Unit " + uom + " does not exist.")
         ms = 0 if (r.get("ms") is not None and str(r.get("ms")) in ("0", "No", "no", "false", "False")) else 1
+        if KIND == "purchase":
+            ms = 0  # purchase orders have no milestones: billed by invoice from the order
         if ms:
             ms_net = ms_net + qty * rate
         else:
@@ -1899,6 +1901,356 @@ if act == "nonms_bill":
         inv.due_date = frappe.utils.nowdate()
         inv.insert(ignore_permissions=True)
         out = {"name": inv.name, "doctype": INV_DT}
+    done = True
+
+# ================================================================== PURCHASE: order -> invoice -> payment / journal entry -> Tally
+# Tally hand-over: a voucher marked "Send" goes to Tally on the connector's next run, even when Tally Settings only brings Tally -> ERPNext
+TALLY_DTS = ["Purchase Invoice", "Payment Entry", "Journal Entry", "Sales Invoice"]
+TALLY_ON = frappe.db.exists("DocType", "Tally Settings") and frappe.get_meta("Purchase Invoice").has_field("tally_sync_status")
+if act in ("po_board", "po_invoice", "pi_pay", "pi_jv", "tally_send", "tally_list"):
+    def tally_cols(dt_name, alias, on=TALLY_ON):
+        if not on or not frappe.get_meta(dt_name).has_field("tally_sync_status"):
+            return "'' tally_status, '' tally_error, null tally_on, 0 from_tally"
+        fr = "0"
+        if frappe.get_meta(dt_name).has_field("tally_guid"):
+            fr = "(ifnull(" + alias + ".tally_guid, '') != '')"
+        if frappe.get_meta(dt_name).has_field("tally_voucher"):
+            fr = "(" + fr + " or ifnull(" + alias + ".tally_voucher, '') != '')"
+        return ("ifnull(" + alias + ".tally_sync_status, '') tally_status, ifnull(" + alias + ".tally_sync_error, '') tally_error, " +
+            alias + ".tally_synced_on tally_on, " + fr + " from_tally")
+
+    def tally_info(co, on=TALLY_ON):
+        if not on:
+            return {"on": 0}
+        ts = frappe.get_doc("Tally Settings")
+        tname = ""
+        if ts.company == co:
+            tname = ts.tally_company or ""
+        for r in ts.get("companies") or []:
+            if r.erpnext_company == co and frappe.utils.cint(r.enabled):
+                tname = r.tally_company or tname
+        seen = ts.last_heartbeat
+        mins = None
+        if seen:
+            mins = int(frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), seen) / 60)
+        opts = frappe.db.get_value("Custom Field", {"dt": "Purchase Invoice", "fieldname": "tally_sync_status"}, "options") or ""
+        return {"on": 1, "enabled": frappe.utils.cint(ts.enabled), "direction": ts.sync_direction or "Tally to ERPNext only",
+            "tally_company": tname, "last_seen": str(seen or ""), "minutes": mins,
+            "online": 1 if (mins is not None and mins < 15 and frappe.utils.cint(ts.tally_reachable)) else 0,
+            "send_ready": 1 if "Send" in opts.split("\n") else 0, "error": ts.last_agent_error or ""}
+
+    def acc_lists(co):
+        banks = frappe.db.sql("""select name, account_type from `tabAccount` where company=%s and is_group=0 and ifnull(disabled, 0)=0
+            and account_type in ('Bank', 'Cash') order by account_type desc, name""", co, as_dict=1)
+        ledgers = []
+        for r in frappe.db.sql("""select name from `tabAccount` where company=%s and is_group=0 and ifnull(disabled, 0)=0
+                and ifnull(account_type, '') not in ('Payable', 'Receivable') order by name limit 3000""", co):
+            ledgers.append(r[0])
+        return {"banks": banks, "ledgers": ledgers}
+
+    def pi_children(names, tc=tally_cols):
+        pays = {}
+        jvs = {}
+        if not names:
+            return [pays, jvs]
+        for r in frappe.db.sql("""select per.reference_name inv, pe.name, pe.posting_date, per.allocated_amount amount, pe.paid_from account,
+                pe.reference_no, pe.docstatus, """ + tc("Payment Entry", "pe") + """
+                from `tabPayment Entry Reference` per join `tabPayment Entry` pe on pe.name = per.parent
+                where per.reference_doctype='Purchase Invoice' and per.reference_name in %s and pe.docstatus < 2
+                order by pe.posting_date, pe.creation""", (tuple(names),), as_dict=1):
+            if r.inv not in pays:
+                pays[r.inv] = []
+            pays[r.inv].append(r)
+        for r in frappe.db.sql("""select jea.reference_name inv, je.name, je.posting_date, jea.debit amount, ifnull(je.user_remark, '') remark,
+                je.docstatus, """ + tc("Journal Entry", "je") + """
+                from `tabJournal Entry Account` jea join `tabJournal Entry` je on je.name = jea.parent
+                where jea.reference_type='Purchase Invoice' and jea.reference_name in %s and je.docstatus < 2
+                order by je.posting_date, je.creation""", (tuple(names),), as_dict=1):
+            if r.inv not in jvs:
+                jvs[r.inv] = []
+            jvs[r.inv].append(r)
+        # journal entries made here without a bill link (added to the supplier balance) carry the bill in the remark
+        for r in frappe.db.sql("""select je.name, je.posting_date, je.total_debit amount, ifnull(je.user_remark, '') remark, je.docstatus,
+                ifnull(je.cheque_no, '') inv, """ + tc("Journal Entry", "je") + """
+                from `tabJournal Entry` je where je.cheque_no in %s and je.docstatus < 2 and je.voucher_type='Journal Entry'
+                and not exists (select 1 from `tabJournal Entry Account` x where x.parent = je.name and x.reference_name = je.cheque_no)""", (tuple(names),), as_dict=1):
+            if r.inv not in jvs:
+                jvs[r.inv] = []
+            jvs[r.inv].append(r)
+        return [pays, jvs]
+
+if act == "po_board":
+    if not project:
+        frappe.throw("Pick a project.")
+    pco = frappe.db.get_value("Project", project, "company") or company
+    olist = sql("""select name, supplier party, transaction_date, base_grand_total grand_total, base_net_total net, per_billed, status, docstatus, company
+        from `tabPurchase Order` where docstatus < 2 and project=%s order by creation desc""", project, as_dict=1)
+    has_sl = frappe.get_meta("Purchase Order Item").has_field("sbi_sl_no")
+    for o in olist:
+        o["lines"] = sql("select name, idx, " + ("ifnull(sbi_sl_no, '')" if has_sl else "''") + """ sl, description, qty, uom, rate, amount,
+            ifnull(billed_amt, 0) billed from `tabPurchase Order Item` where parent=%s order by idx""", o.name, as_dict=1)
+        for ln in o["lines"]:
+            ln["description"] = frappe.utils.strip_html(ln.description or "")[:300]
+            rate = frappe.utils.flt(ln.rate)
+            ln["billed_qty"] = round(frappe.utils.flt(ln.billed) / rate, 3) if rate else 0
+            ln["left_qty"] = max(0, round(frappe.utils.flt(ln.qty) - ln["billed_qty"], 3))
+        o["invoices"] = []
+    bills = sql("""select pi.name, pi.posting_date, pi.supplier party, ifnull(pi.bill_no, '') bill_no, pi.bill_date, pi.base_grand_total grand_total,
+        pi.outstanding_amount, pi.status, pi.docstatus, pi.credit_to, ifnull(pi.sbi_stage, '') stage,
+        (select max(pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name) po, """ + tally_cols("Purchase Invoice", "pi") + """
+        from `tabPurchase Invoice` pi where pi.project=%s and pi.docstatus < 2 order by pi.posting_date desc, pi.creation desc limit 200""", project, as_dict=1)
+    names = []
+    for b in bills:
+        names.append(b.name)
+    ch = pi_children(names)
+    other = []
+    for b in bills:
+        b["payments"] = ch[0].get(b.name, [])
+        b["journals"] = ch[1].get(b.name, [])
+        placed = False
+        for o in olist:
+            if b.po and b.po == o.name:
+                o["invoices"].append(b)
+                placed = True
+        if not placed:
+            other.append(b)
+    out["orders"] = olist
+    out["other"] = other
+    out["company"] = pco
+    out["can_pay"] = 1 if ok else 0
+    if ok:
+        out["acc"] = acc_lists(pco)
+    out["tally"] = tally_info(pco)
+    out["today"] = frappe.utils.nowdate()
+    done = True
+
+if act == "po_invoice":
+    oname = fd.get("order") or ""
+    if not oname or not frappe.db.exists("Purchase Order", oname):
+        frappe.throw("Purchase order not found.")
+    o = frappe.get_doc("Purchase Order", oname)
+    if o.docstatus != 1:
+        frappe.throw("Purchase order " + oname + " is not submitted yet. Open it and click Submit first.")
+    bill_no = (fd.get("bill_no") or "").strip()
+    bill_date = fd.get("bill_date") or ""
+    post = fd.get("posting_date") or frappe.utils.nowdate()
+    if not bill_no:
+        frappe.throw("Type the supplier's invoice number.")
+    if not bill_date:
+        frappe.throw("Give the supplier's invoice date.")
+    if bill_date > frappe.utils.nowdate():
+        frappe.throw("The supplier's invoice date cannot be in the future.")
+    dup = sql("select name from `tabPurchase Invoice` where supplier=%s and bill_no=%s and docstatus < 2 limit 1", (o.supplier, bill_no))
+    if dup:
+        frappe.throw("Supplier invoice " + bill_no + " of " + o.supplier + " is already entered as " + dup[0][0] + ".")
+    want = {}
+    for r in json.loads(fd.get("lines") or "[]"):
+        want[r.get("row") or ""] = frappe.utils.flt(r.get("qty"))
+    prj = o.get("project") or ""
+    cc = frappe.db.get_value("Project", prj, "cost_center") if prj else ""
+    inv = frappe.call("erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", source_name=oname)
+    keep = []
+    for it in inv.items:
+        row = it.get("po_detail")
+        if row not in want:
+            continue
+        qv = want[row]
+        if qv <= 0:
+            continue
+        src = None
+        for x in o.items:
+            if x.name == row:
+                src = x
+        if src:
+            rate = frappe.utils.flt(src.rate)
+            left = frappe.utils.flt(src.qty) - (frappe.utils.flt(src.billed_amt) / rate if rate else 0)
+            if qv > left + 0.001:
+                frappe.throw("Line " + str(src.idx) + ": only " + str(round(left, 3)) + " is left to bill.")
+        it.qty = qv
+        it.stock_qty = qv * frappe.utils.flt(it.conversion_factor or 1)
+        it.received_qty = qv
+        it.amount = qv * frappe.utils.flt(it.rate)
+        if cc:
+            it.cost_center = cc
+        if prj:
+            it.project = prj
+        keep.append(it)
+    if not keep:
+        frappe.throw("Give the quantity to bill on at least one line.")
+    inv.set("items", keep)
+    inv.bill_no = bill_no[:140]
+    inv.bill_date = bill_date
+    inv.set_posting_time = 1
+    inv.posting_date = post
+    if prj:
+        inv.project = prj
+    if cc:
+        for tx in inv.get("taxes") or []:
+            tx.cost_center = cc
+    if frappe.get_meta("Purchase Invoice").has_field("sbi_source_purchase_order"):
+        inv.set("sbi_source_purchase_order", oname)
+    inv.payment_terms_template = None
+    inv.set("payment_schedule", [])
+    inv.due_date = post if post > bill_date else bill_date
+    inv.insert(ignore_permissions=True)
+    if frappe.utils.cint(fd.get("submit")):
+        inv.submit()
+    out = {"name": inv.name, "doctype": "Purchase Invoice", "docstatus": inv.docstatus, "grand_total": inv.grand_total}
+    done = True
+
+if act in ("pi_pay", "pi_jv"):
+    if not ok:
+        frappe.throw("Only accounts users can record payments and journal entries.")
+    iname = fd.get("invoice") or ""
+    if not iname or not frappe.db.exists("Purchase Invoice", iname):
+        frappe.throw("Purchase invoice not found.")
+    pi = frappe.get_doc("Purchase Invoice", iname)
+    if pi.docstatus != 1:
+        frappe.throw("Purchase invoice " + iname + " is not submitted yet. Submit it first.")
+    amt = frappe.utils.flt(fd.get("amount"))
+    post = fd.get("posting_date") or frappe.utils.nowdate()
+    if amt <= 0:
+        frappe.throw("Give the amount.")
+    prj = pi.get("project") or ""
+    cc = (frappe.db.get_value("Project", prj, "cost_center") if prj else "") or pi.get("cost_center") or frappe.db.get_value("Company", pi.company, "cost_center")
+    acc = fd.get("account") or ""
+    if not acc or frappe.db.get_value("Account", acc, "company") != pi.company:
+        frappe.throw("Choose the account of " + pi.company + ".")
+    if act == "pi_pay":
+        if amt > frappe.utils.flt(pi.outstanding_amount) + 0.5:
+            frappe.throw("Only " + str(frappe.utils.flt(pi.outstanding_amount)) + " is still to pay on " + iname + ".")
+        atype = frappe.db.get_value("Account", acc, "account_type")
+        if atype not in ("Bank", "Cash"):
+            frappe.throw("Pay from a bank or cash account.")
+        ref_no = (fd.get("reference_no") or "").strip()
+        ref_date = fd.get("reference_date") or post
+        if atype == "Bank" and not ref_no:
+            frappe.throw("Type the cheque / UTR / reference number of the bank payment.")
+        pe = frappe.call("erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry", dt="Purchase Invoice", dn=iname,
+            party_amount=amt, bank_account=acc)
+        pe.posting_date = post
+        pe.paid_from = acc
+        pe.paid_amount = amt
+        pe.received_amount = amt
+        pe.base_paid_amount = amt
+        pe.base_received_amount = amt
+        for rf in pe.references:
+            if rf.reference_name == iname:
+                rf.allocated_amount = amt
+        pe.reference_no = ref_no or ("Cash " + iname)
+        pe.reference_date = ref_date
+        if atype == "Cash" and frappe.db.exists("Mode of Payment", "Cash"):
+            pe.mode_of_payment = "Cash"
+        if prj and frappe.get_meta("Payment Entry").has_field("project"):
+            pe.project = prj
+        if cc and frappe.get_meta("Payment Entry").has_field("cost_center"):
+            pe.cost_center = cc
+        rem = (fd.get("remark") or "").strip()
+        pe.remarks = (rem + " | " if rem else "") + "Paid to " + pi.supplier + " against " + iname + (" (bill " + pi.bill_no + ")" if pi.bill_no else "")
+        pe.insert(ignore_permissions=True)
+        if frappe.utils.cint(fd.get("submit")):
+            pe.submit()
+        out = {"name": pe.name, "doctype": "Payment Entry", "docstatus": pe.docstatus}
+    else:
+        side = fd.get("side") or "less"
+        if acc == pi.credit_to:
+            frappe.throw("Choose the other account (not the supplier's payable account).")
+        if side == "less" and amt > frappe.utils.flt(pi.outstanding_amount) + 0.5:
+            frappe.throw("Only " + str(frappe.utils.flt(pi.outstanding_amount)) + " is outstanding on " + iname + ".")
+        rem = (fd.get("remark") or "").strip()
+        if not rem:
+            frappe.throw("Write what this entry is for (e.g. TDS 2% deducted).")
+        je = frappe.new_doc("Journal Entry")
+        je.voucher_type = "Journal Entry"
+        je.company = pi.company
+        je.posting_date = post
+        je.cheque_no = iname
+        je.cheque_date = post
+        je.user_remark = rem + " - " + pi.supplier + " bill " + (pi.bill_no or iname) + " (" + iname + ")"
+        sup = {"account": pi.credit_to, "party_type": "Supplier", "party": pi.supplier, "cost_center": cc}
+        oth = {"account": acc, "cost_center": cc}
+        if prj:
+            sup["project"] = prj
+            oth["project"] = prj
+        if side == "less":
+            sup["debit_in_account_currency"] = amt
+            sup["reference_type"] = "Purchase Invoice"
+            sup["reference_name"] = iname
+            oth["credit_in_account_currency"] = amt
+        else:
+            oth["debit_in_account_currency"] = amt
+            sup["credit_in_account_currency"] = amt
+        je.append("accounts", sup)
+        je.append("accounts", oth)
+        je.insert(ignore_permissions=True)
+        if frappe.utils.cint(fd.get("submit")):
+            je.submit()
+        out = {"name": je.name, "doctype": "Journal Entry", "docstatus": je.docstatus}
+    done = True
+
+if act == "tally_send":
+    if not ok:
+        frappe.throw("Only accounts users can send vouchers to Tally.")
+    if not TALLY_ON:
+        frappe.throw("The Tally connector is not set up on this site.")
+    ti = tally_info(company or frappe.db.get_default("company"))
+    if not ti.get("send_ready"):
+        frappe.throw("Run the Lite ERP update once more (the Send to Tally option is not set up).")
+    sent = []
+    skipped = []
+    for pair in json.loads(fd.get("docs") or "[]"):
+        dtn = pair[0]
+        nm = pair[1]
+        if dtn not in TALLY_DTS or not frappe.db.exists(dtn, nm):
+            continue
+        row = frappe.db.get_value(dtn, nm, ["docstatus", "tally_sync_status", "company"], as_dict=1)
+        fromt = False
+        if frappe.get_meta(dtn).has_field("tally_guid") and frappe.db.get_value(dtn, nm, "tally_guid"):
+            fromt = True
+        if frappe.get_meta(dtn).has_field("tally_voucher") and frappe.db.get_value(dtn, nm, "tally_voucher"):
+            fromt = True
+        if row.docstatus != 1:
+            skipped.append(nm + ": submit it first")
+        elif fromt:
+            skipped.append(nm + ": came from Tally")
+        elif row.tally_sync_status == "Synced":
+            skipped.append(nm + ": already in Tally")
+        else:
+            frappe.db.set_value(dtn, nm, {"tally_sync_status": "Send", "tally_sync_error": ""}, update_modified=False)
+            sent.append(nm)
+    out = {"queued": sent, "skipped": skipped}
+    done = True
+
+if act == "tally_list":
+    if not ok:
+        frappe.throw("Only accounts users can send vouchers to Tally.")
+    co = company or frappe.db.get_default("company")
+    fdt = fd.get("from_date") or frappe.utils.add_days(frappe.utils.nowdate(), -30)
+    tdt = fd.get("to_date") or frappe.utils.nowdate()
+    pp = {"c": co, "f": fdt, "t": tdt}
+    rows = []
+    if TALLY_ON:
+        for r in sql("""select 'Purchase Invoice' dt, pi.name, pi.posting_date, pi.supplier party, pi.base_grand_total amount, ifnull(pi.bill_no, '') ref,
+                ifnull(pi.project, '') project, pi.docstatus, """ + tally_cols("Purchase Invoice", "pi") + """ from `tabPurchase Invoice` pi
+                where pi.company=%(c)s and pi.docstatus=1 and pi.posting_date between %(f)s and %(t)s""", pp, as_dict=1):
+            rows.append(r)
+        for r in sql("""select 'Payment Entry' dt, pe.name, pe.posting_date, pe.party, pe.base_paid_amount amount, ifnull(pe.reference_no, '') ref,
+                ifnull(pe.project, '') project, pe.docstatus, """ + tally_cols("Payment Entry", "pe") + """ from `tabPayment Entry` pe
+                where pe.company=%(c)s and pe.docstatus=1 and pe.payment_type='Pay' and pe.party_type='Supplier' and pe.posting_date between %(f)s and %(t)s""", pp, as_dict=1):
+            rows.append(r)
+        for r in sql("""select 'Journal Entry' dt, je.name, je.posting_date, (select max(x.party) from `tabJournal Entry Account` x where x.parent=je.name
+                and x.party_type='Supplier') party, je.total_debit amount, ifnull(je.user_remark, '') ref, '' project, je.docstatus,
+                """ + tally_cols("Journal Entry", "je") + """ from `tabJournal Entry` je
+                where je.company=%(c)s and je.docstatus=1 and je.posting_date between %(f)s and %(t)s
+                and exists (select 1 from `tabJournal Entry Account` x where x.parent=je.name and x.party_type='Supplier')""", pp, as_dict=1):
+            rows.append(r)
+    keep = []
+    for r in rows:
+        if not frappe.utils.cint(r.from_tally):
+            r["ref"] = (r.ref or "")[:120]
+            keep.append(r)
+    keep = sorted(keep, key=lambda x: (str(x.posting_date), x.name), reverse=True)
+    out = {"rows": keep[:500], "tally": tally_info(co), "from_date": fdt, "to_date": tdt}
     done = True
 
 # ================================================================== STAFF (my attendance, my requests, my details) + HR employees / approvals
