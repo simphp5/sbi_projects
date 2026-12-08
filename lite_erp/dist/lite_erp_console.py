@@ -2040,6 +2040,7 @@ if act == "ms_save":
         oldmap[ps.name] = ps
     rows_out = []
     run = 0.0
+    arun = round(net * non_portion / 100.0, 2) if nonrow else 0.0
     for i in range(len(new)):
         m = new[i]
         portion = round(m["mp"] * e_share, 4) if i < len(new) - 1 else round(100 - non_portion - run, 4)
@@ -2061,7 +2062,8 @@ if act == "ms_save":
         if not frappe.db.exists("Payment Term", term):
             frappe.get_doc({"doctype": "Payment Term", "payment_term_name": term, "invoice_portion": min(frappe.utils.flt(pcs), 100),
                 "due_date_based_on": "Day(s) after invoice date", "credit_days": 0, "description": mdesc[:140], "sbi_stage": m["name"]}).insert(ignore_permissions=True)
-        amt = round(net * portion / 100.0, 2)
+        amt = round(net * m["mp"] * e_share / 100.0, 2) if i < len(new) - 1 else round(net - arun, 2)
+        arun = arun + amt
         vals = {"payment_term": term, "due_date": m["due_date"], "invoice_portion": portion, "description": mdesc, "sbi_stage": m["name"],
             "sbi_ms_percent": m["mp"], "payment_amount": amt, "base_payment_amount": amt}
         if has_b:
