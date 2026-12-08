@@ -713,6 +713,12 @@ if eu:
     frappe.get_doc({"doctype": "Notification Log", "for_user": eu, "from_user": frappe.session.user, "type": "Alert", "subject": subj,
         "document_type": "Attendance Request", "document_name": doc.name}).insert(ignore_permissions=True)
 """],
+    # Shiv Bharat has no due-date concept: a sales invoice is due on its own date (keeps ERPNext's due-date checks quiet)
+    ["SBI Invoice Due Date = Posting Date", "Sales Invoice", "Before Validate", """pd = frappe.utils.getdate(doc.posting_date or frappe.utils.nowdate())
+doc.due_date = pd
+for prow in doc.get("payment_schedule") or []:
+    prow.due_date = pd
+"""],
 ]
 for dsc in DECISION_SCRIPTS:
     if not frappe.db.exists("DocType", dsc[1]):
