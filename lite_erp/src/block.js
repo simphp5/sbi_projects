@@ -667,14 +667,21 @@ async function gstinFetch(g) {
 			return;
 		}
 	} catch (e) { /* carry on */ }
-	let info = null;
+	let info = null, why = "";
 	try {
-		const r = await frappe.call({ method: "india_compliance.gst_india.utils.gstin_info.get_gstin_info", args: { gstin: g }, freeze: false });
-		info = r && r.message;
-	} catch (e) { info = null; }
+		const x = await fetch("/api/method/india_compliance.gst_india.utils.gstin_info.get_gstin_info", { method: "POST",
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token, "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify({ gstin: g }) });
+		const t = await x.json();
+		if (x.ok) info = t.message;
+		else {
+			try { why = JSON.parse(t._server_messages || "[]").map((m) => { try { return JSON.parse(m).message; } catch (e) { return m; } }).join(" "); } catch (e) { /* ignore */ }
+			why = String(why || t.exception || "").replace(/<[^>]+>/g, "").replace(/^.*?Error: /, "");
+		}
+	} catch (e) { why = "no connection"; }
 	if (!st || val("#pn-gstin").toUpperCase().replace(/\s/g, "") !== g) return;
 	if (!info || !(info.business_name || info.permanent_address)) {
-		st.innerHTML = `${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · <span class="warn-t">could not get details – type them</span>`;
+		st.innerHTML = `${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · <span class="warn-t">could not get the details from the GST portal${why ? ": " + esc(why) : ""}</span> – type them below.
+			${/credit/i.test(why) ? ` <a href="/app/india-compliance-account" target="_blank">Recharge India Compliance credits ↗</a>` : ""}`;
 		return;
 	}
 	S.gstInfo = info;
