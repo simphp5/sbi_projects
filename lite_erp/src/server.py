@@ -1210,6 +1210,20 @@ else:
     ITEM_FLAG = "is_sales_item"
 NON_MS_TERM = "Non-milestone items"
 
+# insert an order / invoice; when the number series points at a number that is already used (for example after the
+# series counter was set back), take the next number instead of stopping with "already exists"
+def insert_free_name(doc, tries=80):
+    for i in range(tries):
+        try:
+            doc.insert(ignore_permissions=True)
+            return doc
+        except frappe.DuplicateEntryError:
+            frappe.clear_messages()
+            doc.name = None
+            doc.flags.name_set = False
+    frappe.throw("No free number found in the naming series. Check Document Naming Settings.")
+
+
 # the project a sales invoice goes to: the project page it was made from, the order's project, or a project that points to the order –
 # the first one whose customer is the order's customer (ERPNext refuses a project of another customer)
 def order_project(o, page_project=""):
@@ -1861,7 +1875,7 @@ if act == "order_create":
             o.po_date = fd.get("po_date")
     if KIND == "sales" and fd.get("ms_pending") and frappe.get_meta(O_DT).has_field("sbi_ms_pending"):
         o.sbi_ms_pending = fd.get("ms_pending")
-    o.insert(ignore_permissions=True)
+    insert_free_name(o)
     out = {"name": o.name, "doctype": O_DT, "grand_total": o.grand_total, "lines": len(lines), "milestones": len(ms)}
     if KIND == "sales" and not pr.get("sales_order"):
         frappe.db.set_value("Project", project, "sales_order", o.name)
@@ -2289,7 +2303,7 @@ if act == "ms_bill":
         inv.payment_terms_template = None
         inv.set("payment_schedule", [])
         inv.due_date = due
-        inv.insert(ignore_permissions=True)
+        insert_free_name(inv)
         out = {"name": inv.name, "doctype": INV_DT}
     done = True
 
@@ -2333,7 +2347,7 @@ if act == "nonms_bill":
         inv.payment_terms_template = None
         inv.set("payment_schedule", [])
         inv.due_date = frappe.utils.nowdate()
-        inv.insert(ignore_permissions=True)
+        insert_free_name(inv)
         out = {"name": inv.name, "doctype": INV_DT}
     done = True
 

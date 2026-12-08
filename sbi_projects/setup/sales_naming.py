@@ -24,17 +24,22 @@ def fiscal_year_short(date=None):
 	return "%d-%02d" % (start, (start + 1) % 100)
 
 
-def _sbi_name(prefix, date):
+def _sbi_name(prefix, date, doctype=None):
 	fy = fiscal_year_short(date)
 	key = "%s%s" % (prefix, fy)
-	number = getseries(key, 3)
-	return "%s%s/%s" % (prefix, number, fy)
+	# skip numbers that are already used (the counter may have been set back), so a new
+	# document never fails with "already exists"
+	for _i in range(500):
+		name = "%s%s/%s" % (prefix, getseries(key, 3), fy)
+		if not doctype or not frappe.db.exists(doctype, name):
+			return name
+	return name
 
 
 def _autoname(doc, date_field):
 	series = doc.get("naming_series") or ""
 	if series in SBI_PREFIXES:
-		doc.name = _sbi_name(series, doc.get(date_field))
+		doc.name = _sbi_name(series, doc.get(date_field), doc.doctype)
 	elif series:
 		doc.name = make_autoname(series, doc.doctype, doc)
 
