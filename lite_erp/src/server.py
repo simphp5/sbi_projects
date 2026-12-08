@@ -1206,8 +1206,11 @@ if act in ("party_gst", "party_new", "party_gstin"):
         if len(gin) != 15 or not gin[:2].isdigit() or gin[:2] not in GST_STATES:
             frappe.throw("GSTIN must have 15 letters / numbers and start with a state code, e.g. 33AABCS1234Q1Z5.")
     gst_fields = frappe.get_meta(PDT).has_field("gstin")
+    # GST type from the GST portal lookup (Composition, SEZ ...), else Registered Regular
+    gcat = fd.get("gst_category") or ""
+    if gcat not in ("Registered Regular", "Registered Composition", "SEZ", "Tax Deductor", "Tax Collector", "Input Service Distributor", "UIN Holders"):
+        gcat = "Registered Regular"
 
-    def_lines = None
     if act == "party_new":
         pname = (fd.get("party_name") or "").strip()
         if not pname:
@@ -1230,7 +1233,7 @@ if act in ("party_gst", "party_new", "party_gstin"):
             pd.supplier_group = frappe.db.get_single_value("Buying Settings", "supplier_group") or frappe.db.get_value("Supplier Group", {"is_group": 0}, "name")
         if gst_fields:
             pd.gstin = gin
-            pd.gst_category = "Registered Regular" if gin else "Unregistered"
+            pd.gst_category = gcat if gin else "Unregistered"
         if gin and pd.meta.has_field("pan"):
             pd.pan = gin[2:12]
         if fd.get("mobile") and pd.meta.has_field("mobile_no"):
@@ -1258,13 +1261,13 @@ if act in ("party_gst", "party_new", "party_gstin"):
             "is_primary_address": 1, "is_shipping_address": 1, "links": [{"link_doctype": PDT, "link_name": party}]})
         if ad.meta.has_field("gstin"):
             ad.gstin = gin
-            ad.gst_category = "Registered Regular" if gin else "Unregistered"
+            ad.gst_category = gcat if gin else "Unregistered"
         if ad.meta.has_field("gst_state"):
             ad.gst_state = st
         ad.flags.ignore_permissions = True
         ad.insert(ignore_permissions=True)
         if gst_fields and gin:
-            frappe.db.set_value(PDT, party, {"gstin": gin, "gst_category": "Registered Regular"})
+            frappe.db.set_value(PDT, party, {"gstin": gin, "gst_category": gcat})
         if PDT == "Customer":
             frappe.db.set_value("Customer", party, "customer_primary_address", ad.name)
         elif frappe.get_meta("Supplier").has_field("supplier_primary_address"):

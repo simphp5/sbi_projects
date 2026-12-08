@@ -627,6 +627,7 @@ function partyShow(r, apply) {
 }
 function pnForm(mode) {
 	const box = q("#pn-box");
+	S.gstDone = ""; S.gstInfo = null; S.gstAddrs = [];
 	const party = val("#o-party");
 	if (mode === "gstin" && !party) { frappe.msgprint(__("Choose the {0} first.", [S.partyWord.toLowerCase()])); return; }
 	box.classList.remove("hide");
@@ -648,6 +649,50 @@ const GST_STATE_NAMES = { "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "
 	"17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
 	"26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu",
 	"34": "Puducherry", "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory" };
+// GSTIN typed: get the registered name, address, state and GST type from the GST portal (India Compliance)
+async function gstinFetch(g) {
+	S.gstDone = g;
+	const st = q("#pn-st");
+	if (st) st.innerHTML = `<span class="muted">getting details from the GST portal…</span>`;
+	// already in the system?
+	try {
+		const ex = await frappe.call({ method: "frappe.client.get_value", args: { doctype: S.ms.kind === "purchase" ? "Supplier" : "Customer", filters: { gstin: g }, fieldname: "name" } });
+		const nm = ex && ex.message && ex.message.name;
+		if (nm) {
+			const sel = q("#o-party");
+			if (sel) { if (![...sel.options].some((o) => o.value === nm || o.textContent === nm)) { const o = document.createElement("option"); o.textContent = nm; sel.appendChild(o); } sel.value = nm; }
+			q("#pn-box").classList.add("hide");
+			frappe.show_alert({ message: __("{0} already has this GSTIN – selected it", [nm]), indicator: "blue" });
+			partyInfo(true);
+			return;
+		}
+	} catch (e) { /* carry on */ }
+	let info = null;
+	try {
+		const r = await frappe.call({ method: "india_compliance.gst_india.utils.gstin_info.get_gstin_info", args: { gstin: g }, freeze: false });
+		info = r && r.message;
+	} catch (e) { info = null; }
+	if (!st || val("#pn-gstin").toUpperCase().replace(/\s/g, "") !== g) return;
+	if (!info || !(info.business_name || info.permanent_address)) {
+		st.innerHTML = `${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · <span class="warn-t">could not get details – type them</span>`;
+		return;
+	}
+	S.gstInfo = info;
+	const nameBox = q("#pn-name");
+	if (nameBox && (!nameBox.value || nameBox.dataset.auto)) { nameBox.value = info.business_name || info.legal_name || ""; nameBox.dataset.auto = "1"; }
+	const addrs = info.all_addresses || (info.permanent_address ? [info.permanent_address] : []);
+	const fill = (a) => {
+		if (!a) return;
+		const set = (id, v) => { const x = q(id); if (x) x.value = v || ""; };
+		set("#pn-a1", a.address_line1); set("#pn-a2", a.address_line2); set("#pn-city", a.city); set("#pn-pin", a.pincode);
+	};
+	fill(addrs[0]);
+	const bad = info.status && !/active/i.test(info.status);
+	st.innerHTML = `<b>${esc(info.business_name || "")}</b>${info.trade_name && info.trade_name !== info.business_name ? " (" + esc(info.trade_name) + ")" : ""} ·
+		${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · ${esc(info.gst_category || "")} · ${bad ? `<span class="warn-t">GSTIN ${esc(info.status)}</span>` : `<span style="color:#16a34a">${esc(info.status || "Active")}</span>`}
+		${addrs.length > 1 ? `<br>Address: <select id="pn-addr">${addrs.map((a, i) => `<option value="${i}">${esc([a.address_line1, a.city].filter(Boolean).join(", "))}${i === 0 ? " (main)" : ""}</option>`).join("")}</select>` : ""}`;
+	S.gstAddrs = addrs;
+}
 async function pnSave(btn) {
 	const mode = btn.dataset.m;
 	const gstin = val("#pn-gstin").toUpperCase().replace(/\s/g, "");
@@ -659,7 +704,8 @@ async function pnSave(btn) {
 	try {
 		const r = await call(mode === "new" ? "party_new" : "party_gstin", { kind: S.ms.kind, company: S.ms.d.company || "", party: val("#o-party"),
 			party_name: val("#pn-name"), gstin: gstin, address_line1: val("#pn-a1"), address_line2: val("#pn-a2"), city: val("#pn-city"),
-			pincode: val("#pn-pin"), mobile: val("#pn-mob"), email: val("#pn-mail") });
+			pincode: val("#pn-pin"), mobile: val("#pn-mob"), email: val("#pn-mail"),
+			gst_category: (S.gstInfo && S.gstInfo.gstin === gstin && S.gstInfo.gst_category) || "" });
 		const sel = q("#o-party");
 		if (r.created && sel) { const o = document.createElement("option"); o.textContent = r.party; sel.appendChild(o); (S.ms.d.parties || []).push(r.party); }
 		if (sel) sel.value = r.party;
@@ -3336,6 +3382,7 @@ R.addEventListener("change", (e) => {
 	else if (id === "hs-start") hsExample();
 	else if (id === "crm-proj") viewCrm(e.target.value);
 	else if (id === "o-party") partyInfo(true);
+	else if (id === "pn-addr") { const a = (S.gstAddrs || [])[Number(e.target.value)]; if (a) { ["#pn-a1", "#pn-a2", "#pn-city", "#pn-pin"].forEach((s, i) => { const x = q(s); if (x) x.value = [a.address_line1, a.address_line2, a.city, a.pincode][i] || ""; }); } }
 	else if (id === "crm-all") { S.crmAll = e.target.checked; viewCrm(); }
 	else if (id === "mf-src") mfFill();
 	else if (id === "ef-login") { const b = q("#ef-login-box"); if (b) b.classList.toggle("hide", !e.target.checked); }
@@ -3367,7 +3414,15 @@ R.addEventListener("drop", (e) => {
 });
 R.addEventListener("input", (e) => {
 	if (e.target.id === "hd-q") { hdList(); return; }
-	if (e.target.id === "pn-gstin") { const g = e.target.value.toUpperCase().replace(/\s/g, ""); const st = q("#pn-st"); if (st) st.textContent = g.length >= 2 ? (GST_STATE_NAMES[g.slice(0, 2)] || "unknown state code") : ""; return; }
+	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }
+	if (e.target.id === "pn-gstin") {
+		const g = e.target.value.toUpperCase().replace(/\s/g, "");
+		const st = q("#pn-st");
+		if (st) st.textContent = g.length >= 2 ? (GST_STATE_NAMES[g.slice(0, 2)] || "unknown state code") : "";
+		clearTimeout(S.gstT);
+		if (/^[0-9]{2}[A-Z0-9]{13}$/.test(g) && g !== S.gstDone) S.gstT = setTimeout(() => gstinFetch(g), 300);
+		return;
+	}
 	if (e.target.id === "crm-q") { clearTimeout(S.crmT); S.crmQ = e.target.value; S.crmT = setTimeout(() => viewCrm().then(() => { const x = q("#crm-q"); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }), 500); return; }
 	if (e.target.id === "pe-q") { peList(); return; }
 	if (e.target.classList && e.target.classList.contains("bg")) { boqInput(e.target); return; }
