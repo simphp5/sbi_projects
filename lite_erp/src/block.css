@@ -559,3 +559,7 @@ a.btn, a.btn:hover { text-decoration: none !important; }
 .imp.saved { border-color: #f59e0b; }
 .impx { margin-left: -4px; margin-right: 6px; padding: 0 4px; font-size: 11px; color: var(--text-muted) !important; cursor: pointer; }
 .impx:hover { color: var(--sb-red) !important; }
+
+.omode input[type=radio] { -webkit-appearance: radio !important; appearance: auto !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important;
+  width: 16px !important; height: 16px !important; min-width: 16px; vertical-align: middle; accent-color: var(--sb-red); }
+.hint a, #o-restored a { color: var(--sb-red); cursor: pointer; font-weight: 600; }

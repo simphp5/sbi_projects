@@ -747,6 +747,7 @@ async function pnSave(btn) {
 		if (sel) sel.value = r.party;
 		q("#pn-box").classList.add("hide");
 		partyShow(r, true);
+		olMemSave();
 		frappe.show_alert({ message: r.created ? __("{0} created", [r.party]) : __("GSTIN added"), indicator: "green" });
 	} catch (e) { btn.disabled = false; }
 }
@@ -762,7 +763,8 @@ async function viewOrderForm(p, kind) {
 	const d = await call("order_setup", { kind: kind, project: p.name });
 	S.ms = { p: p, kind: kind, d: d, rows: [], lines: [], lump: false };
 	const draft = olDraftGet(kind, p.name);
-	setTimeout(() => partyInfo(!draft), 50);
+	const mem = olMemGet(kind, p.name);
+	setTimeout(() => partyInfo(!draft && !mem.tax), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
@@ -813,7 +815,27 @@ async function viewOrderForm(p, kind) {
 			<button class="btn" data-act="o-mode" data-kind="${kind}" data-mode="ms" data-p="${esc(p.name)}">Cancel</button></div>
 		<div class="hint">After you click <b>Create</b>, the order opens below. Check it and click <b>Submit</b> once. Then MS lines are billed by milestone cards and MS = No lines by “Non-MS bills”.</div>`);
 	if (draft) olDraftApply(draft);
-	else { olRender(); if (imps.length) msImport(0); else msPreset("b"); }
+	else {
+		// customer, item code and GST chosen before stay until the user changes them
+		const set = (id, v) => { const x = q(id); if (x && v && [...x.options].some((o) => (o.value || o.textContent) === v)) x.value = v; };
+		set("#o-party", mem.party); set("#o-item", mem.item);
+		if (mem.tax !== undefined && q("#o-tax") && [...q("#o-tax").options].some((o) => (o.value || o.textContent) === mem.tax)) q("#o-tax").value = mem.tax;
+		olRender(); if (imps.length) msImport(0); else msPreset("b");
+	}
+}
+// last customer / item / GST used: per project, falling back to the last one used anywhere (kept in this browser)
+function olMemGet(kind, p) {
+	let a = {}, b = {};
+	try { a = JSON.parse(localStorage.getItem("sbi_lite_pick_" + kind + "_" + p) || "{}"); b = JSON.parse(localStorage.getItem("sbi_lite_pick_" + kind) || "{}"); } catch (x) { /* ignore */ }
+	return { party: a.party || "", item: a.item || b.item || "", tax: a.tax !== undefined ? a.tax : b.tax };
+}
+function olMemSave() {
+	if (!S.ms || !S.ms.p) return;
+	const v = { party: val("#o-party"), item: val("#o-item"), tax: (q("#o-tax") || {}).value || "" };
+	try {
+		localStorage.setItem("sbi_lite_pick_" + S.ms.kind + "_" + S.ms.p.name, JSON.stringify(v));
+		localStorage.setItem("sbi_lite_pick_" + S.ms.kind, JSON.stringify({ item: v.item, tax: v.tax }));
+	} catch (x) { /* ignore */ }
 }
 function impButtons(imps) {
 	return imps.map((m, i) => `<span class="impw"><button class="btn sm imp ${m.saved ? "saved" : ""}" data-act="ms-import" data-i="${i}" title="${m.saved ? "Your saved milestone set" : "Payment terms"}">${m.saved ? "★ " : ""}${esc(m.label)} <span class="pill">${m.items.length}</span></button>${m.saved ? `<a class="impx" data-act="ms-setdel" data-n="${esc(m.label)}" title="Remove this saved set">✕</a>` : ""}</span>`).join("");
@@ -3537,7 +3559,8 @@ R.addEventListener("change", (e) => {
 	else if (id === "hr-from" || id === "hr-to") { const f = q("#hr-from").value, t = q("#hr-to").value; if (f && t) { S.hrP = { mode: "custom", from: f, to: t, day: (S.hrP || {}).day }; viewHr(); } }
 	else if (id === "hs-start") hsExample();
 	else if (id === "crm-proj") viewCrm(e.target.value);
-	else if (id === "o-party") partyInfo(true);
+	else if (id === "o-party") { const before = (q("#o-tax") || {}).value; partyInfo(true).then(() => { const now = (q("#o-tax") || {}).value; if (now !== before) frappe.show_alert({ message: __("GST changed to {0} for this customer’s state", [now || "No GST"]), indicator: "blue" }); olMemSave(); }); }
+	else if (id === "o-item" || id === "o-tax") olMemSave();
 	else if (id === "pn-addr") { const a = (S.gstAddrs || [])[Number(e.target.value)]; if (a) { ["#pn-a1", "#pn-a2", "#pn-city", "#pn-pin"].forEach((s, i) => { const x = q(s); if (x) x.value = [a.address_line1, a.address_line2, a.city, a.pincode][i] || ""; }); } }
 	else if (id === "crm-all") { S.crmAll = e.target.checked; viewCrm(); }
 	else if (id === "mf-src") mfFill();
