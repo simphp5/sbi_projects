@@ -2277,7 +2277,9 @@ if act == "crm_board":
     if cq:
         w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
         args = args + [likeq, likeq, likeq, likeq]
-    out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, ifnull(source, '') source,
+    lmeta = frappe.get_meta("Lead")
+    lsrc = "utm_source" if lmeta.has_field("utm_source") else ("source" if lmeta.has_field("source") else "")
+    out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, """ + ("ifnull(" + lsrc + ", '')" if lsrc else "''") + """ source,
         ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
         ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user from `tabLead`
         where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
