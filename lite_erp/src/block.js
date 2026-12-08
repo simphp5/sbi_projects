@@ -63,9 +63,10 @@ const ICON_PATHS = {
 	plus: "M12 5v14M5 12h14",
 	search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
 	user: "M20 21v-1a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v1M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+	crm: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
 };
 const ICON = (n, cls) => `<svg class="ic ${cls || ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[n] || ICON_PATHS.info}"/></svg>`;
-const MENU_ICON = { me: "user", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent" };
+const MENU_ICON = { me: "user", crm: "crm", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent" };
 
 // ------------------------------------------------------------------ small charts (plain SVG, no library)
 function barChart(rows, keys, colors, names) {
@@ -126,6 +127,18 @@ const MENUS = [
 		["new:Project", "New project", ""],
 		["boq", "Project BOQ", "Project \u2192 stage \u2192 type or upload the BOQ"],
 		["list:Project BOQ", "All BOQ records", ""],
+	] },
+	{ id: "crm", label: "CRM", items: [
+		["crm", "CRM board", "Leads → opportunities → quotations → orders"],
+		["new:Lead", "New lead", "A new enquiry"],
+		["new:Opportunity", "New opportunity", ""],
+		["new:Quotation", "New quotation", ""],
+		["crm-make", "Make from…", "Lead, opportunity, quotation, project or order → the next document"],
+		["list:Lead", "All leads", ""],
+		["list:Opportunity", "All opportunities", ""],
+		["list:Quotation", "All quotations", ""],
+		["list:Customer", "Customers", ""],
+		["report:Lead Details", "Lead report", ""],
 	] },
 	{ id: "sales", label: "Sales", items: [
 		["sales", "Bill a milestone", "Project \u2192 order \u2192 milestone (MS lines)"],
@@ -421,6 +434,8 @@ function go(key, menuId) {
 		"me-slips": viewMeSlips,
 		"me-pw": () => viewChangePw(false),
 		"hr-dash": viewHrDash,
+		crm: () => viewCrm(),
+		"crm-make": crmMakeFrom,
 		"hr-emps": viewHrDash,
 		"hr-req": () => viewReqs(),
 		boq: () => pickProject("Project BOQ", "Pick the project for the BOQ.", [["Project BOQ", () => go("boq", "projects")]], (p) => viewBoqStages(p)),
@@ -1059,7 +1074,22 @@ async function viewProject(name) {
 			<div class="card" data-act="p-buy" data-p="${esc(p.name)}"><div class="n">Purchase from BOQ</div><div class="c">Stage → items not yet bought</div></div>
 			<div class="card" data-act="p-cash" data-p="${esc(p.name)}"><div class="n">Site cash</div><div class="c">Give cash, record expenses</div></div>
 			<div class="card" data-act="open" data-dt="Project" data-name="${esc(p.name)}"><div class="n">Open project</div><div class="c">Project form, tasks, stages</div></div>
-		</div>`);
+		</div>
+		<div class="box"><h3>CRM for this project <a class="muted" data-act="crm-proj" data-p="${esc(p.name)}">CRM board ›</a></h3>
+			${mkChips("Project", { name: p.name, project: p.name, customer: p.customer || "", project_name: pLabel(p) })}
+			<div id="p-crm" class="muted">Loading…</div></div>`);
+	if (S.areas && S.scope !== "all" && S.areas.indexOf("crm") < 0) { const b = q("#p-crm"); if (b) b.closest(".box").remove(); return; }
+	try {
+		const d = await call("crm_board", { project: p.name, show: "all" });
+		const rows = [].concat((d.leads || []).map((r) => ["Lead", r.name, r.company_name || r.lead_name, r.status, 0]),
+			(d.opps || []).map((r) => ["Opportunity", r.name, r.customer_name || r.party_name, r.status, r.amount]),
+			(d.quotes || []).map((r) => ["Quotation", r.name, r.customer_name || r.party_name, r.docstatus === 0 ? "Draft" : r.status, r.grand_total]),
+			(d.orders || []).map((r) => ["Sales Order", r.name, r.customer_name || r.customer, r.docstatus === 0 ? "Draft" : r.status, r.grand_total]));
+		const box = q("#p-crm");
+		if (box) box.outerHTML = rows.length ? `<table><thead><tr><th>Type</th><th>No.</th><th>Customer / enquiry</th><th>Status</th><th class="r">Value</th></tr></thead><tbody>
+			${rows.map((r) => `<tr class="click" data-act="open" data-dt="${esc(r[0])}" data-name="${esc(r[1])}"><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2] || "")}</td><td>${crmPill(r[3])}</td>
+			<td class="r">${r[4] ? money(r[4]) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="hint">No leads, opportunities, quotations or orders linked to this project yet.</div>`;
+	} catch (e) { const box = q("#p-crm"); if (box) box.textContent = ""; }
 }
 
 async function viewSites() {
@@ -1945,6 +1975,172 @@ function openLetter(fmt, emp) {
 	window.open("/printview?doctype=Employee&name=" + encodeURIComponent(emp) + "&format=" + encodeURIComponent(fmt) + "&no_letterhead=0&trigger_print=0", "_blank");
 }
 
+// ------------------------------------------------------------------ CRM: leads → opportunities → quotations → orders, any one makes the next
+const CRM_MAP = {
+	"Lead>Opportunity": "erpnext.crm.doctype.lead.lead.make_opportunity",
+	"Lead>Quotation": "erpnext.crm.doctype.lead.lead.make_quotation",
+	"Lead>Customer": "erpnext.crm.doctype.lead.lead.make_customer",
+	"Opportunity>Quotation": "erpnext.crm.doctype.opportunity.opportunity.make_quotation",
+	"Opportunity>Customer": "erpnext.crm.doctype.opportunity.opportunity.make_customer",
+	"Quotation>Sales Order": "erpnext.selling.doctype.quotation.quotation.make_sales_order",
+	"Sales Order>Project": "erpnext.selling.doctype.sales_order.sales_order.make_project",
+	"Sales Order>Sales Invoice": "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice",
+};
+// what can be made from each kind of record
+const CRM_TARGETS = {
+	Lead: ["Opportunity", "Quotation", "Customer", "Project"],
+	Opportunity: ["Quotation", "Customer", "Project", "Sales Order"],
+	Quotation: ["Sales Order", "Project"],
+	"Sales Order": ["Sales Invoice", "Project", "Purchase Order", "Opportunity", "Quotation"],
+	Project: ["Lead", "Opportunity", "Quotation", "Sales Order", "Purchase Order", "Sales Invoice"],
+};
+const CRM_WORD = { "Sales Order": "Sales order", "Sales Invoice": "Bill", "Purchase Order": "Purchase order" };
+function mkChips(dt, r) {
+	return `<div class="mk">${CRM_TARGETS[dt].filter((t) => !(t === "Project" && r.project)).map((t) => `<a class="mkc" data-act="mk" data-src="${esc(dt)}" data-n="${esc(r.name)}" data-t="${esc(t)}"
+		data-p="${esc(r.project || "")}" data-c="${esc(r.customer || (r.quotation_to === "Customer" || r.opportunity_from === "Customer" ? r.party_name : "") || "")}"
+		data-cn="${esc(r.customer_name || r.company_name || r.lead_name || r.project_name || "")}" data-ds="${r.docstatus || 0}">+ ${esc(CRM_WORD[t] || t)}</a>`).join("")}</div>`;
+}
+// open an ERPNext "make" (mapped) document inside the page, then fill a few more fields
+async function frameMapped(method, source, extra, back, label) {
+	crumbs((back || []).concat([[label || "New", null]]), openTabLink());
+	showFrame();
+	const fz = frappe.dom.freeze(__("Opening…"));
+	try {
+		const w = await frameWin();
+		const before = w.cur_frm ? w.cur_frm.docname : "";
+		w.frappe.model.open_mapped_doc({ method: method, source_name: source });
+		const frm = await waitFor(() => (w.cur_frm && w.cur_frm.is_new() && w.cur_frm.docname !== before ? w.cur_frm : null), 30000);
+		await sleep(300);
+		for (const k of Object.keys(extra || {})) {
+			if (!extra[k] || !frm.fields_dict[k] || frm.doc[k]) continue;
+			await frm.set_value(k, extra[k]);
+		}
+		return frm;
+	} catch (e) {
+		frappe.msgprint(__("Could not open the new document. Please try again."));
+		throw e;
+	} finally {
+		frappe.dom.unfreeze();
+	}
+}
+async function crmMake(el) {
+	const src = el.dataset.src, name = el.dataset.n, t = el.dataset.t;
+	const proj = el.dataset.p || (src === "Project" ? name : ""), cust = el.dataset.c || "", cname = el.dataset.cn || "";
+	const back = [["CRM", () => go("crm", "crm")]];
+	const company = S.company || "";
+	const key = src + ">" + t;
+	if (key === "Quotation>Sales Order" && Number(el.dataset.ds) !== 1) {
+		frappe.msgprint(__("Submit the quotation first (open it and press Submit), then make the sales order."));
+		return frameForm("Quotation", name, back);
+	}
+	if (key === "Sales Order>Sales Invoice" && proj) return viewMilestones(findProject(proj));
+	if (CRM_MAP[key]) {
+		const extra = { company: company };
+		if (proj) { extra.sbi_project = proj; extra.project = proj; }
+		return frameMapped(CRM_MAP[key], name, extra, back, "New " + t + " from " + name);
+	}
+	if (t === "Sales Order" || t === "Purchase Order") {
+		if (proj) return viewOrderForm(findProject(proj), t === "Sales Order" ? "sales" : "purchase");
+		if (t === "Sales Order") return frameNew("Sales Order", { company: company, customer: cust }, null, back);
+		return frameNew("Purchase Order", { company: company }, null, back);
+	}
+	if (t === "Sales Invoice") {
+		if (proj) return viewMilestones(findProject(proj));
+		return frameNew("Sales Invoice", { company: company, customer: cust }, null, back);
+	}
+	if (t === "Project") return frameNew("Project", { project_name: cname || name, customer: cust, company: company }, null, back);
+	if (t === "Lead") return frameNew("Lead", { company_name: cname, sbi_project: proj, company: company }, null, back);
+	if (t === "Opportunity") return frameNew("Opportunity", cust ? { opportunity_from: "Customer", party_name: cust, sbi_project: proj, company: company }
+		: { sbi_project: proj, company: company }, null, back);
+	if (t === "Quotation") return frameNew("Quotation", cust ? { quotation_to: "Customer", party_name: cust, sbi_project: proj, company: company }
+		: { sbi_project: proj, company: company }, null, back);
+	frappe.msgprint(__("Not possible from here."));
+}
+function crmPill(st) {
+	const g = /Converted|Ordered|Completed|To Bill|Interested|Quotation|Opportunity/.test(st), r = /Lost|Cancelled|Expired|Do Not|Closed/.test(st);
+	return `<span class="pill ${g ? "green" : r ? "red" : "orange"}">${esc(st || "")}</span>`;
+}
+async function viewCrm(project) {
+	if (project !== undefined) S.crmProject = project;
+	S.here = () => viewCrm(); S.current = S.here;
+	setMenu("crm");
+	crumbs([["CRM", null], ["CRM board", null]], `<a class="hpill" data-go="new:Lead" data-m="crm">+ New lead</a>`);
+	loading();
+	const d = await call("crm_board", { project: S.crmProject || "", q: S.crmQ || "", show: S.crmAll ? "all" : "open" });
+	S.crm = d;
+	const T = d.totals || {};
+	const projOpts = projectsForCompany().map((p) => `<option value="${esc(p.name)}" ${S.crmProject === p.name ? "selected" : ""}>${esc(pLabel(p))}</option>`).join("");
+	const col = (title, dt, rows, card, extra) => `<div class="crm-col"><div class="crm-h"><b>${title}</b> <span class="muted">${rows.length}${extra || ""}</span>
+		<a class="muted" data-go="${dt === "Sales Order" ? "so-new" : "new:" + dt}" data-m="${dt === "Sales Order" ? "sales" : "crm"}">+ New</a></div>
+		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`;
+	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
+	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)}</a>
+		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
+		<div class="crm-meta">${crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)} <span class="muted">${dt(r.creation)}</span></div>${mkChips("Lead", r)}</div>`;
+	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)}</a>
+		<div class="muted">${esc(r.name)}${r.sales_stage ? " · " + esc(r.sales_stage) : ""}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
+		<div class="crm-meta">${crmPill(r.status)} ${r.amount ? `<b>${money(r.amount)}</b>` : ""} ${pTag(r.project)}</div>${mkChips("Opportunity", r)}</div>`;
+	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)}</a>
+		<div class="muted">${esc(r.name)} · ${dt(r.transaction_date)}${r.valid_till ? " · valid till " + dt(r.valid_till) : ""}</div>
+		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Quotation", r)}</div>`;
+	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)}</a>
+		<div class="muted">${esc(r.name)} · ${dt(r.transaction_date)} · billed ${Math.round(r.per_billed || 0)}%</div>
+		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Sales Order", r)}</div>`;
+	showView(`<h2 class="t">CRM board</h2>
+		<div class="sub">Enquiry → opportunity → quotation → sales order. Every card has <b>+</b> buttons to make the next document; from a project or a sales order you can start a new lead, opportunity or quotation.</div>
+		<div class="bar"><select id="crm-proj"><option value="">All projects</option>${projOpts}</select>
+			<input id="crm-q" placeholder="Search name, phone, customer…" value="${esc(S.crmQ || "")}" style="max-width:260px">
+			<label class="chk"><input type="checkbox" id="crm-all" ${S.crmAll ? "checked" : ""}> Show closed / lost too</label>
+			${S.crmProject ? `<button class="btn" data-act="crm-projpage" data-p="${esc(S.crmProject)}">Open project</button>` : ""}</div>
+		${d.has_project_link ? "" : `<div class="warn">Run the Lite ERP update (deploy) once to link leads, opportunities and quotations to projects.</div>`}
+		<div class="tiles">
+			<div class="tile"><div class="l">Leads</div><div class="v">${(d.leads || []).length}</div><div class="s">enquiries to follow up</div></div>
+			<div class="tile"><div class="l">Opportunities</div><div class="v">${(d.opps || []).length}</div><div class="s">${money(T.opps)} expected</div></div>
+			<div class="tile"><div class="l">Quotations</div><div class="v">${(d.quotes || []).length}</div><div class="s">${money(T.quotes)} quoted</div></div>
+			<div class="tile"><div class="l">Sales orders</div><div class="v">${(d.orders || []).length}</div><div class="s">${money(T.orders)} ${S.crmAll ? "" : "last 12 months"}</div></div></div>
+		<div class="crm-board">${col("Leads", "Lead", d.leads || [], leadCard)}${col("Opportunities", "Opportunity", d.opps || [], oppCard)}
+			${col("Quotations", "Quotation", d.quotes || [], qCard)}${col("Sales orders", "Sales Order", d.orders || [], oCard)}</div>`);
+}
+function crmMakeFrom() {
+	S.here = crmMakeFrom; S.current = S.here;
+	setMenu("crm");
+	crumbs([["CRM", () => go("crm", "crm")], ["Make from…", null]]);
+	const kinds = Object.keys(CRM_TARGETS);
+	showView(`<h2 class="t">Make from…</h2><div class="sub">Pick what you start from, then what you want to make. The new document opens with the customer, project and items filled in.</div>
+		<div class="fm"><div class="g g3"><label>Start from<select id="mf-src">${kinds.map((k) => `<option>${esc(k)}</option>`).join("")}</select></label>
+			<label>Which one<input id="mf-name" placeholder="Type name / number" list="mf-list"><datalist id="mf-list"></datalist></label>
+			<label>Make<select id="mf-t"></select></label></div></div>
+		<div class="bar"><button class="btn pri big" data-act="mf-go">Make</button></div>`);
+	mfFill();
+}
+async function mfFill() {
+	const src = val("#mf-src") || "Lead";
+	q("#mf-t").innerHTML = CRM_TARGETS[src].map((t) => `<option value="${esc(t)}">${esc(CRM_WORD[t] || t)}</option>`).join("");
+	let opts = [];
+	if (src === "Project") opts = projectsForCompany().map((p) => [p.name, pLabel(p)]);
+	else {
+		if (!S.crm || S.crmAll) S.crm = await call("crm_board", { show: "open" });
+		const key = { Lead: "leads", Opportunity: "opps", Quotation: "quotes", "Sales Order": "orders" }[src];
+		opts = (S.crm[key] || []).map((r) => [r.name, r.customer_name || r.company_name || r.lead_name || r.party_name || r.customer || ""]);
+	}
+	q("#mf-list").innerHTML = opts.map((o) => `<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("");
+}
+async function mfGo() {
+	const src = val("#mf-src"), name = val("#mf-name"), t = val("#mf-t");
+	if (!name) { frappe.msgprint(__("Type or pick which one to start from.")); return; }
+	let r = null;
+	if (src === "Project") { const p = findProject(name); r = { name: p.name, project: p.name, customer: p.customer || "", project_name: pLabel(p) }; }
+	else {
+		const key = { Lead: "leads", Opportunity: "opps", Quotation: "quotes", "Sales Order": "orders" }[src];
+		r = ((S.crm || {})[key] || []).find((x) => x.name === name) || { name: name };
+	}
+	const fake = document.createElement("a");
+	fake.dataset.src = src; fake.dataset.n = r.name; fake.dataset.t = t; fake.dataset.p = r.project || ""; fake.dataset.ds = r.docstatus || 0;
+	fake.dataset.c = r.customer || (r.quotation_to === "Customer" || r.opportunity_from === "Customer" ? r.party_name : "") || "";
+	fake.dataset.cn = r.customer_name || r.company_name || r.lead_name || r.project_name || "";
+	crmMake(fake);
+}
+
 // ------------------------------------------------------------------ BANK
 const BANK_SHOW = [["check", "To check"], ["matched", "Matched to invoice"], ["noinv", "No invoice (remarked)"], ["all", "All entries"]];
 
@@ -2698,6 +2894,16 @@ const HELP = {
 		example: "Hosur: Billed ₹ 35 lakh, Spent ₹ 32 lakh, Billed − spent ₹ 3 lakh. The site is so far making a small profit.",
 		words: [["Received", "Money that has actually come into the bank."], ["Spent", "Money paid out for this site."]],
 		links: [["sites", "All sites"], ["cash-position", "Cash with each site"]] },
+	crm: { title: "CRM (enquiries to orders)", where: "CRM menu", color: "#7c3aed",
+		intro: "Follow every enquiry until it becomes a sales order, and link it to a project. From any lead, opportunity, quotation, project or sales order you can make the next document with one click.",
+		steps: [["New enquiry", "CRM → New lead. Fill the name, company, phone and what they need. If it is extra work for an existing project, choose the Project."],
+			["Move it forward", "On the CRM board each card has + buttons: + Opportunity, + Quotation, + Customer, + Project. The new document opens with the details already filled."],
+			["Quotation to order", "Submit the quotation, then press + Sales order on its card. The order keeps the items and the project."],
+			["From a project or order", "Open a project (Projects menu) – the “CRM for this project” box makes a new lead, opportunity, quotation, sales order, purchase order or bill for it, and lists everything already linked. Sales order cards have + Opportunity / + Quotation for extra work."],
+			["Make from…", "CRM → Make from… lets you pick any record and any next document when you know its number."]],
+		example: "Metecno asks for an extra mezzanine at CP043. Open the CP043 project, press + Quotation, add the mezzanine items and send it. When they accept, submit it and press + Sales order – the order is already on CP043.",
+		words: [["Lead", "A first enquiry, before you know it is a real chance."], ["Opportunity", "A real chance of business with an expected value."], ["Quotation", "The price you send. Submitted = final."]],
+		links: [["crm", "CRM board"], ["new:Lead", "New lead"], ["crm-make", "Make from…"]] },
 	me: { title: "My work (every employee)", where: "My work menu", color: "#c8102e",
 		intro: "Your own attendance, leave and details in one place. Lite ERP opens by itself when you log in, and around office start and end time it takes you straight to the punch page.",
 		steps: [["Punch every day", "Tap “Punch IN / OUT”. The first time, it asks you to take your face photo from the front, left and right. After that each punch takes a selfie with the time and GPS place."],
@@ -2737,7 +2943,7 @@ const HELP = {
 		words: [["Output GST", "GST you collected from customers."], ["Input credit (ITC)", "GST you paid to suppliers. It reduces the GST you have to pay."]],
 		links: [["gst", "GST to pay"]] },
 };
-const HELP_ORDER = ["me", "home", "projects", "sales", "purchase", "cash", "bank", "site", "hr", "gst"];
+const HELP_ORDER = ["me", "home", "crm", "projects", "sales", "purchase", "cash", "bank", "site", "hr", "gst"];
 const GLOSSARY = [
 	["ERP", "Software that keeps all company records – bills, money, stock, workers – in one place."],
 	["Company", "Shiv Bharat has two companies (two GST numbers). The box at the top right chooses which one you are looking at."],
@@ -2898,6 +3104,10 @@ R.addEventListener("click", async (e) => {
 	else if (a === "ol-del") { olRead(); S.ms.lines.splice(Number(el.dataset.i), 1); olRender(); }
 	else if (a === "ol-boq") olFromBoq();
 	else if (a === "p-so") viewOrderForm(findProject(el.dataset.p), "sales");
+	else if (a === "mk") { e.stopPropagation(); crmMake(el); }
+	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
+	else if (a === "crm-projpage") viewProject(el.dataset.p);
+	else if (a === "mf-go") mfGo();
 	else if (a === "p-po") viewOrderForm(findProject(el.dataset.p), "purchase");
 	else if (a === "direct-si") directSales(findProject(el.dataset.p));
 	else if (a === "ms-preset") msPreset(el.dataset.k);
@@ -3054,6 +3264,9 @@ R.addEventListener("change", (e) => {
 	else if (id === "hr-date") { if (e.target.value) viewHr(e.target.value); }
 	else if (id === "hr-from" || id === "hr-to") { const f = q("#hr-from").value, t = q("#hr-to").value; if (f && t) { S.hrP = { mode: "custom", from: f, to: t, day: (S.hrP || {}).day }; viewHr(); } }
 	else if (id === "hs-start") hsExample();
+	else if (id === "crm-proj") viewCrm(e.target.value);
+	else if (id === "crm-all") { S.crmAll = e.target.checked; viewCrm(); }
+	else if (id === "mf-src") mfFill();
 	else if (id === "ef-login") { const b = q("#ef-login-box"); if (b) b.classList.toggle("hide", !e.target.checked); }
 	else if (id === "pw-show") ["#pw1", "#pw2"].forEach((s) => { const x = q(s); if (x) x.type = e.target.checked ? "text" : "password"; });
 	else if ((id === "ef-photo" || id === "me-photo") && e.target.files && e.target.files[0]) {
@@ -3083,6 +3296,7 @@ R.addEventListener("drop", (e) => {
 });
 R.addEventListener("input", (e) => {
 	if (e.target.id === "hd-q") { hdList(); return; }
+	if (e.target.id === "crm-q") { clearTimeout(S.crmT); S.crmQ = e.target.value; S.crmT = setTimeout(() => viewCrm().then(() => { const x = q("#crm-q"); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }), 500); return; }
 	if (e.target.id === "pe-q") { peList(); return; }
 	if (e.target.classList && e.target.classList.contains("bg")) { boqInput(e.target); return; }
 	if (e.target.classList.contains("b-qty") || e.target.classList.contains("b-rate")) boqTotal();

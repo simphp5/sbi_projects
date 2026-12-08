@@ -223,6 +223,11 @@ if not frappe.get_meta("Sales Invoice").has_field("sbi_source_sales_order"):
         "insert_after": "sbi_source_sales_order", "read_only": 1, "hidden": 1, "no_copy": 1})
 if not frappe.get_meta("Sales Invoice").has_field("sbi_stage"):
     ORDER_FIELDS.append({"dt": "Sales Invoice", "fieldname": "sbi_stage", "label": "Stage / Milestone", "fieldtype": "Data", "insert_after": "project"})
+# CRM: leads, opportunities and quotations can belong to a project (extra work, change orders, repeat orders)
+for pair in [["Lead", "company_name"], ["Opportunity", "party_name"], ["Quotation", "party_name"]]:
+    ORDER_FIELDS.append({"dt": pair[0], "fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project",
+        "insert_after": pair[1], "in_standard_filter": 1, "search_index": 1,
+        "description": "Fill when this enquiry is for an existing project (extra work, change order)."})
 for f in ORDER_FIELDS:
     cf_name = f["dt"] + "-" + f["fieldname"]
     if frappe.db.exists("Custom Field", cf_name):

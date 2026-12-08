@@ -8,7 +8,7 @@ sql = frappe.db.sql
 
 allowed = ("System Manager", "Accounts Manager", "Accounts User", "Business Owner")
 hr_roles = ("HR Manager", "HR User")
-ROLE_AREAS = {"HR Manager": ["hr", "requests"], "HR User": ["hr", "requests"], "Sales User": ["sales"], "Sales Manager": ["sales"],
+ROLE_AREAS = {"HR Manager": ["hr", "requests"], "HR User": ["hr", "requests"], "Sales User": ["sales", "crm"], "Sales Manager": ["sales", "crm"],
     "Purchase User": ["purchase"], "Purchase Manager": ["purchase"], "Projects User": ["projects", "site"], "Projects Manager": ["projects", "site"]}
 ok = user == "Administrator"
 hr_ok = False
@@ -24,7 +24,7 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
         if ar not in AREAS:
             AREAS.append(ar)
 if ok:
-    AREAS = ["projects", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
+    AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
 ME = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"},
     ["name", "employee_name", "company", "image", "designation", "department"], as_dict=1) if user != "Guest" else None
 if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
@@ -35,6 +35,7 @@ AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
+    "crm": ["crm_board"],
     "sales": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales"],
     "purchase": ["orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "purchase_stages", "boq_pending"],
     "projects": ["projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
@@ -2108,6 +2109,93 @@ if act == "req_action":
         frappe.throw("Unknown request type.")
     out = {"ok": 1}
     done = True
+
+# ================================================================== CRM: leads -> opportunities -> quotations -> orders, linked to projects
+if act == "crm_board":
+    cproj = fd.get("project") or ""
+    cq = (fd.get("q") or "").strip()
+    copen = fd.get("show") != "all"
+    likeq = "%" + cq + "%"
+    has_lp = frappe.get_meta("Lead").has_field("sbi_project")
+    has_op = frappe.get_meta("Opportunity").has_field("sbi_project")
+    has_qp = frappe.get_meta("Quotation").has_field("sbi_project")
+    # leads
+    w = ["1=1"]
+    args = []
+    if copen:
+        w.append("status not in ('Converted', 'Do Not Contact', 'Opportunity', 'Quotation')")
+    if cproj:
+        w.append("ifnull(sbi_project, '') = %s" if has_lp else "1=0")
+        if has_lp:
+            args.append(cproj)
+    if cq:
+        w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
+        args = args + [likeq, likeq, likeq, likeq]
+    out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, ifnull(source, '') source,
+        ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
+        ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user from `tabLead`
+        where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
+    # opportunities
+    w = ["1=1"]
+    args = []
+    if copen:
+        w.append("status in ('Open', 'Replied', 'Quotation')")
+    if cproj:
+        w.append("ifnull(sbi_project, '') = %s" if has_op else "1=0")
+        if has_op:
+            args.append(cproj)
+    if cq:
+        w.append("(ifnull(customer_name, '') like %s or party_name like %s or ifnull(title, '') like %s or name like %s)")
+        args = args + [likeq, likeq, likeq, likeq]
+    out["opps"] = sql("""select name, opportunity_from, party_name, ifnull(customer_name, ifnull(title, '')) customer_name, status,
+        ifnull(opportunity_amount, 0) amount, ifnull(sales_stage, '') sales_stage, expected_closing, transaction_date, company, """ +
+        ("ifnull(sbi_project, '')" if has_op else "''") + """ project from `tabOpportunity` where docstatus < 2 and """ + " and ".join(w) +
+        " order by modified desc limit 80", tuple(args), as_dict=1)
+    # quotations
+    w = ["docstatus < 2"]
+    args = []
+    if copen:
+        w.append("status in ('Draft', 'Open', 'Replied', 'Partially Ordered')")
+    if cproj:
+        w.append("ifnull(sbi_project, '') = %s" if has_qp else "1=0")
+        if has_qp:
+            args.append(cproj)
+    if cq:
+        w.append("(ifnull(customer_name, '') like %s or party_name like %s or name like %s)")
+        args = args + [likeq, likeq, likeq]
+    out["quotes"] = sql("""select name, quotation_to, party_name, ifnull(customer_name, '') customer_name, status, docstatus, grand_total,
+        transaction_date, valid_till, company, """ + ("ifnull(sbi_project, '')" if has_qp else "''") + """ project from `tabQuotation` where """ +
+        " and ".join(w) + " order by modified desc limit 80", tuple(args), as_dict=1)
+    # orders (won)
+    w = ["docstatus < 2"]
+    args = []
+    if copen:
+        w.append("transaction_date >= %s")
+        args.append(frappe.utils.add_months(frappe.utils.nowdate(), -12))
+    if cproj:
+        w.append("ifnull(project, '') = %s")
+        args.append(cproj)
+    if cq:
+        w.append("(ifnull(customer_name, '') like %s or customer like %s or name like %s)")
+        args = args + [likeq, likeq, likeq]
+    out["orders"] = sql("""select name, customer, ifnull(customer_name, '') customer_name, status, docstatus, grand_total, transaction_date,
+        ifnull(project, '') project, company, per_billed from `tabSales Order` where """ + " and ".join(w) + " order by transaction_date desc limit 80",
+        tuple(args), as_dict=1)
+    pv = 0.0
+    for o in out["opps"]:
+        pv = pv + frappe.utils.flt(o.amount)
+    qv = 0.0
+    for o in out["quotes"]:
+        qv = qv + frappe.utils.flt(o.grand_total)
+    ov = 0.0
+    for o in out["orders"]:
+        ov = ov + frappe.utils.flt(o.grand_total)
+    out["totals"] = {"opps": pv, "quotes": qv, "orders": ov}
+    out["has_project_link"] = 1 if (has_lp and has_op and has_qp) else 0
+    if cproj:
+        out["project"] = frappe.db.get_value("Project", cproj, ["name", "project_name", "customer", "company"], as_dict=1)
+    done = True
+
 
 if not done:
     frappe.throw("Unknown action: " + str(act))
