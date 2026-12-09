@@ -40,7 +40,7 @@
     const-string v4, "application/json"
     invoke-virtual {v2, v3, v4}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
     const-string v3, "User-Agent"
-    const-string v4, "SBIOfficeApp/1.2"
+    const-string v4, "SBIOfficeApp/1.3"
     invoke-virtual {v2, v3, v4}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
     invoke-virtual {v2}, Ljava/net/HttpURLConnection;->getResponseCode()I
     move-result v3

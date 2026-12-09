@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.2.apk";
+	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.3.apk", LATEST_APP = "1.3";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -534,7 +534,7 @@
 	// app update / test notification (punch page and team page)
 	function appBanner() {
 		let h = "";
-		if (NATIVE && APP_VER < "1.2") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.2:</b> punch reminders and attendance alerts ring with sound even when the app is closed. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener">Update</a></div>`;
+		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> reminders and attendance alerts ring with sound; the app checks GPS and notifications when it opens. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
 		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
@@ -1030,7 +1030,46 @@
 		try { const r = await call("month", { back: S.back }); S.month = r.month_view || { days: [] }; } catch (e) { S.month = { days: [] }; toast(e.message); }
 		render();
 	}
+	// ---- when the app opens: 1) a newer app? (phone notification that opens the download) 2) notifications and GPS allowed?
+	function appIssues() {
+		const out = [];
+		if (!NATIVE) return out;
+		if (APP_VER < LATEST_APP) out.push({ k: "upd", t: "New SBI Office app " + LATEST_APP + " is ready", d: "Download it and install it over this one. Your login stays.", b: "Download update", a: "dlapk" });
+		if (typeof NATIVE.notifEnabled === "function") {
+			let n = true, lp = true, lo = true;
+			try { n = NATIVE.notifEnabled(); lp = NATIVE.locPerm(); lo = NATIVE.locOn(); } catch (e) { /* ignore */ }
+			if (!n) out.push({ k: "notif", t: "Notifications are off", d: "Punch reminders and attendance alerts cannot ring on this phone.", b: "Turn on notifications", a: "set-notif" });
+			if (!lp) out.push({ k: "locp", t: "Location is not allowed for SBI Office", d: "The app needs your location to punch IN / OUT.", b: "Allow location", a: "ask-perm" });
+			else if (!lo) out.push({ k: "locon", t: "GPS / Location is switched off", d: "Switch on Location so the punch can find the office.", b: "Turn on GPS", a: "set-loc" });
+		} else if (S.gpsErr && /blocked/i.test(S.gpsErr)) {
+			out.push({ k: "locp", t: "Location is blocked", d: "Open phone Settings → Apps → SBI Office → Permissions → Location → Allow.", b: "", a: "" });
+		}
+		return out;
+	}
+	function appCheck() {
+		if (!NATIVE) return;
+		if (APP_VER < LATEST_APP) {
+			let last = 0;
+			try { last = Number(localStorage.getItem("sbo-upd-note") || 0); } catch (e) { /* ignore */ }
+			if (Date.now() - last > 6 * 3600 * 1000) {
+				try { localStorage.setItem("sbo-upd-note", String(Date.now())); } catch (e) { /* ignore */ }
+				try {
+					if (typeof NATIVE.notifyLink === "function") NATIVE.notifyLink("SBI Office update " + LATEST_APP, "Tap here to download the new app, then open the downloaded file and install it.", APK_EXT);
+					else NATIVE.notify("SBI Office update " + LATEST_APP + " is ready", "Open SBI Office and tap Download update.");
+				} catch (e) { /* ignore */ }
+			}
+		}
+		const list = appIssues().filter((x) => !(S.later || {})[x.k]);
+		let ov = $("#sbo-check");
+		if (!list.length) { if (ov) { ov.remove(); toast("All set: notifications and GPS are on.", "ok"); } return; }
+		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-check"; ov.className = "sbo-check"; document.body.appendChild(ov); }
+		ov.innerHTML = `<div class="sbo-card"><h3>Before you start</h3>
+			${list.map((x) => `<div class="sbo-chk ${x.k === "upd" ? "upd" : ""}"><b>${x.k === "upd" ? "📲" : "⚠️"} ${esc(x.t)}</b><div class="sbo-mut">${esc(x.d)}</div>
+				${x.a === "dlapk" ? `<a class="sbo-btn pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">${esc(x.b)}</a>` : x.a ? `<button class="sbo-btn pri" data-a="${x.a}">${esc(x.b)}</button>` : ""}</div>`).join("")}
+			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-later">Later</button></div></div>`;
+	}
 	async function load() {
+		appCheck();
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";
@@ -1050,7 +1089,7 @@
 
 	document.addEventListener("click", async (ev) => {
 		const el = ev.target.closest("[data-a]");
-		if (!el || !el.closest(".sbo, .sbo-cam")) return;
+		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check")) return;
 		const a = el.dataset.a;
 		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); }
 		else if (a === "open") {
@@ -1073,6 +1112,19 @@
 		}
 		else if (a === "notify") askNotify();
 		else if (a === "pushtest") pushTest(el);
+		else if (a === "dlapk") {
+			// the app opens the download in Chrome (the in-app page cannot save files)
+			if (NATIVE && typeof NATIVE.openUrl === "function") { ev.preventDefault(); NATIVE.openUrl(APK_EXT); }
+			toast("Downloading the app… When it finishes, open the file and tap Install (allow “Install unknown apps” for Chrome if asked).", "info");
+		}
+		else if (a === "set-notif") { try { NATIVE.openSettings("notif"); } catch (e) { /* ignore */ } }
+		else if (a === "set-loc") { try { NATIVE.openSettings("loc"); } catch (e) { /* ignore */ } }
+		else if (a === "ask-perm") {
+			try { NATIVE.askPerms(); } catch (e) { /* ignore */ }
+			// asked before and "don't ask again": no dialog comes, so open the app's settings page
+			setTimeout(() => { try { if (!NATIVE.locPerm()) NATIVE.openSettings("app"); } catch (e) { /* ignore */ } }, 2500);
+		}
+		else if (a === "chk-later") { S.later = {}; appIssues().forEach((x) => { S.later[x.k] = 1; }); const ov = $("#sbo-check"); if (ov) ov.remove(); }
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
 		else if (a === "golite") { try { sessionStorage.setItem("sbi_lite_go", el.dataset.k); } catch (e) { /* ignore */ } location.href = "/desk/lite-erp"; }
 		else if (a === "hol-add") holAction("holiday_add", { date: ($("#sbo-hol-d") || {}).value, description: (($("#sbo-hol-n") || {}).value || "").trim() });

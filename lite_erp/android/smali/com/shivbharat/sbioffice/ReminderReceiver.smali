@@ -130,3 +130,104 @@
         0x1f4
     .end array-data
 .end method
+
+.method public static showLink(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+    .registers 15
+    const-string v0, "notification"
+    invoke-virtual {p0, v0}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, Landroid/app/NotificationManager;
+
+    new-instance v1, Landroid/app/NotificationChannel;
+    const-string v2, "punch_alarm"
+    const-string v3, "Punch reminders (alarm sound)"
+    const/4 v4, 0x4
+    invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
+
+    new-instance v5, Landroid/media/AudioAttributes$Builder;
+    invoke-direct {v5}, Landroid/media/AudioAttributes$Builder;-><init>()V
+    const/4 v6, 0x4
+    invoke-virtual {v5, v6}, Landroid/media/AudioAttributes$Builder;->setUsage(I)Landroid/media/AudioAttributes$Builder;
+    move-result-object v5
+    invoke-virtual {v5, v6}, Landroid/media/AudioAttributes$Builder;->setContentType(I)Landroid/media/AudioAttributes$Builder;
+    move-result-object v5
+    invoke-virtual {v5}, Landroid/media/AudioAttributes$Builder;->build()Landroid/media/AudioAttributes;
+    move-result-object v5
+    const/4 v6, 0x4
+    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    move-result-object v7
+    if-nez v7, :have_sound
+    const/4 v6, 0x2
+    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    move-result-object v7
+    :have_sound
+    invoke-virtual {v1, v7, v5}, Landroid/app/NotificationChannel;->setSound(Landroid/net/Uri;Landroid/media/AudioAttributes;)V
+    const/4 v6, 0x1
+    invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->enableVibration(Z)V
+    const/4 v6, 0x4
+    new-array v6, v6, [J
+    fill-array-data v6, :vib_pattern
+    invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->setVibrationPattern([J)V
+    invoke-virtual {v0, v1}, Landroid/app/NotificationManager;->createNotificationChannel(Landroid/app/NotificationChannel;)V
+
+    new-instance v1, Landroid/content/Intent;
+    const-string v3, "android.intent.action.VIEW"
+    invoke-static {p4}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v8
+    invoke-direct {v1, v3, v8}, Landroid/content/Intent;-><init>(Ljava/lang/String;Landroid/net/Uri;)V
+    const/high16 v3, 0x10000000
+    invoke-virtual {v1, v3}, Landroid/content/Intent;->setFlags(I)Landroid/content/Intent;
+    const/16 v3, 0x55
+    const/high16 v4, 0xc000000
+    invoke-static {p0, v3, v1, v4}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    move-result-object v1
+
+    new-instance v3, Landroid/app/Notification$Builder;
+    invoke-direct {v3, p0, v2}, Landroid/app/Notification$Builder;-><init>(Landroid/content/Context;Ljava/lang/String;)V
+
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v4
+    const-string v5, "ic_notify"
+    const-string v2, "drawable"
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v4, v5, v2, v0}, Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I
+    move-result v4
+    if-nez v4, :have_icon
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+    move-result-object v4
+    iget v4, v4, Landroid/content/pm/ApplicationInfo;->icon:I
+    :have_icon
+    invoke-virtual {v3, v4}, Landroid/app/Notification$Builder;->setSmallIcon(I)Landroid/app/Notification$Builder;
+    const v4, -0x37efd2
+    invoke-virtual {v3, v4}, Landroid/app/Notification$Builder;->setColor(I)Landroid/app/Notification$Builder;
+    invoke-virtual {v3, p2}, Landroid/app/Notification$Builder;->setContentTitle(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;
+    invoke-virtual {v3, p3}, Landroid/app/Notification$Builder;->setContentText(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;
+    const/4 v4, 0x1
+    invoke-virtual {v3, v4}, Landroid/app/Notification$Builder;->setAutoCancel(Z)Landroid/app/Notification$Builder;
+    invoke-virtual {v3, v1}, Landroid/app/Notification$Builder;->setContentIntent(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;
+    const-string v5, "alarm"
+    invoke-virtual {v3, v5}, Landroid/app/Notification$Builder;->setCategory(Ljava/lang/String;)Landroid/app/Notification$Builder;
+    new-instance v5, Landroid/app/Notification$BigTextStyle;
+    invoke-direct {v5}, Landroid/app/Notification$BigTextStyle;-><init>()V
+    invoke-virtual {v5, p3}, Landroid/app/Notification$BigTextStyle;->bigText(Ljava/lang/CharSequence;)Landroid/app/Notification$BigTextStyle;
+    move-result-object v5
+    invoke-virtual {v3, v5}, Landroid/app/Notification$Builder;->setStyle(Landroid/app/Notification$Style;)Landroid/app/Notification$Builder;
+    invoke-virtual {v3}, Landroid/app/Notification$Builder;->build()Landroid/app/Notification;
+    move-result-object v4
+
+    const-string v0, "notification"
+    invoke-virtual {p0, v0}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, Landroid/app/NotificationManager;
+    invoke-virtual {v0, p1, v4}, Landroid/app/NotificationManager;->notify(ILandroid/app/Notification;)V
+    return-void
+
+    :vib_pattern
+    .array-data 8
+        0x0
+        0x1f4
+        0xfa
+        0x1f4
+    .end array-data
+.end method

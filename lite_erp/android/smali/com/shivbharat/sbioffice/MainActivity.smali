@@ -3,6 +3,8 @@
 
 .field private web:Landroid/webkit/WebView;
 
+.field public static inst:Lcom/shivbharat/sbioffice/MainActivity;
+
 .method public constructor <init>()V
     .registers 1
     invoke-direct {p0}, Landroid/app/Activity;-><init>()V
@@ -13,6 +15,7 @@
     .registers 9
 
     invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V
+    sput-object p0, Lcom/shivbharat/sbioffice/MainActivity;->inst:Lcom/shivbharat/sbioffice/MainActivity;
 
     invoke-virtual {p0}, Lcom/shivbharat/sbioffice/MainActivity;->getWindow()Landroid/view/Window;
     move-result-object v0
@@ -38,7 +41,7 @@
     new-instance v5, Ljava/lang/StringBuilder;
     invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
     invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    const-string v4, " SBIOfficeApp/1.0"
+    const-string v4, " SBIOfficeApp/1.3"
     invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v4
