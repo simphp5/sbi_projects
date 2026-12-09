@@ -5052,15 +5052,20 @@ async function reportWidths(doctype) {
 			const dtb = lv.datatable;
 			dtb.getColumns().forEach((c, i) => {
 				const want = REPORT_WIDTHS[c.id];
-				if (want && Number(c.width || 0) < want) dtb.columnmanager.setColumnWidth(i, want);
+				if (!want) return;
+				const col = dtb.getColumn(i);
+				if (col && Number(col.width || 0) < want) col.width = want;
+				dtb.columnmanager.setColumnHeaderWidth(i);
+				dtb.columnmanager.setColumnWidth(i, Math.max(want, Number(col && col.width) || 0));
 			});
 		} catch (e) { /* ignore */ }
 	};
-	apply();
+	const later = () => [100, 600, 1500].forEach((ms) => setTimeout(apply, ms));
+	later();
 	if (!lv.__lx_w) {
 		lv.__lx_w = true;
 		const orig = lv.render.bind(lv);
-		lv.render = function () { const r = orig.apply(null, arguments); setTimeout(apply, 50); return r; };
+		lv.render = function () { const r = orig.apply(null, arguments); later(); return r; };
 	}
 }
 
