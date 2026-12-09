@@ -4392,7 +4392,11 @@ table.ldlog tr.pend td { background: #fffbeb; }
 table.ldw .w-area_sqft { min-width: 100px; }
 table.ldw .w-length, table.ldw .w-width, table.ldw .w-height { min-width: 70px; }
 table.ldlog td:first-child { white-space: nowrap; }
-.crm-card .t .cid { font-weight: 500; color: var(--text-muted); font-size: 12.5px; white-space: nowrap; }'''
+.crm-card .t .cid { font-weight: 500; color: var(--text-muted); font-size: 12.5px; white-space: nowrap; }
+.crm-h .srt { margin-left: 6px; padding: 1px 7px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; text-decoration: none; }
+.crm-h .srt.on { background: var(--sb-red, #c8102e); border-color: var(--sb-red, #c8102e); color: #fff; }
+.crm-h .srt + a { margin-left: auto; }
+.mk .mkc.ren { color: var(--text-muted); }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -4953,8 +4957,8 @@ const FILE_CSS = `.fpick .fgrid{display:grid;grid-template-columns:repeat(2,minm
 	.fgrp{margin-bottom:10px}.fgh{font-weight:600;margin-bottom:4px}.frow{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid #eef0f3}.frow a{cursor:pointer}
 	.frow>a:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fcatsel{font-size:12px;padding:2px 4px}.fpo{margin-bottom:8px}`;
 
-async function docRename() {
-	const d = frameDoc();
+async function docRename(dt0, name0, after) {
+	const d = dt0 ? [dt0, name0] : frameDoc();
 	if (!d) return frappe.msgprint(__("Open a saved document first."));
 	const o = await call("doc_print_opts", { doctype: d[0], name: d[1] });
 	if (!Number(o.can_rename)) return frappe.msgprint(__("You cannot rename this {0}.", [__(d[0])]));
@@ -4973,6 +4977,7 @@ async function docRename() {
 			frappe.dom.unfreeze();
 			dlg.hide();
 			frappe.show_alert({ message: __("{0} renamed to {1}", [d[1], r.name]), indicator: "green" }, 6);
+			if (after) return after(r.name);
 			const last = S.crumbs.slice(0, -1);
 			frameForm(d[0], r.name, last);
 		} catch (e) { frappe.dom.unfreeze(); dlg.enable_primary_action(); }
@@ -7859,7 +7864,8 @@ const CRM_TARGETS = {
 };
 const CRM_WORD = { "Sales Order": "Sales order", "Sales Invoice": "Bill", "Purchase Order": "Purchase order" };
 function mkChips(dt, r) {
-	return `<div class="mk">${CRM_TARGETS[dt].filter((t) => !(t === "Project" && r.project)).map((t) => `<a class="mkc" data-act="mk" data-src="${esc(dt)}" data-n="${esc(r.name)}" data-t="${esc(t)}"
+	const ren = ["Lead", "Opportunity", "Quotation", "Sales Order"].indexOf(dt) >= 0 ? `<a class="mkc ren" data-act="crm-ren" data-dt="${esc(dt)}" data-name="${esc(r.name)}" title="Rename the ID">✎ Rename ID</a>` : "";
+	return `<div class="mk">${ren}${CRM_TARGETS[dt].filter((t) => !(t === "Project" && r.project)).map((t) => `<a class="mkc" data-act="mk" data-src="${esc(dt)}" data-n="${esc(r.name)}" data-t="${esc(t)}"
 		data-p="${esc(r.project || "")}" data-c="${esc(r.customer || (r.quotation_to === "Customer" || r.opportunity_from === "Customer" ? r.party_name : "") || "")}"
 		data-cn="${esc(r.customer_name || r.company_name || r.lead_name || r.project_name || "")}" data-ds="${r.docstatus || 0}">+ ${esc(CRM_WORD[t] || t)}</a>`).join("")}</div>`;
 }
@@ -8071,6 +8077,22 @@ async function leadSave(btn) {
 		viewLead(r.name);
 	} catch (e) { btn.disabled = false; }
 }
+// CRM board: sort a column by ID (natural order: CRM-A9 before CRM-A10); none → lowest first → highest first → none
+function crmSortOf(dt) {
+	if (!S.crmSort) { try { S.crmSort = JSON.parse(localStorage.getItem("lx-crm-sort") || "{}"); } catch (e) { S.crmSort = {}; } }
+	return S.crmSort[dt] || "";
+}
+function crmSorted(rows, so) {
+	if (!so) return rows;
+	const c = rows.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: "base" }));
+	return so === "desc" ? c.reverse() : c;
+}
+function crmSortToggle(dt) {
+	const cur = crmSortOf(dt);
+	S.crmSort[dt] = cur === "" ? "asc" : cur === "asc" ? "desc" : "";
+	try { localStorage.setItem("lx-crm-sort", JSON.stringify(S.crmSort)); } catch (e) { /* ignore */ }
+	viewCrm();
+}
 function crmPill(st) {
 	const g = /Converted|Ordered|Completed|To Bill|Interested|Quotation|Opportunity/.test(st), r = /Lost|Cancelled|Expired|Do Not|Closed/.test(st);
 	return `<span class="pill ${g ? "green" : r ? "red" : "orange"}">${esc(st || "")}</span>`;
@@ -8086,9 +8108,10 @@ async function viewCrm(project) {
 	S.crm = d;
 	const T = d.totals || {};
 	const projOpts = projectsForCompany().map((p) => `<option value="${esc(p.name)}" ${S.crmProject === p.name ? "selected" : ""}>${esc(pLabel(p))}</option>`).join("");
-	const col = (title, dt, rows, card, extra) => `<div class="crm-col"><div class="crm-h"><b>${title}</b> <span class="muted">${rows.length}${extra || ""}</span>
+	const col = (title, dt, rows, card, extra) => { const so = crmSortOf(dt); rows = crmSorted(rows, so); return `<div class="crm-col"><div class="crm-h"><b>${title}</b> <span class="muted">${rows.length}${extra || ""}</span>
+		<a class="srt ${so ? "on" : ""}" data-act="crm-sort" data-dt="${esc(dt)}" title="${so === "asc" ? "Sorted by ID: lowest first – click for highest first" : so === "desc" ? "Sorted by ID: highest first – click for the normal order" : "Sort by ID"}">${so === "asc" ? "ID ↑" : so === "desc" ? "ID ↓" : "⇅"}</a>
 		<a class="muted" data-go="${dt === "Sales Order" ? "so-new" : "new:" + dt}" data-m="${dt === "Sales Order" ? "sales" : "crm"}">+ New</a></div>
-		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`;
+		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`; };
 	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
 	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">/ ${esc(r.name)}</span></a>
 		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
@@ -9185,6 +9208,8 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pc-cancel") partyCard(S.pcard, false);
 	else if (a === "pc-save") partyCardSave(el);
 	else if (a === "crm-proj") { e.stopPropagation(); viewCrm(el.dataset.p); }
+	else if (a === "crm-sort") crmSortToggle(el.dataset.dt);
+	else if (a === "crm-ren") { e.stopPropagation(); docRename(el.dataset.dt, el.dataset.name, () => viewCrm()); }
 	else if (a === "crm-projpage") viewProject(el.dataset.p);
 	else if (a === "mf-go") mfGo();
 	else if (a === "p-po") viewOrderForm(findProject(el.dataset.p), "purchase");

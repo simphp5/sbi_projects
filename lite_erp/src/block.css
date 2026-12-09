@@ -650,3 +650,7 @@ table.ldw .w-area_sqft { min-width: 100px; }
 table.ldw .w-length, table.ldw .w-width, table.ldw .w-height { min-width: 70px; }
 table.ldlog td:first-child { white-space: nowrap; }
 .crm-card .t .cid { font-weight: 500; color: var(--text-muted); font-size: 12.5px; white-space: nowrap; }
+.crm-h .srt { margin-left: 6px; padding: 1px 7px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; text-decoration: none; }
+.crm-h .srt.on { background: var(--sb-red, #c8102e); border-color: var(--sb-red, #c8102e); color: #fff; }
+.crm-h .srt + a { margin-left: auto; }
+.mk .mkc.ren { color: var(--text-muted); }
