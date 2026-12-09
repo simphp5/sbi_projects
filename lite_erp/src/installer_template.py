@@ -292,6 +292,8 @@ for lf in [
     {"fieldname": "sbi_structures", "label": "Buildings / structures", "fieldtype": "Table", "options": LS_DT, "insert_after": "sbi_total_sqft"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# SBI Office app 1.2: a notification is rung on the phone once
+ORDER_FIELDS.append({"dt": "Notification Log", "fieldname": "sbi_pushed", "label": "Sent to the SBI Office app", "fieldtype": "Check", "read_only": 1, "hidden": 1, "no_copy": 1})
 # milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)
 ORDER_FIELDS.append({"dt": "Sales Order", "fieldname": "sbi_ms_pending", "label": "Milestones pending (Lite ERP)", "fieldtype": "Long Text",
     "insert_after": "payment_schedule", "hidden": 1, "allow_on_submit": 1, "no_copy": 1, "print_hide": 1})
@@ -859,8 +861,8 @@ for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFF
     fdoc.insert(ignore_permissions=True)
     log("file saved: " + fdoc.file_url)
 
-# Android app (APK) for staff to download: /files/SBI-Office-v1.1.apk (v1.1: alarm sound, exact time)
-APK_NAME = "SBI-Office-v1.1.apk"
+# Android app (APK) for staff to download: /files/SBI-Office-v1.2.apk (1.1: alarm sound, exact time; 1.2: notifications from the server, owner / HR attendance summary)
+APK_NAME = "SBI-Office-v1.2.apk"
 if frappe.get_all("File", filters={"file_url": "/files/" + APK_NAME}, pluck="name"):
     log("android app kept: /files/" + APK_NAME)
 else:

@@ -38,6 +38,30 @@ for k in ("in_time", "out_time"):
     OFF[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
 PLUS = frappe.get_meta("Employee Checkin").has_field("sbi_within")
 
+# ---- phone app (1.2+): every few minutes the app asks for new SBI Office notifications and rings them with the alarm sound
+PUSH_OUT = None
+if act == "push_test":
+    if True:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": user, "from_user": "Administrator", "type": "Alert",
+            "subject": "SBI Office test. Notifications with sound are working on this phone.",
+            "email_content": "Test from SBI Office. <a href='/sbi_office'>Open SBI Office</a>"}).insert(ignore_permissions=True)
+if act == "push_test":
+    PUSH_OUT = {"ok": 1}
+if act == "push":
+    pushed_col = frappe.get_meta("Notification Log").has_field("sbi_pushed")
+    since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-3)
+    rows = frappe.db.sql("""select name, subject from `tabNotification Log` where for_user=%s and creation >= %s and from_user='Administrator'
+        and type='Alert' and ifnull(email_content, '') like '%%sbi_office%%' """ + ("and ifnull(sbi_pushed, 0) = 0" if pushed_col else "and `read` = 0") + """
+        order by creation limit 4""", (user, since), as_dict=1)
+    items = []
+    for r in rows:
+        subj = frappe.utils.strip_html(r.subject or "")
+        cut = subj.find(". ")
+        items.append({"t": (subj[:cut] if cut > 0 else "SBI Office")[:120], "b": (subj[cut + 2:] if cut > 0 else subj)[:500]})
+        frappe.db.set_value("Notification Log", r.name, "sbi_pushed" if pushed_col else "read", 1, update_modified=False)
+    hr_now = frappe.utils.now_datetime().hour
+    PUSH_OUT = {"n": items, "next": 300 if (hr_now >= 6 and hr_now < 21) else 1800}
+
 ecols = ["name", "employee_name", "designation", "department", "company", "image"]
 if frappe.get_meta("Employee").has_field("sbi_punch_anywhere"):
     ecols.append("sbi_punch_anywhere")
@@ -573,4 +597,4 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
         t["last_out"] = str(t.last_out or "")[11:16]
     out["team"] = team
 
-frappe.response["message"] = out
+frappe.response["message"] = PUSH_OUT if PUSH_OUT is not None else out

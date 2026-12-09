@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.1.apk";
+	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.2.apk";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -256,8 +256,21 @@
 		return outL;
 	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
+	// app 1.2+: the phone asks the office server every few minutes and rings new reminders / attendance news itself
+	const PUSH = NATIVE && APP_VER >= "1.2" && typeof NATIVE.startPush === "function";
 	function nativeSchedule() {
-		// Android app: real phone alarms that ring even when the app is closed
+		if (PUSH) {
+			// the server sends the punch reminders now: old phone alarms are cleared so nothing rings twice
+			if (!S.pushOn) {
+				S.pushOn = true;
+				const keys = ["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"];
+				for (let n = 1; n <= LATE_MAX; n++) { keys.push("LATE" + n + "-today"); keys.push("LATE" + n + "-next"); }
+				keys.forEach((k) => { try { NATIVE.cancel(k); } catch (e) { /* ignore */ } });
+			}
+			try { NATIVE.startPush(); } catch (e) { /* ignore */ }
+			return;
+		}
+		// Android app 1.0 / 1.1: real phone alarms that ring even when the app is closed
 		if (!NATIVE || !S.d || !S.d.employee || S.asEmp) return;
 		const o = S.d.office || {}, rem = Number(o.reminder || 0) || 15;
 		const keys = ["IN-today", "OUT-today", "IN-next", "LATE-today", "LATE-next"];
@@ -310,7 +323,7 @@
 		try { new Notification(t.title, opt); } catch (e) { toast(t.title + " – " + t.body, "info"); }
 	}
 	function remTick() {
-		if (S.asEmp) return;
+		if (S.asEmp || PUSH) return;
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			const due = t.when.getTime();
@@ -371,7 +384,7 @@
 		if (!NATIVE && "Notification" in window && Notification.permission === "default" && Number(o.reminder))
 			h += `<div class="sbo-banner info">🔔 Get a reminder ${o.reminder} min before office time.<button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
-		if (NATIVE && APP_VER < "1.1") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.1:</b> punch reminders ring with an alarm sound on time. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener">Update</a></div>`;
+		h += appBanner();
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
 			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave or working outside, tell HR here.</div>
 			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
@@ -518,10 +531,26 @@
 		a.href = URL.createObjectURL(blob); a.download = "SBI-attendance-" + R.from + "-to-" + R.to + ".csv";
 		document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 	}
+	// app update / test notification (punch page and team page)
+	function appBanner() {
+		let h = "";
+		if (NATIVE && APP_VER < "1.2") h += `<div class="sbo-banner warn">📲 <span><b>New app version 1.2:</b> punch reminders and attendance alerts ring with sound even when the app is closed. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener">Update</a></div>`;
+		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
+		return h;
+	}
+	async function pushTest(btn) {
+		btn.disabled = true;
+		try {
+			await call("push_test");
+			try { NATIVE.startPush(); } catch (e) { /* ignore */ }
+			toast("Test sent. The phone should ring in a few seconds. If nothing comes, allow notifications for SBI Office in the phone settings.", "ok");
+		} catch (e) { toast(e.message || "Could not send the test."); }
+		setTimeout(() => { btn.disabled = false; }, 8000);
+	}
 	function viewTeam() {
 		const d = S.d, o = d.office || {}, team = d.team || [];
 		const inn = team.filter((t) => t.last_type === "IN").length;
-		let h = `<div class="sbo-card"><h3>Team today <span class="sbo-mut">${inn} in · ${team.filter((t) => t.punches).length}/${team.length} punched</span></h3>
+		let h = appBanner() + `<div class="sbo-card"><h3>Team today <span class="sbo-mut">${inn} in · ${team.filter((t) => t.punches).length}/${team.length} punched</span></h3>
 			<table class="sbo-tbl"><thead><tr><th>Name</th><th>In</th><th>Out</th><th>Status</th></tr></thead><tbody>
 			${team.map((t) => `<tr data-a="pick" data-e="${esc(t.employee)}" style="cursor:pointer"><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
@@ -1043,6 +1072,7 @@
 			try { const r = await call("reset_face"); S.d.employee = Object.assign(S.d.employee || {}, r.employee || {}); render(); toast("Face photos cleared.", "ok"); } catch (e) { toast(e.message); }
 		}
 		else if (a === "notify") askNotify();
+		else if (a === "pushtest") pushTest(el);
 		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
 		else if (a === "golite") { try { sessionStorage.setItem("sbi_lite_go", el.dataset.k); } catch (e) { /* ignore */ } location.href = "/desk/lite-erp"; }
 		else if (a === "hol-add") holAction("holiday_add", { date: ($("#sbo-hol-d") || {}).value, description: (($("#sbo-hol-n") || {}).value || "").trim() });
