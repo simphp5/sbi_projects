@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
+	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -323,7 +323,7 @@
 		try { new Notification(t.title, opt); } catch (e) { toast(t.title + " – " + t.body, "info"); }
 	}
 	function remTick() {
-		if (S.asEmp || PUSH) return;
+		if (S.asEmp || PUSH || (WEBPUSH && webPushOn())) return;
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			const due = t.when.getTime();
@@ -335,12 +335,62 @@
 			}
 		});
 	}
+	// ---- web push: iPhone (SBI Office added to the Home Screen, iOS 16.4+) and phone / computer browsers
+	const WEBPUSH = !window.SBIApp && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+	const b64 = (s) => { const p = "=".repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+	async function swReady() {
+		const reg = swReg || (await navigator.serviceWorker.getRegistration("/files/")) || (await navigator.serviceWorker.register(SW, { scope: "/files/" }));
+		swReg = reg;
+		if (!reg.active) {
+			await new Promise((res) => {
+				const w = reg.installing || reg.waiting;
+				if (!w) return res();
+				w.addEventListener("statechange", () => { if (w.state === "activated") res(); });
+				setTimeout(res, 8000);
+			});
+		}
+		return reg;
+	}
+	async function webPushSubscribe(quiet) {
+		if (!WEBPUSH) return false;
+		if (Notification.permission !== "granted") return false;
+		try {
+			const kr = await fetch("/api/method/sbi_projects.api.webpush.vapid_key", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
+			const key = kr && kr.message && kr.message.key;
+			if (!key) { if (!quiet) toast("Phone notifications need the latest server update (Frappe Cloud → Update Now). Ask the admin.", "warn"); return false; }
+			const reg = await swReady();
+			let sub = await reg.pushManager.getSubscription();
+			if (sub && localStorage.getItem("sbo-wp-key") && localStorage.getItem("sbo-wp-key") !== key) { try { await sub.unsubscribe(); } catch (e) { /* ignore */ } sub = null; }
+			if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+			const tk = await token();
+			const r = await fetch("/api/method/sbi_projects.api.webpush.subscribe", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": tk, Accept: "application/json" },
+				body: JSON.stringify({ sub: JSON.stringify(sub), user_agent: (navigator.userAgent || "").slice(0, 140) }) }).then((x) => x.json());
+			if (!r.message || !r.message.ok) throw new Error("not saved");
+			try { localStorage.setItem("sbo-wp-key", key); localStorage.setItem("sbo-wp-on", "1"); } catch (e) { /* ignore */ }
+			return true;
+		} catch (e) {
+			if (!quiet) toast("Could not turn on notifications: " + (e.message || e), "warn");
+			return false;
+		}
+	}
+	function webPushOn() { try { return localStorage.getItem("sbo-wp-on") === "1" && Notification.permission === "granted"; } catch (e) { return false; } }
 	async function askNotify() {
 		if (!("Notification" in window)) { toast("This browser cannot show notifications.", "warn"); return; }
+		if (IOS && !STANDALONE) { toast("On iPhone: first add SBI Office to the Home Screen (Safari → Share → Add to Home Screen), open it from there, then turn on notifications.", "warn"); return; }
 		const p = await Notification.requestPermission();
-		if (p === "granted") { toast("Reminders are on. You will get a reminder before office time.", "ok"); notify({ key: "test", title: "SBI Office reminders are on", body: "You will be reminded before punch IN and punch OUT." }); }
+		if (p === "granted") {
+			const ok = await webPushSubscribe(false);
+			toast(ok ? "Notifications are on. Reminders and alerts come even when SBI Office is closed." : "Reminders are on while SBI Office is open.", "ok");
+			if (ok) { try { await call("push_test"); } catch (e) { /* ignore */ } }
+		} else toast("Notifications were not allowed. On iPhone: Settings → Notifications → SBI Office → Allow.", "warn");
 		render();
 	}
+	// a tapped web notification while the app is open: go to the punch / report
+	if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (ev) => {
+		const u = ev.data && ev.data.sboGo;
+		if (u && u.indexOf("#") > 0) { location.hash = u.slice(u.indexOf("#")); }
+	});
 
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
@@ -381,8 +431,9 @@
 		const firstIn = logs.find((l) => l.log_type === "IN");
 		const lastOut = logs.filter((l) => l.log_type === "OUT").pop();
 		let h = picker();
-		if (!NATIVE && "Notification" in window && Notification.permission === "default" && Number(o.reminder))
-			h += `<div class="sbo-banner info">🔔 Get a reminder ${o.reminder} min before office time.<button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
+		if (!NATIVE && "Notification" in window && !(IOS && !STANDALONE) && (Notification.permission === "default" || (WEBPUSH && Notification.permission === "granted" && !webPushOn())))
+			h += `<div class="sbo-banner info">🔔 <span>Get punch reminders and alerts on this ${IOS ? "iPhone" : "phone"}, even when SBI Office is closed.</span><button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
+		if (IOS && !STANDALONE) h += `<div class="sbo-banner warn">🔔 <span><b>iPhone notifications:</b> add SBI Office to the Home Screen first (Safari → Share → Add to Home Screen). Open it from the Home Screen and tap <b>Turn on</b> for notifications.</span></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
 		h += appBanner();
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
@@ -535,14 +586,14 @@
 	function appBanner() {
 		let h = "";
 		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
-		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
+		if (PUSH || (WEBPUSH && webPushOn())) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
 	async function pushTest(btn) {
 		btn.disabled = true;
 		try {
 			await call("push_test");
-			try { NATIVE.startPush(); } catch (e) { /* ignore */ }
+			try { if (NATIVE) NATIVE.startPush(); } catch (e) { /* ignore */ }
 			toast("Test sent. The phone should ring in a few seconds. If nothing comes, allow notifications for SBI Office in the phone settings.", "ok");
 		} catch (e) { toast(e.message || "Could not send the test."); }
 		setTimeout(() => { btn.disabled = false; }, 8000);
@@ -586,7 +637,7 @@
 					<li>Log in with the user id and password.</li>
 					<li>Tap <b>Share</b> (□↑) at the bottom → <b>Add to Home Screen</b> → <b>Add</b>.</li>
 					<li>Open <b>SBI Office</b> from the Home Screen and allow <b>Location</b> and <b>Camera</b> when asked.</li></ol>
-				<div class="sbo-mut">On iPhone the punch reminder shows only while the app is open; staff should keep the office time in mind or set a phone alarm.</div></div>`;
+				<div class="sbo-mut">Notifications (iOS 16.4 or newer): after opening SBI Office from the Home Screen, tap <b>Turn on</b> in the 🔔 box and <b>Allow</b>. Reminders and attendance alerts then come even when the app is closed.</div></div>`;
 		return h;
 	}
 	function render() {
@@ -1070,6 +1121,7 @@
 	}
 	async function load() {
 		appCheck();
+		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";

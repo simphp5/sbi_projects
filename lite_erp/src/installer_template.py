@@ -46,6 +46,28 @@ OFFICE_APK = '__OFFICE_APK__'
 ICON_180 = '__ICON_180__'
 ICON_192 = '__ICON_192__'
 ICON_512 = '__ICON_512__'
+OFFICE_SW2 = """// SBI Office service worker: web push (iPhone Home Screen app and browsers) and opening the right page
+self.addEventListener("install", function (e) { self.skipWaiting(); });
+self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
+self.addEventListener("push", function (e) {
+  var d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (x) { d = { b: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(d.t || "SBI Office", {
+    body: d.b || "", icon: "/files/sbi_office_icon_192.png", badge: "/files/sbi_office_icon_192.png",
+    tag: "sbo-" + Date.now(), renotify: true, requireInteraction: true, vibrate: [400, 150, 400, 150, 400],
+    data: { url: d.u || "/sbi_office" } }));
+});
+self.addEventListener("notificationclick", function (e) {
+  e.notification.close();
+  var url = (e.notification.data && e.notification.data.url) || "/sbi_office";
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (cs) {
+    for (var i = 0; i < cs.length; i++) {
+      if (cs[i].url.indexOf("/sbi_office") >= 0 && "focus" in cs[i]) { cs[i].postMessage({ sboGo: url }); return cs[i].focus(); }
+    }
+    return self.clients.openWindow(url);
+  }));
+});
+"""
 OFFICE_SW = """self.addEventListener("install", function (e) { self.skipWaiting(); });
 self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
 self.addEventListener("notificationclick", function (e) {
@@ -448,6 +470,29 @@ for pp in PROPS:
         frappe.get_doc({"doctype": "Property Setter", "doctype_or_field": "DocField", "doc_type": pp[0], "field_name": pp[1],
             "property": pp[2], "property_type": pp[4], "value": pp[3]}).insert(ignore_permissions=True)
     log("property set: " + psn)
+
+# web push (iPhone Home Screen app / browsers): the site's key pair and each browser's subscription
+if not frappe.db.exists("DocType", "SBI Push Settings"):
+    frappe.get_doc({"doctype": "DocType", "name": "SBI Push Settings", "module": module, "custom": 1, "issingle": 1,
+        "fields": [
+            {"fieldname": "vapid_public", "label": "Public key (VAPID)", "fieldtype": "Data", "read_only": 1},
+            {"fieldname": "vapid_private", "label": "Private key (VAPID)", "fieldtype": "Password", "read_only": 1},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "write": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: SBI Push Settings")
+if not frappe.db.exists("DocType", "SBI Push Subscription"):
+    frappe.get_doc({"doctype": "DocType", "name": "SBI Push Subscription", "module": module, "custom": 1, "autoname": "hash",
+        "fields": [
+            {"fieldname": "user", "label": "User", "fieldtype": "Link", "options": "User", "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+            {"fieldname": "user_agent", "label": "Phone / browser", "fieldtype": "Data", "in_list_view": 1},
+            {"fieldname": "last_sent", "label": "Last sent", "fieldtype": "Datetime", "read_only": 1, "in_list_view": 1},
+            {"fieldname": "last_error", "label": "Last error", "fieldtype": "Data", "read_only": 1},
+            {"fieldname": "endpoint", "label": "Endpoint", "fieldtype": "Small Text", "reqd": 1},
+            {"fieldname": "p256dh", "label": "Key", "fieldtype": "Data"},
+            {"fieldname": "auth", "label": "Auth", "fieldtype": "Data"},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 1, "report": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: SBI Push Subscription")
 
 # employee detail changes waiting for HR
 CR_DT = "SBI Employee Change Request"
@@ -868,9 +913,14 @@ MANIFEST = '{"name": "SBI Office - Staff Attendance", "short_name": "SBI Office"
     '"display": "standalone", "orientation": "portrait", "background_color": "#f3f4f6", "theme_color": "#c8102e", ' + \
     '"description": "Punch IN / OUT with selfie and GPS", "icons": [{"src": "/files/sbi_office_icon_192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, ' + \
     '{"src": "/files/sbi_office_icon_512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}'
-for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFFICE_SW]]:
+for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFFICE_SW], ["sbi_office_sw2.js", OFFICE_SW2]]:
     furl = "/files/" + pair[0]
     old = frappe.get_all("File", filters={"file_url": furl}, pluck="name")
+    if old and pair[0] == "sbi_office_sw2.js" and frappe.get_doc("File", old[0]).get_content() != pair[1]:
+        # the service worker changed: replace the file
+        for n in old:
+            frappe.delete_doc("File", n, ignore_permissions=True)
+        old = []
     if old:
         log("file kept: " + furl)
         continue

@@ -10419,7 +10419,7 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
+	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -10741,7 +10741,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		try { new Notification(t.title, opt); } catch (e) { toast(t.title + " – " + t.body, "info"); }
 	}
 	function remTick() {
-		if (S.asEmp || PUSH) return;
+		if (S.asEmp || PUSH || (WEBPUSH && webPushOn())) return;
 		const now = Date.now();
 		remTargets().forEach((t) => {
 			const due = t.when.getTime();
@@ -10753,12 +10753,62 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			}
 		});
 	}
+	// ---- web push: iPhone (SBI Office added to the Home Screen, iOS 16.4+) and phone / computer browsers
+	const WEBPUSH = !window.SBIApp && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+	const b64 = (s) => { const p = "=".repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+	async function swReady() {
+		const reg = swReg || (await navigator.serviceWorker.getRegistration("/files/")) || (await navigator.serviceWorker.register(SW, { scope: "/files/" }));
+		swReg = reg;
+		if (!reg.active) {
+			await new Promise((res) => {
+				const w = reg.installing || reg.waiting;
+				if (!w) return res();
+				w.addEventListener("statechange", () => { if (w.state === "activated") res(); });
+				setTimeout(res, 8000);
+			});
+		}
+		return reg;
+	}
+	async function webPushSubscribe(quiet) {
+		if (!WEBPUSH) return false;
+		if (Notification.permission !== "granted") return false;
+		try {
+			const kr = await fetch("/api/method/sbi_projects.api.webpush.vapid_key", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
+			const key = kr && kr.message && kr.message.key;
+			if (!key) { if (!quiet) toast("Phone notifications need the latest server update (Frappe Cloud → Update Now). Ask the admin.", "warn"); return false; }
+			const reg = await swReady();
+			let sub = await reg.pushManager.getSubscription();
+			if (sub && localStorage.getItem("sbo-wp-key") && localStorage.getItem("sbo-wp-key") !== key) { try { await sub.unsubscribe(); } catch (e) { /* ignore */ } sub = null; }
+			if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+			const tk = await token();
+			const r = await fetch("/api/method/sbi_projects.api.webpush.subscribe", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": tk, Accept: "application/json" },
+				body: JSON.stringify({ sub: JSON.stringify(sub), user_agent: (navigator.userAgent || "").slice(0, 140) }) }).then((x) => x.json());
+			if (!r.message || !r.message.ok) throw new Error("not saved");
+			try { localStorage.setItem("sbo-wp-key", key); localStorage.setItem("sbo-wp-on", "1"); } catch (e) { /* ignore */ }
+			return true;
+		} catch (e) {
+			if (!quiet) toast("Could not turn on notifications: " + (e.message || e), "warn");
+			return false;
+		}
+	}
+	function webPushOn() { try { return localStorage.getItem("sbo-wp-on") === "1" && Notification.permission === "granted"; } catch (e) { return false; } }
 	async function askNotify() {
 		if (!("Notification" in window)) { toast("This browser cannot show notifications.", "warn"); return; }
+		if (IOS && !STANDALONE) { toast("On iPhone: first add SBI Office to the Home Screen (Safari → Share → Add to Home Screen), open it from there, then turn on notifications.", "warn"); return; }
 		const p = await Notification.requestPermission();
-		if (p === "granted") { toast("Reminders are on. You will get a reminder before office time.", "ok"); notify({ key: "test", title: "SBI Office reminders are on", body: "You will be reminded before punch IN and punch OUT." }); }
+		if (p === "granted") {
+			const ok = await webPushSubscribe(false);
+			toast(ok ? "Notifications are on. Reminders and alerts come even when SBI Office is closed." : "Reminders are on while SBI Office is open.", "ok");
+			if (ok) { try { await call("push_test"); } catch (e) { /* ignore */ } }
+		} else toast("Notifications were not allowed. On iPhone: Settings → Notifications → SBI Office → Allow.", "warn");
 		render();
 	}
+	// a tapped web notification while the app is open: go to the punch / report
+	if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (ev) => {
+		const u = ev.data && ev.data.sboGo;
+		if (u && u.indexOf("#") > 0) { location.hash = u.slice(u.indexOf("#")); }
+	});
 
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
@@ -10799,8 +10849,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const firstIn = logs.find((l) => l.log_type === "IN");
 		const lastOut = logs.filter((l) => l.log_type === "OUT").pop();
 		let h = picker();
-		if (!NATIVE && "Notification" in window && Notification.permission === "default" && Number(o.reminder))
-			h += `<div class="sbo-banner info">🔔 Get a reminder ${o.reminder} min before office time.<button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
+		if (!NATIVE && "Notification" in window && !(IOS && !STANDALONE) && (Notification.permission === "default" || (WEBPUSH && Notification.permission === "granted" && !webPushOn())))
+			h += `<div class="sbo-banner info">🔔 <span>Get punch reminders and alerts on this ${IOS ? "iPhone" : "phone"}, even when SBI Office is closed.</span><button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
+		if (IOS && !STANDALONE) h += `<div class="sbo-banner warn">🔔 <span><b>iPhone notifications:</b> add SBI Office to the Home Screen first (Safari → Share → Add to Home Screen). Open it from the Home Screen and tap <b>Turn on</b> for notifications.</span></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
 		h += appBanner();
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
@@ -10953,14 +11004,14 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	function appBanner() {
 		let h = "";
 		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
-		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
+		if (PUSH || (WEBPUSH && webPushOn())) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
 	async function pushTest(btn) {
 		btn.disabled = true;
 		try {
 			await call("push_test");
-			try { NATIVE.startPush(); } catch (e) { /* ignore */ }
+			try { if (NATIVE) NATIVE.startPush(); } catch (e) { /* ignore */ }
 			toast("Test sent. The phone should ring in a few seconds. If nothing comes, allow notifications for SBI Office in the phone settings.", "ok");
 		} catch (e) { toast(e.message || "Could not send the test."); }
 		setTimeout(() => { btn.disabled = false; }, 8000);
@@ -11004,7 +11055,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 					<li>Log in with the user id and password.</li>
 					<li>Tap <b>Share</b> (□↑) at the bottom → <b>Add to Home Screen</b> → <b>Add</b>.</li>
 					<li>Open <b>SBI Office</b> from the Home Screen and allow <b>Location</b> and <b>Camera</b> when asked.</li></ol>
-				<div class="sbo-mut">On iPhone the punch reminder shows only while the app is open; staff should keep the office time in mind or set a phone alarm.</div></div>`;
+				<div class="sbo-mut">Notifications (iOS 16.4 or newer): after opening SBI Office from the Home Screen, tap <b>Turn on</b> in the 🔔 box and <b>Allow</b>. Reminders and attendance alerts then come even when the app is closed.</div></div>`;
 		return h;
 	}
 	function render() {
@@ -11488,6 +11539,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	async function load() {
 		appCheck();
+		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";
@@ -11889,6 +11941,28 @@ ICON_512 = (
     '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'
 )
+OFFICE_SW2 = """// SBI Office service worker: web push (iPhone Home Screen app and browsers) and opening the right page
+self.addEventListener("install", function (e) { self.skipWaiting(); });
+self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
+self.addEventListener("push", function (e) {
+  var d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (x) { d = { b: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(d.t || "SBI Office", {
+    body: d.b || "", icon: "/files/sbi_office_icon_192.png", badge: "/files/sbi_office_icon_192.png",
+    tag: "sbo-" + Date.now(), renotify: true, requireInteraction: true, vibrate: [400, 150, 400, 150, 400],
+    data: { url: d.u || "/sbi_office" } }));
+});
+self.addEventListener("notificationclick", function (e) {
+  e.notification.close();
+  var url = (e.notification.data && e.notification.data.url) || "/sbi_office";
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (cs) {
+    for (var i = 0; i < cs.length; i++) {
+      if (cs[i].url.indexOf("/sbi_office") >= 0 && "focus" in cs[i]) { cs[i].postMessage({ sboGo: url }); return cs[i].focus(); }
+    }
+    return self.clients.openWindow(url);
+  }));
+});
+"""
 OFFICE_SW = """self.addEventListener("install", function (e) { self.skipWaiting(); });
 self.addEventListener("activate", function (e) { e.waitUntil(self.clients.claim()); });
 self.addEventListener("notificationclick", function (e) {
@@ -12291,6 +12365,29 @@ for pp in PROPS:
         frappe.get_doc({"doctype": "Property Setter", "doctype_or_field": "DocField", "doc_type": pp[0], "field_name": pp[1],
             "property": pp[2], "property_type": pp[4], "value": pp[3]}).insert(ignore_permissions=True)
     log("property set: " + psn)
+
+# web push (iPhone Home Screen app / browsers): the site's key pair and each browser's subscription
+if not frappe.db.exists("DocType", "SBI Push Settings"):
+    frappe.get_doc({"doctype": "DocType", "name": "SBI Push Settings", "module": module, "custom": 1, "issingle": 1,
+        "fields": [
+            {"fieldname": "vapid_public", "label": "Public key (VAPID)", "fieldtype": "Data", "read_only": 1},
+            {"fieldname": "vapid_private", "label": "Private key (VAPID)", "fieldtype": "Password", "read_only": 1},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "write": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: SBI Push Settings")
+if not frappe.db.exists("DocType", "SBI Push Subscription"):
+    frappe.get_doc({"doctype": "DocType", "name": "SBI Push Subscription", "module": module, "custom": 1, "autoname": "hash",
+        "fields": [
+            {"fieldname": "user", "label": "User", "fieldtype": "Link", "options": "User", "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+            {"fieldname": "user_agent", "label": "Phone / browser", "fieldtype": "Data", "in_list_view": 1},
+            {"fieldname": "last_sent", "label": "Last sent", "fieldtype": "Datetime", "read_only": 1, "in_list_view": 1},
+            {"fieldname": "last_error", "label": "Last error", "fieldtype": "Data", "read_only": 1},
+            {"fieldname": "endpoint", "label": "Endpoint", "fieldtype": "Small Text", "reqd": 1},
+            {"fieldname": "p256dh", "label": "Key", "fieldtype": "Data"},
+            {"fieldname": "auth", "label": "Auth", "fieldtype": "Data"},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 1, "report": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: SBI Push Subscription")
 
 # employee detail changes waiting for HR
 CR_DT = "SBI Employee Change Request"
@@ -12711,9 +12808,14 @@ MANIFEST = '{"name": "SBI Office - Staff Attendance", "short_name": "SBI Office"
     '"display": "standalone", "orientation": "portrait", "background_color": "#f3f4f6", "theme_color": "#c8102e", ' + \
     '"description": "Punch IN / OUT with selfie and GPS", "icons": [{"src": "/files/sbi_office_icon_192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, ' + \
     '{"src": "/files/sbi_office_icon_512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}'
-for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFFICE_SW]]:
+for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFFICE_SW], ["sbi_office_sw2.js", OFFICE_SW2]]:
     furl = "/files/" + pair[0]
     old = frappe.get_all("File", filters={"file_url": furl}, pluck="name")
+    if old and pair[0] == "sbi_office_sw2.js" and frappe.get_doc("File", old[0]).get_content() != pair[1]:
+        # the service worker changed: replace the file
+        for n in old:
+            frappe.delete_doc("File", n, ignore_permissions=True)
+        old = []
     if old:
         log("file kept: " + furl)
         continue

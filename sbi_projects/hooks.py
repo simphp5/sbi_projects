@@ -62,6 +62,8 @@ doc_events = {
         "validate": "sbi_projects.sbi_projects.so_fetch.sync_from_sales_order",
     },
     "Lead": {"validate": "sbi_projects.sbi_projects.lead_hooks.validate_lead"},
+    # SBI Office reminders / attendance alerts also go to iPhone (Home Screen app) and browsers as web push
+    "Notification Log": {"after_insert": "sbi_projects.api.webpush.on_notification_log"},
     "Opportunity": {"validate": "sbi_projects.sbi_projects.crm_hooks.pull_enquiry_to_opportunity"},
 }
 # ------------------------------------------------------------------
