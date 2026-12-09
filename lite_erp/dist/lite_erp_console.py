@@ -9616,13 +9616,18 @@ if act == "push":
     since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-3)
     rows = frappe.db.sql("""select name, subject from `tabNotification Log` where for_user=%s and creation >= %s and from_user='Administrator'
         and type='Alert' and ifnull(email_content, '') like '%%sbi_office%%' """ + ("and ifnull(sbi_pushed, 0) = 0" if pushed_col else "and `read` = 0") + """
-        order by creation limit 4""", (user, since), as_dict=1)
+        order by creation desc limit 20""", (user, since), as_dict=1)
     items = []
+    # ring the newest two; older ones that were waiting (phone off, no internet) are only marked as sent
     for r in rows:
-        subj = frappe.utils.strip_html(r.subject or "")
-        cut = subj.find(". ")
-        items.append({"t": (subj[:cut] if cut > 0 else "SBI Office")[:120], "b": (subj[cut + 2:] if cut > 0 else subj)[:500]})
+        if len(items) < 2:
+            subj = frappe.utils.strip_html(r.subject or "")
+            cut = subj.find(". ")
+            items.append({"t": (subj[:cut] if cut > 0 else "SBI Office")[:120], "b": (subj[cut + 2:] if cut > 0 else subj)[:500]})
         frappe.db.set_value("Notification Log", r.name, "sbi_pushed" if pushed_col else "read", 1, update_modified=False)
+    if rows:
+        frappe.db.commit()   # the app asks with GET: save the "sent" marks
+    items.reverse()
     hr_now = frappe.utils.now_datetime().hour
     PUSH_OUT = {"n": items, "next": 300 if (hr_now >= 6 and hr_now < 21) else 1800}
 
