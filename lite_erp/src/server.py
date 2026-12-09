@@ -3470,6 +3470,8 @@ if act == "req_action":
 # ================================================================== CRM: leads -> opportunities -> quotations -> orders, linked to projects
 # ================================================================== CRM lead form: customer, status, construction work, activity log, created by
 LEAD_TYPES = ["Civil", "PEB", "Civil + PEB", "Others"]
+LEAD_EXTRA = ["sbi_project_title", "sbi_enquiry_date", "sbi_old_ref_no", "sbi_contact2_name", "sbi_contact2_mobile", "sbi_ref_type", "sbi_ref_name", "sbi_ref_mobile", "sbi_architect_name", "sbi_architect_mobile", "sbi_architect_email", "sbi_lead_remarks"]
+LEAD_REF_TYPES = ["Reference / friend", "BNI", "SEO / Website", "Google / Social media", "Existing customer", "Architect / Consultant", "Direct / Walk-in", "Phone call", "Other"]
 
 def lead_user_info(u):
     if not u:
@@ -3484,7 +3486,7 @@ if act == "lead_get":
     lmeta = frappe.get_meta("Lead")
     out = {"stages": frappe.get_all("Lead Stage", filters={"is_active": 1}, fields=["name", "indicator_color", "is_lost", "is_converted"], order_by="sequence asc") if frappe.db.exists("DocType", "Lead Stage") else [],
         "acts": frappe.get_all("Lead Activity Type", filters={"is_active": 1}, pluck="name", order_by="sequence asc") if frappe.db.exists("DocType", "Lead Activity Type") else [],
-        "types": LEAD_TYPES, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
+        "types": LEAD_TYPES, "ref_types": LEAD_REF_TYPES, "has_extra": 1 if lmeta.has_field("sbi_ref_type") else 0, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
         "me": lead_user_info(frappe.session.user),
         "users": frappe.db.sql("""select u.name, u.full_name from `tabUser` u where u.enabled = 1 and u.user_type = 'System User'
             and u.name not in ('Administrator', 'Guest') order by u.full_name""", as_dict=1)}
@@ -3493,7 +3495,7 @@ if act == "lead_get":
         d = frappe.get_doc("Lead", ln)
         L = {"name": d.name, "status": d.status, "creation": str(d.creation), "modified": str(d.modified)}
         for k in ["company_name", "first_name", "mobile_no", "phone", "email_id", "job_title", "city", "sbi_project", "sbi_lead_stage", "sbi_lost_reason",
-            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"]:
+            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"] + LEAD_EXTRA:
             L[k] = d.get(k) if lmeta.has_field(k) else ""
         L["structures"] = []
         for r in (d.get("sbi_structures") or []):
@@ -3534,9 +3536,15 @@ if act == "lead_save":
     d.company_name = org
     d.first_name = person or org
     d.last_name = ""
-    for k in ["mobile_no", "phone", "email_id", "job_title", "city"]:
+    for k in ["mobile_no", "phone", "email_id", "job_title", "city"] + LEAD_EXTRA:
         if lmeta.has_field(k):
-            d.set(k, (data.get(k) or "").strip())
+            v = data.get(k)
+            if k == "sbi_enquiry_date":
+                d.set(k, v or None)
+            elif k == "sbi_ref_type":
+                d.set(k, v if v in LEAD_REF_TYPES else "")
+            else:
+                d.set(k, (v or "").strip())
     if data.get("lead_owner"):
         d.lead_owner = data.get("lead_owner")
     if lmeta.has_field("sbi_project"):
@@ -3608,8 +3616,12 @@ if act == "crm_board":
         if has_lp:
             args.append(cproj)
     if cq:
-        w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
-        args = args + [likeq, likeq, likeq, likeq]
+        if frappe.get_meta("Lead").has_field("sbi_old_ref_no"):
+            w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s or ifnull(sbi_old_ref_no, '') like %s or ifnull(sbi_project_title, '') like %s)")
+            args = args + [likeq, likeq, likeq, likeq, likeq, likeq]
+        else:
+            w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
+            args = args + [likeq, likeq, likeq, likeq]
     if cfy_f and cfy_t:
         w.append("date(creation) between %s and %s")
         args = args + [cfy_f, cfy_t]
@@ -3619,7 +3631,8 @@ if act == "crm_board":
         ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
         ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user, owner,
         """ + ("ifnull(sbi_lead_stage, '') stage, sbi_next_followup next_followup," if lmeta.has_field("sbi_lead_stage") else "'' stage, null next_followup,") +
-        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") + """ from `tabLead`
+        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") +
+        (", ifnull(sbi_ref_type, '') ref_type, ifnull(sbi_ref_name, '') ref_name, ifnull(sbi_project_title, '') project_title" if lmeta.has_field("sbi_ref_type") else ", '' ref_type, '' ref_name, '' project_title") + """ from `tabLead`
         where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
     # opportunities
     w = ["1=1"]

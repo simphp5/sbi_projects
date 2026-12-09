@@ -3496,6 +3496,8 @@ if act == "req_action":
 # ================================================================== CRM: leads -> opportunities -> quotations -> orders, linked to projects
 # ================================================================== CRM lead form: customer, status, construction work, activity log, created by
 LEAD_TYPES = ["Civil", "PEB", "Civil + PEB", "Others"]
+LEAD_EXTRA = ["sbi_project_title", "sbi_enquiry_date", "sbi_old_ref_no", "sbi_contact2_name", "sbi_contact2_mobile", "sbi_ref_type", "sbi_ref_name", "sbi_ref_mobile", "sbi_architect_name", "sbi_architect_mobile", "sbi_architect_email", "sbi_lead_remarks"]
+LEAD_REF_TYPES = ["Reference / friend", "BNI", "SEO / Website", "Google / Social media", "Existing customer", "Architect / Consultant", "Direct / Walk-in", "Phone call", "Other"]
 
 def lead_user_info(u):
     if not u:
@@ -3510,7 +3512,7 @@ if act == "lead_get":
     lmeta = frappe.get_meta("Lead")
     out = {"stages": frappe.get_all("Lead Stage", filters={"is_active": 1}, fields=["name", "indicator_color", "is_lost", "is_converted"], order_by="sequence asc") if frappe.db.exists("DocType", "Lead Stage") else [],
         "acts": frappe.get_all("Lead Activity Type", filters={"is_active": 1}, pluck="name", order_by="sequence asc") if frappe.db.exists("DocType", "Lead Activity Type") else [],
-        "types": LEAD_TYPES, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
+        "types": LEAD_TYPES, "ref_types": LEAD_REF_TYPES, "has_extra": 1 if lmeta.has_field("sbi_ref_type") else 0, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
         "me": lead_user_info(frappe.session.user),
         "users": frappe.db.sql("""select u.name, u.full_name from `tabUser` u where u.enabled = 1 and u.user_type = 'System User'
             and u.name not in ('Administrator', 'Guest') order by u.full_name""", as_dict=1)}
@@ -3519,7 +3521,7 @@ if act == "lead_get":
         d = frappe.get_doc("Lead", ln)
         L = {"name": d.name, "status": d.status, "creation": str(d.creation), "modified": str(d.modified)}
         for k in ["company_name", "first_name", "mobile_no", "phone", "email_id", "job_title", "city", "sbi_project", "sbi_lead_stage", "sbi_lost_reason",
-            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"]:
+            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"] + LEAD_EXTRA:
             L[k] = d.get(k) if lmeta.has_field(k) else ""
         L["structures"] = []
         for r in (d.get("sbi_structures") or []):
@@ -3560,9 +3562,15 @@ if act == "lead_save":
     d.company_name = org
     d.first_name = person or org
     d.last_name = ""
-    for k in ["mobile_no", "phone", "email_id", "job_title", "city"]:
+    for k in ["mobile_no", "phone", "email_id", "job_title", "city"] + LEAD_EXTRA:
         if lmeta.has_field(k):
-            d.set(k, (data.get(k) or "").strip())
+            v = data.get(k)
+            if k == "sbi_enquiry_date":
+                d.set(k, v or None)
+            elif k == "sbi_ref_type":
+                d.set(k, v if v in LEAD_REF_TYPES else "")
+            else:
+                d.set(k, (v or "").strip())
     if data.get("lead_owner"):
         d.lead_owner = data.get("lead_owner")
     if lmeta.has_field("sbi_project"):
@@ -3634,8 +3642,12 @@ if act == "crm_board":
         if has_lp:
             args.append(cproj)
     if cq:
-        w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
-        args = args + [likeq, likeq, likeq, likeq]
+        if frappe.get_meta("Lead").has_field("sbi_old_ref_no"):
+            w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s or ifnull(sbi_old_ref_no, '') like %s or ifnull(sbi_project_title, '') like %s)")
+            args = args + [likeq, likeq, likeq, likeq, likeq, likeq]
+        else:
+            w.append("(lead_name like %s or ifnull(company_name, '') like %s or ifnull(mobile_no, '') like %s or name like %s)")
+            args = args + [likeq, likeq, likeq, likeq]
     if cfy_f and cfy_t:
         w.append("date(creation) between %s and %s")
         args = args + [cfy_f, cfy_t]
@@ -3645,7 +3657,8 @@ if act == "crm_board":
         ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
         ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user, owner,
         """ + ("ifnull(sbi_lead_stage, '') stage, sbi_next_followup next_followup," if lmeta.has_field("sbi_lead_stage") else "'' stage, null next_followup,") +
-        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") + """ from `tabLead`
+        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") +
+        (", ifnull(sbi_ref_type, '') ref_type, ifnull(sbi_ref_name, '') ref_name, ifnull(sbi_project_title, '') project_title" if lmeta.has_field("sbi_ref_type") else ", '' ref_type, '' ref_name, '' project_title") + """ from `tabLead`
         where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
     # opportunities
     w = ["1=1"]
@@ -4392,7 +4405,10 @@ table.ldlog tr.pend td { background: #fffbeb; }
 table.ldw .w-area_sqft { min-width: 100px; }
 table.ldw .w-length, table.ldw .w-width, table.ldw .w-height { min-width: 70px; }
 table.ldlog td:first-child { white-space: nowrap; }
-.crm-card .t .cid { font-weight: 500; color: var(--text-muted); font-size: 12.5px; white-space: nowrap; }
+.crm-card .t { display: flex !important; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.crm-card .t .cid, h2.ldh .cid { flex: none; font-weight: 600; background: #2563eb; color: #fff; border-radius: 6px; padding: 1px 8px; font-size: 11.5px; white-space: nowrap; line-height: 1.6; }
+h2.ldh { display: flex; align-items: center; gap: 10px; }
+h2.ldh .cid { margin-left: auto; font-size: 13px; padding: 3px 10px; }
 .crm-h .srt { margin-left: 6px; padding: 1px 7px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; text-decoration: none; }
 .crm-h .srt.on { background: var(--sb-red, #c8102e); border-color: var(--sb-red, #c8102e); color: #fff; }
 .crm-h .srt + a { margin-left: auto; }
@@ -7953,7 +7969,7 @@ async function viewLead(name, preset) {
 	S.lead = { d: d, L: L, newActs: [] };
 	const projOpts = projectsForCompany().map((p) => `<option value="${esc(p.name)}" ${L.sbi_project === p.name ? "selected" : ""}>${esc(pLabel(p))}</option>`).join("");
 	const C = L.created_by || {};
-	showView(`<h2 class="t">${name ? esc(L.company_name || L.first_name || name) : "New lead"} ${name ? `<span class="muted small">${esc(name)} · ${esc(L.status || "")}</span>` : ""}</h2>
+	showView(`<h2 class="t ldh">${name ? esc(L.company_name || L.first_name || name) : "New lead"} ${name ? `<span class="muted small">${esc(L.status || "")}</span><span class="cid">${esc(name)}</span>` : ""}</h2>
 		<div class="fm lead">
 			<h3 class="lsec">1 · Customer</h3>
 			<div class="g g3">
@@ -7964,6 +7980,10 @@ async function viewLead(name, preset) {
 				<label>Mobile no. 2<input id="ld-mob2" type="tel" value="${esc(L.phone || "")}"></label>
 				<label>Email id<input id="ld-email" type="email" value="${esc(L.email_id || "")}"></label>
 				<label>City / site location<input id="ld-city" value="${esc(L.city || "")}"></label>
+				${d.has_extra ? `<label>Project / enquiry name<input id="ld-ptitle" value="${esc(L.sbi_project_title || "")}" placeholder="e.g. Warehouse at Oragadam"></label>
+				<label>Enquiry date<input id="ld-edate" type="date" value="${esc(L.sbi_enquiry_date || (name ? "" : frappe.datetime.get_today()))}"></label>
+				<label>Second contact person<input id="ld-c2name" value="${esc(L.sbi_contact2_name || "")}"></label>
+				<label>Second contact mobile<input id="ld-c2mob" type="tel" value="${esc(L.sbi_contact2_mobile || "")}"></label>` : ""}
 				<label>Project (if already made)<select id="ld-proj"><option value="">—</option>${projOpts}</select></label>
 			</div>
 			<h3 class="lsec">2 · Status of the lead</h3>
@@ -7975,7 +7995,18 @@ async function viewLead(name, preset) {
 			${d.has_work ? `<div id="ld-work"></div>` : `<div class="warn">Run the Lite ERP update once to add the construction details to leads.</div>`}
 			<h3 class="lsec">4 · Activity log</h3>
 			<div id="ld-acts"></div>
-			<h3 class="lsec">5 · Created by (SBI)</h3>
+			${d.has_extra ? `<h3 class="lsec">5 · Reference and other details</h3>
+			<div class="g g3">
+				<label>Lead came through<select id="ld-rtype"><option value="">—</option>${(d.ref_types || []).map((t) => `<option ${L.sbi_ref_type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+				<label>Referred by (name)<input id="ld-rname" value="${esc(L.sbi_ref_name || "")}" placeholder="Who gave this lead"></label>
+				<label>Referrer mobile<input id="ld-rmob" type="tel" value="${esc(L.sbi_ref_mobile || "")}"></label>
+				<label>Architect / consultant<input id="ld-arch" value="${esc(L.sbi_architect_name || "")}"></label>
+				<label>Architect mobile<input id="ld-archmob" type="tel" value="${esc(L.sbi_architect_mobile || "")}"></label>
+				<label>Architect email<input id="ld-archmail" type="email" value="${esc(L.sbi_architect_email || "")}"></label>
+				<label>Old enquiry / project ID<input id="ld-oldid" value="${esc(L.sbi_old_ref_no || "")}" placeholder="e.g. EQ001-23/24 or CRN-A0145"></label>
+				<label class="span2">Remarks<textarea id="ld-rem" rows="2" placeholder="Anything else about this enquiry">${esc(L.sbi_lead_remarks || "")}</textarea></label>
+			</div>` : ""}
+			<h3 class="lsec">${d.has_extra ? 6 : 5} · Created by (SBI)</h3>
 			<div class="g g3">
 				<div class="lby"><div class="muted small">${name ? "Created by" : "Will be saved as created by"}</div><b>${esc(C.full_name || C.user || "")}</b>
 					<div class="small">${esc(C.email || "")}${C.mobile ? " · " + esc(C.mobile) : ""}</div>
@@ -8067,7 +8098,10 @@ async function leadSave(btn) {
 	const on = q(".lstages .lst.on");
 	const data = { name: S.lead.L.name || "", company_name: val("#ld-org"), first_name: val("#ld-person"), job_title: val("#ld-desig"), mobile_no: val("#ld-mob1"),
 		phone: val("#ld-mob2"), email_id: val("#ld-email"), city: val("#ld-city"), sbi_project: val("#ld-proj"), lead_owner: val("#ld-owner"),
-		sbi_lead_stage: on ? on.dataset.s : "", sbi_lost_reason: val("#ld-lost"), structures: S.lead.L.structures, new_activities: S.lead.newActs.slice().reverse() };
+		sbi_lead_stage: on ? on.dataset.s : "", sbi_lost_reason: val("#ld-lost"),
+		sbi_project_title: val("#ld-ptitle"), sbi_enquiry_date: val("#ld-edate"), sbi_contact2_name: val("#ld-c2name"), sbi_contact2_mobile: val("#ld-c2mob"),
+		sbi_ref_type: val("#ld-rtype"), sbi_ref_name: val("#ld-rname"), sbi_ref_mobile: val("#ld-rmob"), sbi_architect_name: val("#ld-arch"),
+		sbi_architect_mobile: val("#ld-archmob"), sbi_architect_email: val("#ld-archmail"), sbi_old_ref_no: val("#ld-oldid"), sbi_lead_remarks: val("#ld-rem"), structures: S.lead.L.structures, new_activities: S.lead.newActs.slice().reverse() };
 	if (!data.company_name && !data.first_name) return frappe.msgprint(__("Give the customer organisation name or the contact person."));
 	if (on && on.dataset.lost === "1" && !data.sbi_lost_reason) return frappe.msgprint(__("Write why the lead was lost."));
 	btn.disabled = true;
@@ -8113,18 +8147,19 @@ async function viewCrm(project) {
 		<a class="muted" data-go="${dt === "Sales Order" ? "so-new" : "new:" + dt}" data-m="${dt === "Sales Order" ? "sales" : "crm"}">+ New</a></div>
 		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`; };
 	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
-	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
+		${r.project_title || r.ref_type || r.ref_name ? `<div class="small muted">${esc([r.project_title, r.ref_type || r.ref_name ? "via " + [r.ref_type, r.ref_name].filter(Boolean).join(" – ") : ""].filter(Boolean).join(" · "))}</div>` : ""}
 		${r.work_type || r.sqft ? `<div class="small">🏗 ${esc(r.work_type || "")}${r.sqft ? " · " + Math.round(r.sqft).toLocaleString("en-IN") + " sq ft" : ""}</div>` : ""}
 		<div class="crm-meta">${r.stage ? `<span class="pill blue">${esc(r.stage)}</span>` : crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)}
 			${r.next_followup ? `<span class="muted">follow-up ${dt(r.next_followup)}</span>` : ""} <span class="muted">${dt(r.creation)}${r.owner && r.owner !== "Administrator" ? " · " + esc(String(r.owner).split("@")[0]) : ""}</span></div>${mkChips("Lead", r)}</div>`;
-	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${esc(r.sales_stage || "")}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
 		<div class="crm-meta">${crmPill(r.status)} ${r.amount ? `<b>${money(r.amount)}</b>` : ""} ${pTag(r.project)}</div>${mkChips("Opportunity", r)}</div>`;
-	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${dt(r.transaction_date)}${r.valid_till ? " · valid till " + dt(r.valid_till) : ""}</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Quotation", r)}</div>`;
-	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${dt(r.transaction_date)} · billed ${Math.round(r.per_billed || 0)}%</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Sales Order", r)}</div>`;
 	showView(`<h2 class="t">CRM board</h2>
@@ -12065,6 +12100,24 @@ for lf in [
     {"fieldname": "sbi_work_type", "label": "Type of work", "fieldtype": "Data", "insert_after": "sbi_work_sb", "read_only": 1, "in_list_view": 1, "in_standard_filter": 1},
     {"fieldname": "sbi_total_sqft", "label": "Total area (sq ft)", "fieldtype": "Float", "insert_after": "sbi_work_type", "read_only": 1},
     {"fieldname": "sbi_structures", "label": "Buildings / structures", "fieldtype": "Table", "options": LS_DT, "insert_after": "sbi_total_sqft"},
+    # from the old marketing register: enquiry details, second contact, reference, architect
+    {"fieldname": "sbi_enq_sb", "label": "Enquiry details", "fieldtype": "Section Break", "insert_after": "sbi_structures"},
+    {"fieldname": "sbi_project_title", "label": "Project / enquiry name", "fieldtype": "Data", "insert_after": "sbi_enq_sb", "in_list_view": 0},
+    {"fieldname": "sbi_enquiry_date", "label": "Enquiry date", "fieldtype": "Date", "insert_after": "sbi_project_title"},
+    {"fieldname": "sbi_old_ref_no", "label": "Old enquiry / project ID", "fieldtype": "Data", "insert_after": "sbi_enquiry_date", "description": "EQ001-23/24 or CRN-A0001 from the old Excel register"},
+    {"fieldname": "sbi_enq_cb", "fieldtype": "Column Break", "insert_after": "sbi_old_ref_no"},
+    {"fieldname": "sbi_contact2_name", "label": "Second contact person", "fieldtype": "Data", "insert_after": "sbi_enq_cb"},
+    {"fieldname": "sbi_contact2_mobile", "label": "Second contact mobile", "fieldtype": "Data", "insert_after": "sbi_contact2_name"},
+    {"fieldname": "sbi_ref_sb", "label": "Reference (how the lead came)", "fieldtype": "Section Break", "insert_after": "sbi_contact2_mobile"},
+    {"fieldname": "sbi_ref_type", "label": "Lead came through", "fieldtype": "Select", "insert_after": "sbi_ref_sb", "in_standard_filter": 1,
+        "options": "\nReference / friend\nBNI\nSEO / Website\nGoogle / Social media\nExisting customer\nArchitect / Consultant\nDirect / Walk-in\nPhone call\nOther"},
+    {"fieldname": "sbi_ref_name", "label": "Referred by (name)", "fieldtype": "Data", "insert_after": "sbi_ref_type"},
+    {"fieldname": "sbi_ref_mobile", "label": "Referrer mobile", "fieldtype": "Data", "insert_after": "sbi_ref_name"},
+    {"fieldname": "sbi_ref_cb", "fieldtype": "Column Break", "insert_after": "sbi_ref_mobile"},
+    {"fieldname": "sbi_architect_name", "label": "Architect / consultant", "fieldtype": "Data", "insert_after": "sbi_ref_cb"},
+    {"fieldname": "sbi_architect_mobile", "label": "Architect mobile", "fieldtype": "Data", "insert_after": "sbi_architect_name"},
+    {"fieldname": "sbi_architect_email", "label": "Architect email", "fieldtype": "Data", "options": "Email", "insert_after": "sbi_architect_mobile"},
+    {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
 # SBI Office app 1.2: a notification is rung on the phone once

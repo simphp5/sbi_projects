@@ -3553,7 +3553,7 @@ async function viewLead(name, preset) {
 	S.lead = { d: d, L: L, newActs: [] };
 	const projOpts = projectsForCompany().map((p) => `<option value="${esc(p.name)}" ${L.sbi_project === p.name ? "selected" : ""}>${esc(pLabel(p))}</option>`).join("");
 	const C = L.created_by || {};
-	showView(`<h2 class="t">${name ? esc(L.company_name || L.first_name || name) : "New lead"} ${name ? `<span class="muted small">${esc(name)} · ${esc(L.status || "")}</span>` : ""}</h2>
+	showView(`<h2 class="t ldh">${name ? esc(L.company_name || L.first_name || name) : "New lead"} ${name ? `<span class="muted small">${esc(L.status || "")}</span><span class="cid">${esc(name)}</span>` : ""}</h2>
 		<div class="fm lead">
 			<h3 class="lsec">1 · Customer</h3>
 			<div class="g g3">
@@ -3564,6 +3564,10 @@ async function viewLead(name, preset) {
 				<label>Mobile no. 2<input id="ld-mob2" type="tel" value="${esc(L.phone || "")}"></label>
 				<label>Email id<input id="ld-email" type="email" value="${esc(L.email_id || "")}"></label>
 				<label>City / site location<input id="ld-city" value="${esc(L.city || "")}"></label>
+				${d.has_extra ? `<label>Project / enquiry name<input id="ld-ptitle" value="${esc(L.sbi_project_title || "")}" placeholder="e.g. Warehouse at Oragadam"></label>
+				<label>Enquiry date<input id="ld-edate" type="date" value="${esc(L.sbi_enquiry_date || (name ? "" : frappe.datetime.get_today()))}"></label>
+				<label>Second contact person<input id="ld-c2name" value="${esc(L.sbi_contact2_name || "")}"></label>
+				<label>Second contact mobile<input id="ld-c2mob" type="tel" value="${esc(L.sbi_contact2_mobile || "")}"></label>` : ""}
 				<label>Project (if already made)<select id="ld-proj"><option value="">—</option>${projOpts}</select></label>
 			</div>
 			<h3 class="lsec">2 · Status of the lead</h3>
@@ -3575,7 +3579,18 @@ async function viewLead(name, preset) {
 			${d.has_work ? `<div id="ld-work"></div>` : `<div class="warn">Run the Lite ERP update once to add the construction details to leads.</div>`}
 			<h3 class="lsec">4 · Activity log</h3>
 			<div id="ld-acts"></div>
-			<h3 class="lsec">5 · Created by (SBI)</h3>
+			${d.has_extra ? `<h3 class="lsec">5 · Reference and other details</h3>
+			<div class="g g3">
+				<label>Lead came through<select id="ld-rtype"><option value="">—</option>${(d.ref_types || []).map((t) => `<option ${L.sbi_ref_type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+				<label>Referred by (name)<input id="ld-rname" value="${esc(L.sbi_ref_name || "")}" placeholder="Who gave this lead"></label>
+				<label>Referrer mobile<input id="ld-rmob" type="tel" value="${esc(L.sbi_ref_mobile || "")}"></label>
+				<label>Architect / consultant<input id="ld-arch" value="${esc(L.sbi_architect_name || "")}"></label>
+				<label>Architect mobile<input id="ld-archmob" type="tel" value="${esc(L.sbi_architect_mobile || "")}"></label>
+				<label>Architect email<input id="ld-archmail" type="email" value="${esc(L.sbi_architect_email || "")}"></label>
+				<label>Old enquiry / project ID<input id="ld-oldid" value="${esc(L.sbi_old_ref_no || "")}" placeholder="e.g. EQ001-23/24 or CRN-A0145"></label>
+				<label class="span2">Remarks<textarea id="ld-rem" rows="2" placeholder="Anything else about this enquiry">${esc(L.sbi_lead_remarks || "")}</textarea></label>
+			</div>` : ""}
+			<h3 class="lsec">${d.has_extra ? 6 : 5} · Created by (SBI)</h3>
 			<div class="g g3">
 				<div class="lby"><div class="muted small">${name ? "Created by" : "Will be saved as created by"}</div><b>${esc(C.full_name || C.user || "")}</b>
 					<div class="small">${esc(C.email || "")}${C.mobile ? " · " + esc(C.mobile) : ""}</div>
@@ -3667,7 +3682,10 @@ async function leadSave(btn) {
 	const on = q(".lstages .lst.on");
 	const data = { name: S.lead.L.name || "", company_name: val("#ld-org"), first_name: val("#ld-person"), job_title: val("#ld-desig"), mobile_no: val("#ld-mob1"),
 		phone: val("#ld-mob2"), email_id: val("#ld-email"), city: val("#ld-city"), sbi_project: val("#ld-proj"), lead_owner: val("#ld-owner"),
-		sbi_lead_stage: on ? on.dataset.s : "", sbi_lost_reason: val("#ld-lost"), structures: S.lead.L.structures, new_activities: S.lead.newActs.slice().reverse() };
+		sbi_lead_stage: on ? on.dataset.s : "", sbi_lost_reason: val("#ld-lost"),
+		sbi_project_title: val("#ld-ptitle"), sbi_enquiry_date: val("#ld-edate"), sbi_contact2_name: val("#ld-c2name"), sbi_contact2_mobile: val("#ld-c2mob"),
+		sbi_ref_type: val("#ld-rtype"), sbi_ref_name: val("#ld-rname"), sbi_ref_mobile: val("#ld-rmob"), sbi_architect_name: val("#ld-arch"),
+		sbi_architect_mobile: val("#ld-archmob"), sbi_architect_email: val("#ld-archmail"), sbi_old_ref_no: val("#ld-oldid"), sbi_lead_remarks: val("#ld-rem"), structures: S.lead.L.structures, new_activities: S.lead.newActs.slice().reverse() };
 	if (!data.company_name && !data.first_name) return frappe.msgprint(__("Give the customer organisation name or the contact person."));
 	if (on && on.dataset.lost === "1" && !data.sbi_lost_reason) return frappe.msgprint(__("Write why the lead was lost."));
 	btn.disabled = true;
@@ -3713,18 +3731,19 @@ async function viewCrm(project) {
 		<a class="muted" data-go="${dt === "Sales Order" ? "so-new" : "new:" + dt}" data-m="${dt === "Sales Order" ? "sales" : "crm"}">+ New</a></div>
 		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`; };
 	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
-	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
+		${r.project_title || r.ref_type || r.ref_name ? `<div class="small muted">${esc([r.project_title, r.ref_type || r.ref_name ? "via " + [r.ref_type, r.ref_name].filter(Boolean).join(" – ") : ""].filter(Boolean).join(" · "))}</div>` : ""}
 		${r.work_type || r.sqft ? `<div class="small">🏗 ${esc(r.work_type || "")}${r.sqft ? " · " + Math.round(r.sqft).toLocaleString("en-IN") + " sq ft" : ""}</div>` : ""}
 		<div class="crm-meta">${r.stage ? `<span class="pill blue">${esc(r.stage)}</span>` : crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)}
 			${r.next_followup ? `<span class="muted">follow-up ${dt(r.next_followup)}</span>` : ""} <span class="muted">${dt(r.creation)}${r.owner && r.owner !== "Administrator" ? " · " + esc(String(r.owner).split("@")[0]) : ""}</span></div>${mkChips("Lead", r)}</div>`;
-	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${esc(r.sales_stage || "")}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
 		<div class="crm-meta">${crmPill(r.status)} ${r.amount ? `<b>${money(r.amount)}</b>` : ""} ${pTag(r.project)}</div>${mkChips("Opportunity", r)}</div>`;
-	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${dt(r.transaction_date)}${r.valid_till ? " · valid till " + dt(r.valid_till) : ""}</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Quotation", r)}</div>`;
-	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)} <span class="cid">/ ${esc(r.name)}</span></a>
+	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)} <span class="cid">${esc(r.name)}</span></a>
 		<div class="muted">${dt(r.transaction_date)} · billed ${Math.round(r.per_billed || 0)}%</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Sales Order", r)}</div>`;
 	showView(`<h2 class="t">CRM board</h2>

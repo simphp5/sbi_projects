@@ -290,6 +290,24 @@ for lf in [
     {"fieldname": "sbi_work_type", "label": "Type of work", "fieldtype": "Data", "insert_after": "sbi_work_sb", "read_only": 1, "in_list_view": 1, "in_standard_filter": 1},
     {"fieldname": "sbi_total_sqft", "label": "Total area (sq ft)", "fieldtype": "Float", "insert_after": "sbi_work_type", "read_only": 1},
     {"fieldname": "sbi_structures", "label": "Buildings / structures", "fieldtype": "Table", "options": LS_DT, "insert_after": "sbi_total_sqft"},
+    # from the old marketing register: enquiry details, second contact, reference, architect
+    {"fieldname": "sbi_enq_sb", "label": "Enquiry details", "fieldtype": "Section Break", "insert_after": "sbi_structures"},
+    {"fieldname": "sbi_project_title", "label": "Project / enquiry name", "fieldtype": "Data", "insert_after": "sbi_enq_sb", "in_list_view": 0},
+    {"fieldname": "sbi_enquiry_date", "label": "Enquiry date", "fieldtype": "Date", "insert_after": "sbi_project_title"},
+    {"fieldname": "sbi_old_ref_no", "label": "Old enquiry / project ID", "fieldtype": "Data", "insert_after": "sbi_enquiry_date", "description": "EQ001-23/24 or CRN-A0001 from the old Excel register"},
+    {"fieldname": "sbi_enq_cb", "fieldtype": "Column Break", "insert_after": "sbi_old_ref_no"},
+    {"fieldname": "sbi_contact2_name", "label": "Second contact person", "fieldtype": "Data", "insert_after": "sbi_enq_cb"},
+    {"fieldname": "sbi_contact2_mobile", "label": "Second contact mobile", "fieldtype": "Data", "insert_after": "sbi_contact2_name"},
+    {"fieldname": "sbi_ref_sb", "label": "Reference (how the lead came)", "fieldtype": "Section Break", "insert_after": "sbi_contact2_mobile"},
+    {"fieldname": "sbi_ref_type", "label": "Lead came through", "fieldtype": "Select", "insert_after": "sbi_ref_sb", "in_standard_filter": 1,
+        "options": "\nReference / friend\nBNI\nSEO / Website\nGoogle / Social media\nExisting customer\nArchitect / Consultant\nDirect / Walk-in\nPhone call\nOther"},
+    {"fieldname": "sbi_ref_name", "label": "Referred by (name)", "fieldtype": "Data", "insert_after": "sbi_ref_type"},
+    {"fieldname": "sbi_ref_mobile", "label": "Referrer mobile", "fieldtype": "Data", "insert_after": "sbi_ref_name"},
+    {"fieldname": "sbi_ref_cb", "fieldtype": "Column Break", "insert_after": "sbi_ref_mobile"},
+    {"fieldname": "sbi_architect_name", "label": "Architect / consultant", "fieldtype": "Data", "insert_after": "sbi_ref_cb"},
+    {"fieldname": "sbi_architect_mobile", "label": "Architect mobile", "fieldtype": "Data", "insert_after": "sbi_architect_name"},
+    {"fieldname": "sbi_architect_email", "label": "Architect email", "fieldtype": "Data", "options": "Email", "insert_after": "sbi_architect_mobile"},
+    {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
 # SBI Office app 1.2: a notification is rung on the phone once
