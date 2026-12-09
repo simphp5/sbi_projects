@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.3.apk", LATEST_APP = "1.3";
+	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.4.apk", LATEST_APP = "1.4";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -534,7 +534,7 @@
 	// app update / test notification (punch page and team page)
 	function appBanner() {
 		let h = "";
-		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> reminders and attendance alerts ring with sound; the app checks GPS and notifications when it opens. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
+		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> reminders and attendance alerts ring with a loud bell, even when the app is closed. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
 		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}

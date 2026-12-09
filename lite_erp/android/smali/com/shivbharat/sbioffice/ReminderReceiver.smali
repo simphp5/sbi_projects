@@ -39,9 +39,15 @@
     move-result-object v0
     check-cast v0, Landroid/app/NotificationManager;
 
+    :try_start_dc
+    const-string v1, "punch_alarm"
+    invoke-virtual {v0, v1}, Landroid/app/NotificationManager;->deleteNotificationChannel(Ljava/lang/String;)V
+    :try_end_dc
+    .catch Ljava/lang/Throwable; {:try_start_dc .. :try_end_dc} :catch_dc
+    :catch_dc
     new-instance v1, Landroid/app/NotificationChannel;
-    const-string v2, "punch_alarm"
-    const-string v3, "Punch reminders (alarm sound)"
+    const-string v2, "punch_bell"
+    const-string v3, "Punch reminders (bell)"
     const/4 v4, 0x4
     invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
 
@@ -54,14 +60,19 @@
     move-result-object v5
     invoke-virtual {v5}, Landroid/media/AudioAttributes$Builder;->build()Landroid/media/AudioAttributes;
     move-result-object v5
-    const/4 v6, 0x4
-    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    new-instance v6, Ljava/lang/StringBuilder;
+    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v7, "android.resource://"
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
     move-result-object v7
-    if-nez v7, :have_sound
-    const/4 v6, 0x2
-    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v7, "/raw/bell"
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v7
-    :have_sound
+    invoke-static {v7}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v7
     invoke-virtual {v1, v7, v5}, Landroid/app/NotificationChannel;->setSound(Landroid/net/Uri;Landroid/media/AudioAttributes;)V
     const/4 v6, 0x1
     invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->enableVibration(Z)V
@@ -70,6 +81,19 @@
     fill-array-data v6, :vib_pattern
     invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->setVibrationPattern([J)V
     invoke-virtual {v0, v1}, Landroid/app/NotificationManager;->createNotificationChannel(Landroid/app/NotificationChannel;)V
+    :try_start_vol
+    const-string v5, "audio"
+    invoke-virtual {p0, v5}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, Landroid/media/AudioManager;
+    const/4 v6, 0x4
+    invoke-virtual {v5, v6}, Landroid/media/AudioManager;->getStreamMaxVolume(I)I
+    move-result v7
+    const/4 v9, 0x0
+    invoke-virtual {v5, v6, v7, v9}, Landroid/media/AudioManager;->setStreamVolume(III)V
+    :try_end_vol
+    .catch Ljava/lang/Throwable; {:try_start_vol .. :try_end_vol} :catch_vol
+    :catch_vol
 
     new-instance v1, Landroid/content/Intent;
     const-class v3, Lcom/shivbharat/sbioffice/MainActivity;
@@ -138,9 +162,15 @@
     move-result-object v0
     check-cast v0, Landroid/app/NotificationManager;
 
+    :try_start_dc
+    const-string v1, "punch_alarm"
+    invoke-virtual {v0, v1}, Landroid/app/NotificationManager;->deleteNotificationChannel(Ljava/lang/String;)V
+    :try_end_dc
+    .catch Ljava/lang/Throwable; {:try_start_dc .. :try_end_dc} :catch_dc
+    :catch_dc
     new-instance v1, Landroid/app/NotificationChannel;
-    const-string v2, "punch_alarm"
-    const-string v3, "Punch reminders (alarm sound)"
+    const-string v2, "punch_bell"
+    const-string v3, "Punch reminders (bell)"
     const/4 v4, 0x4
     invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
 
@@ -153,14 +183,19 @@
     move-result-object v5
     invoke-virtual {v5}, Landroid/media/AudioAttributes$Builder;->build()Landroid/media/AudioAttributes;
     move-result-object v5
-    const/4 v6, 0x4
-    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    new-instance v6, Ljava/lang/StringBuilder;
+    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v7, "android.resource://"
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
     move-result-object v7
-    if-nez v7, :have_sound
-    const/4 v6, 0x2
-    invoke-static {v6}, Landroid/media/RingtoneManager;->getDefaultUri(I)Landroid/net/Uri;
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v7, "/raw/bell"
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v7
-    :have_sound
+    invoke-static {v7}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v7
     invoke-virtual {v1, v7, v5}, Landroid/app/NotificationChannel;->setSound(Landroid/net/Uri;Landroid/media/AudioAttributes;)V
     const/4 v6, 0x1
     invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->enableVibration(Z)V
@@ -169,6 +204,19 @@
     fill-array-data v6, :vib_pattern
     invoke-virtual {v1, v6}, Landroid/app/NotificationChannel;->setVibrationPattern([J)V
     invoke-virtual {v0, v1}, Landroid/app/NotificationManager;->createNotificationChannel(Landroid/app/NotificationChannel;)V
+    :try_start_vol
+    const-string v5, "audio"
+    invoke-virtual {p0, v5}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, Landroid/media/AudioManager;
+    const/4 v6, 0x4
+    invoke-virtual {v5, v6}, Landroid/media/AudioManager;->getStreamMaxVolume(I)I
+    move-result v7
+    const/4 v9, 0x0
+    invoke-virtual {v5, v6, v7, v9}, Landroid/media/AudioManager;->setStreamVolume(III)V
+    :try_end_vol
+    .catch Ljava/lang/Throwable; {:try_start_vol .. :try_end_vol} :catch_vol
+    :catch_vol
 
     new-instance v1, Landroid/content/Intent;
     const-string v3, "android.intent.action.VIEW"
