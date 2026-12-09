@@ -1,7 +1,7 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.4.apk", LATEST_APP = "1.4";
+	const SW = "/files/sbi_office_sw.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -534,7 +534,7 @@
 	// app update / test notification (punch page and team page)
 	function appBanner() {
 		let h = "";
-		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> reminders and attendance alerts ring with a loud bell, even when the app is closed. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
+		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
 		if (PUSH) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
@@ -1077,7 +1077,35 @@
 		remTick();
 		nativeSchedule();
 		showAlerts();
+		goHash();
 	}
+	// a tapped notification opens the app at #punch (punch now) or #report (today's attendance report)
+	async function goHash() {
+		const h = (location.hash || "").replace("#", "");
+		if (!h || !S.d) return;
+		try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
+		if (h === "report" && S.d.is_manager) {
+			S.tab = "team";
+			const t = ymd(new Date());
+			S.rp = { preset: "custom", from: t, to: t };
+			render();
+			await loadReport();
+			const c = [...document.querySelectorAll(".sbo-card h3")].find((x) => /Attendance report/.test(x.textContent));
+			if (c) c.scrollIntoView({ behavior: "smooth", block: "start" });
+		} else if (h === "punch" && S.d.employee) {
+			S.tab = "punch";
+			render();
+			// open the camera as soon as the location is found (up to 20 seconds)
+			for (let i = 0; i < 40; i++) {
+				if ($("#sbo-cam")) return;
+				const g = gpsState();
+				if (g.ok) { openCam(); return; }
+				await new Promise((r) => setTimeout(r, 500));
+			}
+			toast("Waiting for your location… tap PUNCH when it is found.", "warn");
+		}
+	}
+	window.addEventListener("hashchange", () => { if (S.d) goHash(); });
 	// leave / attendance request approved or rejected: show it once as a phone notification
 	function showAlerts() {
 		const al = (S.d && S.d.alerts) || [];

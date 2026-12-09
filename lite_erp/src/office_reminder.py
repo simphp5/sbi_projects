@@ -72,18 +72,20 @@ for job in jobs:
         if frappe.db.exists("Notification Log", {"for_user": e.user_id, "subject": subj, "creation": [">=", today + " 00:00:00"]}):
             continue
         frappe.get_doc({"doctype": "Notification Log", "for_user": e.user_id, "from_user": "Administrator", "type": "Alert",
-            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office'>Open SBI Office</a>"}).insert(ignore_permissions=True)
+            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#punch'>Open SBI Office</a>"}).insert(ignore_permissions=True)
         sent = sent + 1
     frappe.db.commit()
 
-# ATTENDANCE SUMMARY for the owner / HR: one hour after office start (who has punched IN) and 30 minutes after office end (who is still IN)
-SUM_ROLES = ["System Manager", "HR Manager", "Business Owner"]
+# ATTENDANCE SUMMARY
+#  10:00 (one hour after office start) to the owner and HR: punched IN / not punched (absent) / leave applied
+#  after office end (10 minutes after) to the owner only: present / absent / leave for the day
+# tapping the notification opens the attendance report in SBI Office
 sum_jobs = []
 if frappe.utils.getdate(today).weekday() != 6:
     if def_hhmm["in"]:
-        sum_jobs.append(["IN", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00"), minutes=60)])
+        sum_jobs.append(["IN", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00"), minutes=60), ["Business Owner", "HR Manager"]])
     if def_hhmm["out"]:
-        sum_jobs.append(["OUT", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), minutes=30)])
+        sum_jobs.append(["OUT", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), minutes=10), ["Business Owner"]])
 for sj in sum_jobs:
     gap = frappe.utils.time_diff_in_seconds(now, sj[1])
     if gap < 0 or gap >= 300:
@@ -95,42 +97,37 @@ for sj in sum_jobs:
         from `tabEmployee` e join `tabUser` u on u.name = e.user_id and u.enabled = 1
         where e.status = 'Active' and ifnull(e.user_id, '') != '' order by e.employee_name""", (today, today), as_dict=1)
     work = []
-    hol = 0
     for e in staff:
         hl = e.holiday_list or frappe.db.get_value("Company", e.company, "default_holiday_list")
         if hl and frappe.db.exists("Holiday", {"parent": hl, "holiday_date": today}):
-            hol = hol + 1
             continue
         work.append(e)
     if not work:
         continue
     leave = []
     for e in work:
-        if frappe.db.exists("DocType", "Leave Application") and frappe.db.sql("""select name from `tabLeave Application` where employee=%s and docstatus < 2
-                and status in ('Open', 'Approved') and %s between from_date and to_date limit 1""", (e.name, today)):
+        if not e.punches and frappe.db.exists("DocType", "Leave Application") and frappe.db.sql("""select name from `tabLeave Application` where employee=%s
+                and docstatus < 2 and status in ('Open', 'Approved') and %s between from_date and to_date limit 1""", (e.name, today)):
             leave.append(e.employee_name)
+    present = [e.employee_name for e in work if e.punches]
+    absent = [e.employee_name for e in work if not e.punches and e.employee_name not in leave]
+    still = [e.employee_name for e in work if e.last_type == "IN"]
     if sj[0] == "IN":
-        inn = [e.employee_name for e in work if e.punches]
-        notp = [e.employee_name for e in work if not e.punches and e.employee_name not in leave]
-        subj = ("Attendance today " + at_txt + ": " + str(len(inn)) + " of " + str(len(work)) + " punched IN. " +
-            ("Not punched IN: " + ", ".join(notp) + ". " if notp else "Everyone has punched IN. ") +
-            ("On leave: " + ", ".join(leave) + "." if leave else ""))
+        key = "Attendance " + at_txt + " today:"
+        subj = (key + " " + str(len(present)) + " punched IN, " + str(len(absent)) + " not punched, " + str(len(leave)) + " on leave (of " + str(len(work)) + "). " +
+            ("Not punched: " + ", ".join(absent) + ". " if absent else "") + ("Leave applied: " + ", ".join(leave) + "." if leave else ""))
     else:
-        outd = [e.employee_name for e in work if e.last_type == "OUT"]
-        still = [e.employee_name for e in work if e.last_type == "IN"]
-        nop = [e.employee_name for e in work if not e.punches and e.employee_name not in leave]
-        subj = ("Punch OUT today " + at_txt + ": " + str(len(outd)) + " of " + str(len(work)) + " punched OUT. " +
-            ("Still IN: " + ", ".join(still) + ". " if still else "") +
-            ("Not punched today: " + ", ".join(nop) + ". " if nop else "") +
-            ("On leave: " + ", ".join(leave) + "." if leave else ""))
+        key = "Today's attendance:"
+        subj = (key + " Present " + str(len(present)) + ", Absent " + str(len(absent)) + ", Leave " + str(len(leave)) + " (of " + str(len(work)) + "). " +
+            ("Absent: " + ", ".join(absent) + ". " if absent else "") + ("Leave: " + ", ".join(leave) + ". " if leave else "") +
+            ("Not punched OUT yet: " + ", ".join(still) + "." if still else ""))
     subj = subj.strip()
-    key = ("Attendance today " if sj[0] == "IN" else "Punch OUT today ") + at_txt + ":"
-    bosses = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent = u.name and r.parenttype = 'User'
-        where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest') and r.role in %s""", (tuple(SUM_ROLES),))
-    for b in bosses:
+    to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent = u.name and r.parenttype = 'User'
+        where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest') and r.role in %s""", (tuple(sj[2]),))
+    for b in to_users:
         if frappe.db.sql("""select name from `tabNotification Log` where for_user=%s and subject like %s and creation >= %s limit 1""",
                 (b[0], key + "%", today + " 00:00:00")):
             continue
         frappe.get_doc({"doctype": "Notification Log", "for_user": b[0], "from_user": "Administrator", "type": "Alert",
-            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office'>Open SBI Office</a>"}).insert(ignore_permissions=True)
+            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#report'>Open the attendance report</a>"}).insert(ignore_permissions=True)
     frappe.db.commit()

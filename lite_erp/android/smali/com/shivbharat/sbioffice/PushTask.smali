@@ -40,7 +40,7 @@
     const-string v4, "application/json"
     invoke-virtual {v2, v3, v4}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
     const-string v3, "User-Agent"
-    const-string v4, "SBIOfficeApp/1.4"
+    const-string v4, "SBIOfficeApp/1.5"
     invoke-virtual {v2, v3, v4}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
     invoke-virtual {v2}, Ljava/net/HttpURLConnection;->getResponseCode()I
     move-result v3
@@ -112,9 +112,24 @@
     const-string v13, "b"
     invoke-virtual {v11, v13}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
     move-result-object v13
+    const-string v14, "u"
+    invoke-virtual {v11, v14}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
     iget-object v14, p0, Lcom/shivbharat/sbioffice/PushTask;->c:Landroid/content/Context;
     add-int v11, v9, v10
+    invoke-virtual {v1}, Ljava/lang/String;->length()I
+    move-result v2
+    if-gtz v2, :with_link
     invoke-static {v14, v11, v12, v13}, Lcom/shivbharat/sbioffice/ReminderReceiver;->show(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;)V
+    goto :shown
+    :with_link
+    move-object v2, v14
+    move v3, v11
+    move-object v4, v12
+    move-object v5, v13
+    move-object v6, v1
+    invoke-static/range {v2 .. v6}, Lcom/shivbharat/sbioffice/ReminderReceiver;->showGo(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+    :shown
     add-int/lit8 v10, v10, 0x1
     goto :item_loop
     :done_try

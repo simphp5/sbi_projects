@@ -880,7 +880,7 @@ for pair in [["sbi_office_manifest_v2.json", MANIFEST], ["sbi_office_sw.js", OFF
     log("file saved: " + fdoc.file_url)
 
 # Android app (APK) for staff to download: /files/SBI-Office-v1.2.apk (1.1: alarm sound, exact time; 1.2: notifications from the server, owner / HR attendance summary; 1.3: checks app update, notifications and GPS on opening; 1.4: loud bell sound)
-APK_NAME = "SBI-Office-v1.4.apk"
+APK_NAME = "SBI-Office-v1.5.apk"
 if frappe.get_all("File", filters={"file_url": "/files/" + APK_NAME}, pluck="name"):
     log("android app kept: /files/" + APK_NAME)
 else:

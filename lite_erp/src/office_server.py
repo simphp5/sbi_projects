@@ -50,7 +50,7 @@ if act == "push_test":
 if act == "push":
     pushed_col = frappe.get_meta("Notification Log").has_field("sbi_pushed")
     since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-3)
-    rows = frappe.db.sql("""select name, subject from `tabNotification Log` where for_user=%s and creation >= %s and from_user='Administrator'
+    rows = frappe.db.sql("""select name, subject, ifnull(email_content, '') email_content from `tabNotification Log` where for_user=%s and creation >= %s and from_user='Administrator'
         and type='Alert' and ifnull(email_content, '') like '%%sbi_office%%' """ + ("and ifnull(sbi_pushed, 0) = 0" if pushed_col else "and `read` = 0") + """
         order by creation desc limit 20""", (user, since), as_dict=1)
     items = []
@@ -59,7 +59,15 @@ if act == "push":
         if len(items) < 2:
             subj = frappe.utils.strip_html(r.subject or "")
             cut = subj.find(". ")
-            items.append({"t": (subj[:cut] if cut > 0 else "SBI Office")[:120], "b": (subj[cut + 2:] if cut > 0 else subj)[:500]})
+            # where tapping it goes: /sbi_office#punch (punch now) or #report (attendance report)
+            go = ""
+            gi = r.email_content.find("/sbi_office#")
+            if gi >= 0:
+                tail = r.email_content[gi + 12:gi + 40]
+                for k in ["punch", "report"]:
+                    if tail.startswith(k):
+                        go = "https://erp.shiv-bharat.com/sbi_office#" + k
+            items.append({"t": (subj[:cut] if cut > 0 else "SBI Office")[:120], "b": (subj[cut + 2:] if cut > 0 else subj)[:500], "u": go})
         frappe.db.set_value("Notification Log", r.name, "sbi_pushed" if pushed_col else "read", 1, update_modified=False)
     if rows:
         frappe.db.commit()   # the app asks with GET: save the "sent" marks
