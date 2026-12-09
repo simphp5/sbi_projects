@@ -4379,7 +4379,10 @@ table.ldw .w-work_other { margin-top: 4px; }
 table.ldlog tr.pend td { background: #fffbeb; }
 .fm.lead .span2 { grid-column: span 2; }
 .lby { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--subtle-fg, #f8f8f8); }
-@media (max-width: 760px) { table.ldw { display: block; overflow-x: auto; } .fm.lead .span2 { grid-column: auto; } }'''
+@media (max-width: 760px) { table.ldw { display: block; overflow-x: auto; } .fm.lead .span2 { grid-column: auto; } }
+table.ldw .w-area_sqft { min-width: 100px; }
+table.ldw .w-length, table.ldw .w-width, table.ldw .w-height { min-width: 70px; }
+table.ldlog td:first-child { white-space: nowrap; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
