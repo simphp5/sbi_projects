@@ -3694,19 +3694,19 @@ async function viewCrm(project) {
 		<a class="muted" data-go="${dt === "Sales Order" ? "so-new" : "new:" + dt}" data-m="${dt === "Sales Order" ? "sales" : "crm"}">+ New</a></div>
 		${rows.length ? rows.map(card).join("") : `<div class="hint">None${S.crmAll ? "" : " open"}.</div>`}</div>`;
 	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
-	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)}</a>
+	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)} <span class="cid">/ ${esc(r.name)}</span></a>
 		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
 		${r.work_type || r.sqft ? `<div class="small">🏗 ${esc(r.work_type || "")}${r.sqft ? " · " + Math.round(r.sqft).toLocaleString("en-IN") + " sq ft" : ""}</div>` : ""}
 		<div class="crm-meta">${r.stage ? `<span class="pill blue">${esc(r.stage)}</span>` : crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)}
 			${r.next_followup ? `<span class="muted">follow-up ${dt(r.next_followup)}</span>` : ""} <span class="muted">${dt(r.creation)}${r.owner && r.owner !== "Administrator" ? " · " + esc(String(r.owner).split("@")[0]) : ""}</span></div>${mkChips("Lead", r)}</div>`;
-	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)}</a>
-		<div class="muted">${esc(r.name)}${r.sales_stage ? " · " + esc(r.sales_stage) : ""}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
+	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+		<div class="muted">${esc(r.sales_stage || "")}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
 		<div class="crm-meta">${crmPill(r.status)} ${r.amount ? `<b>${money(r.amount)}</b>` : ""} ${pTag(r.project)}</div>${mkChips("Opportunity", r)}</div>`;
-	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)}</a>
-		<div class="muted">${esc(r.name)} · ${dt(r.transaction_date)}${r.valid_till ? " · valid till " + dt(r.valid_till) : ""}</div>
+	const qCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Quotation" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)} <span class="cid">/ ${esc(r.name)}</span></a>
+		<div class="muted">${dt(r.transaction_date)}${r.valid_till ? " · valid till " + dt(r.valid_till) : ""}</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Quotation", r)}</div>`;
-	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)}</a>
-		<div class="muted">${esc(r.name)} · ${dt(r.transaction_date)} · billed ${Math.round(r.per_billed || 0)}%</div>
+	const oCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Sales Order" data-name="${esc(r.name)}">${esc(r.customer_name || r.customer)} <span class="cid">/ ${esc(r.name)}</span></a>
+		<div class="muted">${dt(r.transaction_date)} · billed ${Math.round(r.per_billed || 0)}%</div>
 		<div class="crm-meta">${crmPill(r.docstatus === 0 ? "Draft" : r.status)} <b>${money(r.grand_total)}</b> ${pTag(r.project)}</div>${mkChips("Sales Order", r)}</div>`;
 	showView(`<h2 class="t">CRM board</h2>
 		<div class="sub">Enquiry → opportunity → quotation → sales order. Every card has <b>+</b> buttons to make the next document; from a project or a sales order you can start a new lead, opportunity or quotation.</div>
