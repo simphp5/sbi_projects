@@ -268,6 +268,30 @@ for pair in [["Lead", "company_name"], ["Opportunity", "party_name"], ["Quotatio
     ORDER_FIELDS.append({"dt": pair[0], "fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project",
         "insert_after": pair[1], "in_standard_filter": 1, "search_index": 1,
         "description": "Fill when this enquiry is for an existing project (extra work, change order)."})
+# CRM lead: the construction work asked for (one row per building / structure: type of work, L x W x H, area)
+LS_DT = "SBI Lead Structure"
+if not frappe.db.exists("DocType", LS_DT):
+    frappe.get_doc({"doctype": "DocType", "name": LS_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "CRM",
+        "custom": 1, "istable": 1, "editable_grid": 1,
+        "fields": [
+            {"fieldname": "structure", "label": "Building / structure", "fieldtype": "Data", "in_list_view": 1, "columns": 2},
+            {"fieldname": "work_type", "label": "Type of work", "fieldtype": "Select", "options": "Civil\nPEB\nCivil + PEB\nOthers", "in_list_view": 1, "columns": 1},
+            {"fieldname": "work_other", "label": "Other work (what)", "fieldtype": "Data"},
+            {"fieldname": "unit", "label": "Unit", "fieldtype": "Select", "options": "ft\nm", "default": "ft"},
+            {"fieldname": "length", "label": "Length", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "width", "label": "Width", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "height", "label": "Height", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "area_sqft", "label": "Area (sq ft)", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "remarks", "label": "Remarks", "fieldtype": "Data", "in_list_view": 1, "columns": 2},
+        ]}).insert(ignore_permissions=True)
+    log("doctype added: " + LS_DT)
+for lf in [
+    {"fieldname": "sbi_work_sb", "label": "Construction work", "fieldtype": "Section Break", "insert_after": "sbi_project", "collapsible": 0},
+    {"fieldname": "sbi_work_type", "label": "Type of work", "fieldtype": "Data", "insert_after": "sbi_work_sb", "read_only": 1, "in_list_view": 1, "in_standard_filter": 1},
+    {"fieldname": "sbi_total_sqft", "label": "Total area (sq ft)", "fieldtype": "Float", "insert_after": "sbi_work_type", "read_only": 1},
+    {"fieldname": "sbi_structures", "label": "Buildings / structures", "fieldtype": "Table", "options": LS_DT, "insert_after": "sbi_total_sqft"},
+]:
+    ORDER_FIELDS.append(dict(lf, dt="Lead"))
 # milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)
 ORDER_FIELDS.append({"dt": "Sales Order", "fieldname": "sbi_ms_pending", "label": "Milestones pending (Lite ERP)", "fieldtype": "Long Text",
     "insert_after": "payment_schedule", "hidden": 1, "allow_on_submit": 1, "no_copy": 1, "print_hide": 1})

@@ -63,7 +63,7 @@ AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
-    "crm": ["crm_board"],
+    "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
@@ -3494,6 +3494,117 @@ if act == "req_action":
     done = True
 
 # ================================================================== CRM: leads -> opportunities -> quotations -> orders, linked to projects
+# ================================================================== CRM lead form: customer, status, construction work, activity log, created by
+LEAD_TYPES = ["Civil", "PEB", "Civil + PEB", "Others"]
+
+def lead_user_info(u):
+    if not u:
+        return {}
+    ud = frappe.db.get_value("User", u, ["full_name", "email", "mobile_no"], as_dict=1) or {}
+    emp = frappe.db.get_value("Employee", {"user_id": u}, ["name", "employee_name", "designation", "department", "cell_number"], as_dict=1) or {}
+    return {"user": u, "full_name": ud.get("full_name") or emp.get("employee_name") or u, "email": ud.get("email") or u,
+        "mobile": ud.get("mobile_no") or emp.get("cell_number") or "", "employee": emp.get("name") or "", "designation": emp.get("designation") or "",
+        "department": emp.get("department") or ""}
+
+if act == "lead_get":
+    lmeta = frappe.get_meta("Lead")
+    out = {"stages": frappe.get_all("Lead Stage", filters={"is_active": 1}, fields=["name", "indicator_color", "is_lost", "is_converted"], order_by="sequence asc") if frappe.db.exists("DocType", "Lead Stage") else [],
+        "acts": frappe.get_all("Lead Activity Type", filters={"is_active": 1}, pluck="name", order_by="sequence asc") if frappe.db.exists("DocType", "Lead Activity Type") else [],
+        "types": LEAD_TYPES, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
+        "me": lead_user_info(frappe.session.user),
+        "users": frappe.db.sql("""select u.name, u.full_name from `tabUser` u where u.enabled = 1 and u.user_type = 'System User'
+            and u.name not in ('Administrator', 'Guest') order by u.full_name""", as_dict=1)}
+    ln = fd.get("name") or ""
+    if ln:
+        d = frappe.get_doc("Lead", ln)
+        L = {"name": d.name, "status": d.status, "creation": str(d.creation), "modified": str(d.modified)}
+        for k in ["company_name", "first_name", "mobile_no", "phone", "email_id", "job_title", "city", "sbi_project", "sbi_lead_stage", "sbi_lost_reason",
+            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"]:
+            L[k] = d.get(k) if lmeta.has_field(k) else ""
+        L["structures"] = []
+        for r in (d.get("sbi_structures") or []):
+            L["structures"].append({"structure": r.structure or "", "work_type": r.work_type or "", "work_other": r.work_other or "", "unit": r.unit or "ft",
+                "length": r.length, "width": r.width, "height": r.height, "area_sqft": r.area_sqft, "remarks": r.remarks or ""})
+        L["activities"] = []
+        for r in (d.get("sbi_activities") or []):
+            L["activities"].append({"activity_type": r.activity_type or "", "activity_date": str(r.activity_date or ""), "done_by": r.done_by or "",
+                "done_by_name": frappe.db.get_value("User", r.done_by, "full_name") if r.done_by else "", "remarks": r.remarks or "",
+                "next_action": r.next_action or "", "next_action_date": str(r.next_action_date or "")})
+        L["created_by"] = lead_user_info(d.owner)
+        L["owner_info"] = lead_user_info(d.lead_owner) if d.lead_owner else {}
+        out["lead"] = L
+    done = True
+
+if act == "lead_save":
+    lmeta = frappe.get_meta("Lead")
+    data = json.loads(fd.get("data") or "{}")
+    ln = data.get("name") or ""
+    if ln:
+        d = frappe.get_doc("Lead", ln)
+    else:
+        d = frappe.new_doc("Lead")
+        d.lead_owner = data.get("lead_owner") or frappe.session.user
+    org = (data.get("company_name") or "").strip()
+    person = (data.get("first_name") or "").strip()
+    if not org and not person:
+        frappe.throw("Give the customer organisation or the contact person.")
+    d.company_name = org
+    d.first_name = person or org
+    d.last_name = ""
+    for k in ["mobile_no", "phone", "email_id", "job_title", "city"]:
+        if lmeta.has_field(k):
+            d.set(k, (data.get(k) or "").strip())
+    if data.get("lead_owner"):
+        d.lead_owner = data.get("lead_owner")
+    if lmeta.has_field("sbi_project"):
+        sp = data.get("sbi_project") or ""
+        d.sbi_project = sp if (sp and frappe.db.exists("Project", sp)) else None
+    if lmeta.has_field("sbi_lead_stage"):
+        st = data.get("sbi_lead_stage") or ""
+        d.sbi_lead_stage = st if (st and frappe.db.exists("Lead Stage", st)) else None
+        d.sbi_lost_reason = (data.get("sbi_lost_reason") or "").strip()
+    if lmeta.has_field("sbi_structures"):
+        rows = []
+        types = []
+        total = 0.0
+        for r in (data.get("structures") or []):
+            ln_ = frappe.utils.flt(r.get("length"))
+            wd = frappe.utils.flt(r.get("width"))
+            ht = frappe.utils.flt(r.get("height"))
+            unit = "m" if r.get("unit") == "m" else "ft"
+            area = frappe.utils.flt(r.get("area_sqft"))
+            if not area and ln_ and wd:
+                area = round(ln_ * wd * (10.7639 if unit == "m" else 1), 2)
+            wt = r.get("work_type") if r.get("work_type") in LEAD_TYPES else ""
+            nm = (r.get("structure") or "").strip()
+            if not (nm or wt or ln_ or wd or area or (r.get("remarks") or "").strip()):
+                continue
+            label = ((r.get("work_other") or "").strip() or "Others") if wt == "Others" else wt
+            if label and label not in types:
+                types.append(label)
+            total = total + area
+            rows.append({"structure": nm, "work_type": wt, "work_other": (r.get("work_other") or "").strip() if wt == "Others" else "", "unit": unit,
+                "length": ln_, "width": wd, "height": ht, "area_sqft": area, "remarks": (r.get("remarks") or "").strip()})
+        d.set("sbi_structures", rows)
+        d.sbi_work_type = " / ".join(types)[:140]
+        d.sbi_total_sqft = total
+    if lmeta.has_field("sbi_activities"):
+        for a in (data.get("new_activities") or []):
+            if not (a.get("activity_type") or (a.get("remarks") or "").strip()):
+                continue
+            if a.get("activity_type") and not frappe.db.exists("Lead Activity Type", a.get("activity_type")):
+                frappe.throw("Unknown activity: " + a.get("activity_type"))
+            d.append("sbi_activities", {"activity_type": a.get("activity_type") or None, "activity_date": a.get("activity_date") or frappe.utils.nowdate(),
+                "done_by": frappe.session.user, "remarks": (a.get("remarks") or "").strip(), "next_action": (a.get("next_action") or "").strip(),
+                "next_action_date": a.get("next_action_date") or None})
+    d.flags.ignore_permissions = True
+    if ln:
+        d.save(ignore_permissions=True)
+    else:
+        d.insert(ignore_permissions=True)
+    out = {"name": d.name, "stage": d.get("sbi_lead_stage") or "", "status": d.status}
+    done = True
+
 if act == "crm_board":
     cproj = fd.get("project") or ""
     cq = (fd.get("q") or "").strip()
@@ -3523,7 +3634,9 @@ if act == "crm_board":
     lsrc = "utm_source" if lmeta.has_field("utm_source") else ("source" if lmeta.has_field("source") else "")
     out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, """ + ("ifnull(" + lsrc + ", '')" if lsrc else "''") + """ source,
         ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
-        ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user from `tabLead`
+        ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user, owner,
+        """ + ("ifnull(sbi_lead_stage, '') stage, sbi_next_followup next_followup," if lmeta.has_field("sbi_lead_stage") else "'' stage, null next_followup,") +
+        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") + """ from `tabLead`
         where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
     # opportunities
     w = ["1=1"]
@@ -4253,7 +4366,20 @@ a.pill.red { cursor: pointer; }
 .card.ms .mspk input { width: 16px; height: 16px; accent-color: #c8102e; cursor: pointer; }
 .card.ms.picked { outline: 2px solid #c8102e; background: #fff5f6; }
 .card.ms .msredo { display: inline-block; margin-top: 6px; font-size: 12px; color: #c8102e; }
-#ms-selbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid #c8102e; border-radius: 10px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); }'''
+#ms-selbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid #c8102e; border-radius: 10px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); }
+/* CRM lead form */
+.fm.lead h3.lsec { margin: 18px 0 8px; font-size: 14px; color: var(--sb-red, #c8102e); border-bottom: 1px solid var(--border-color); padding-bottom: 4px; }
+.fm.lead h3.lsec:first-child { margin-top: 0; }
+.lstages { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.lstages .lst { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--c); color: var(--c); font-size: 12.5px; cursor: pointer; background: #fff; }
+.lstages .lst.on { background: var(--c); color: #fff; font-weight: 600; }
+table.ldw td .ms-in { min-width: 60px; }
+table.ldw .w-structure, table.ldw .w-remarks { min-width: 130px; }
+table.ldw .w-work_other { margin-top: 4px; }
+table.ldlog tr.pend td { background: #fffbeb; }
+.fm.lead .span2 { grid-column: span 2; }
+.lby { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--subtle-fg, #f8f8f8); }
+@media (max-width: 760px) { table.ldw { display: block; overflow-x: auto; } .fm.lead .span2 { grid-column: auto; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -4983,6 +5109,7 @@ async function restoreNav(n) {
 		if (n.v === "orders") return await viewOrders(findProject(n.p), n.kind, n.mode);
 		if (n.v === "po") return await viewPo(findProject(n.p));
 		if (n.v === "msedit") return await viewMsEdit(findProject(n.p), n.o);
+		if (n.v === "lead") return await viewLead(n.n || null);
 		if (n.v === "po-tally") return await viewTallySend();
 		if (n.v === "project") return await viewProject(n.name);
 		if (n.v === "crm") return await viewCrm(n.project || "");
@@ -5002,6 +5129,7 @@ function go(key, menuId) {
 	trackView(key);
 	if (kind === "ext") { window.open(arg, "_blank"); return; }
 	if (kind === "letter") return pickEmployee(arg.replace("SBI ", ""), (emp) => openLetter(arg, emp));
+	if (kind === "new" && arg === "Lead") return viewLead(null);
 	if (kind === "new") return frameNew(arg, { company: S.company });
 	if (kind === "list") return frameList(arg, S.company && NO_COMPANY.indexOf(arg) < 0 ? { company: S.company } : {}, arg);
 	if (kind === "report") {
@@ -7750,12 +7878,155 @@ async function crmMake(el) {
 		return frameNew("Sales Invoice", { company: company, customer: cust }, null, back);
 	}
 	if (t === "Project") return frameNew("Project", { project_name: cname || name, customer: cust, company: company }, null, back);
-	if (t === "Lead") return frameNew("Lead", { company_name: cname, sbi_project: proj, company: company }, null, back);
+	if (t === "Lead") return viewLead(null, { company_name: cname, sbi_project: proj });
 	if (t === "Opportunity") return frameNew("Opportunity", cust ? { opportunity_from: "Customer", party_name: cust, sbi_project: proj, company: company }
 		: { sbi_project: proj, company: company }, null, back);
 	if (t === "Quotation") return frameNew("Quotation", cust ? { quotation_to: "Customer", party_name: cust, sbi_project: proj, company: company }
 		: { sbi_project: proj, company: company }, null, back);
 	frappe.msgprint(__("Not possible from here."));
+}
+// ---- CRM lead form: 1 customer · 2 status · 3 construction work · 4 activity log · 5 created by
+const LEAD_COLORS = { Blue: "#2563eb", Orange: "#d97706", Green: "#16a34a", Red: "#dc2626", Grey: "#6b7280", Purple: "#7c3aed", Yellow: "#ca8a04", Pink: "#db2777" };
+function leadArea(r) {
+	const l = Number(r.length || 0), w = Number(r.width || 0);
+	return l && w ? Math.round(l * w * (r.unit === "m" ? 10.7639 : 1) * 100) / 100 : 0;
+}
+async function viewLead(name, preset) {
+	S.here = () => viewLead(name, preset); S.current = S.here;
+	saveNav({ v: "lead", n: name || "" });
+	setMenu("crm");
+	crumbs([["CRM", () => go("crm", "crm")], [name ? "Lead " + name : "New lead", null]],
+		name ? `<a class="hpill" data-act="open-desk" data-dt="Lead" data-name="${esc(name)}">Open full form</a>` : "");
+	loading();
+	const d = await call("lead_get", { name: name || "" });
+	const L = d.lead || Object.assign({ structures: [], activities: [], lead_owner: d.me.user, created_by: d.me }, preset || {});
+	if (!L.structures.length) L.structures.push({ structure: "Building 1", work_type: "", unit: "ft" });
+	S.lead = { d: d, L: L, newActs: [] };
+	const projOpts = projectsForCompany().map((p) => `<option value="${esc(p.name)}" ${L.sbi_project === p.name ? "selected" : ""}>${esc(pLabel(p))}</option>`).join("");
+	const C = L.created_by || {};
+	showView(`<h2 class="t">${name ? esc(L.company_name || L.first_name || name) : "New lead"} ${name ? `<span class="muted small">${esc(name)} · ${esc(L.status || "")}</span>` : ""}</h2>
+		<div class="fm lead">
+			<h3 class="lsec">1 · Customer</h3>
+			<div class="g g3">
+				<label>Customer organisation name<input id="ld-org" value="${esc(L.company_name || "")}" placeholder="Company / client name"></label>
+				<label>Contact person<input id="ld-person" value="${esc(L.first_name && L.first_name !== L.company_name ? L.first_name : "")}" placeholder="Name"></label>
+				<label>Designation<input id="ld-desig" value="${esc(L.job_title || "")}" placeholder="e.g. Purchase Manager"></label>
+				<label>Mobile no. 1<input id="ld-mob1" type="tel" value="${esc(L.mobile_no || "")}"></label>
+				<label>Mobile no. 2<input id="ld-mob2" type="tel" value="${esc(L.phone || "")}"></label>
+				<label>Email id<input id="ld-email" type="email" value="${esc(L.email_id || "")}"></label>
+				<label>City / site location<input id="ld-city" value="${esc(L.city || "")}"></label>
+				<label>Project (if already made)<select id="ld-proj"><option value="">—</option>${projOpts}</select></label>
+			</div>
+			<h3 class="lsec">2 · Status of the lead</h3>
+			<div class="lstages">${(d.stages || []).map((s) => `<a class="lst ${L.sbi_lead_stage === s.name ? "on" : ""}" data-act="ld-stage" data-s="${esc(s.name)}" data-lost="${s.is_lost ? 1 : 0}"
+				style="--c:${LEAD_COLORS[s.indicator_color] || "#6b7280"}">${esc(s.name)}</a>`).join("")}</div>
+			<label id="ld-lostbox" class="${(d.stages || []).some((s) => s.is_lost && s.name === L.sbi_lead_stage) ? "" : "hide"}">Why was it lost?<textarea id="ld-lost" rows="2">${esc(L.sbi_lost_reason || "")}</textarea></label>
+			${L.sbi_next_followup ? `<div class="muted small">Next follow-up: <b>${dt(L.sbi_next_followup)}</b></div>` : ""}
+			<h3 class="lsec">3 · Construction work</h3>
+			${d.has_work ? `<div id="ld-work"></div>` : `<div class="warn">Run the Lite ERP update once to add the construction details to leads.</div>`}
+			<h3 class="lsec">4 · Activity log</h3>
+			<div id="ld-acts"></div>
+			<h3 class="lsec">5 · Created by (SBI)</h3>
+			<div class="g g3">
+				<div class="lby"><div class="muted small">${name ? "Created by" : "Will be saved as created by"}</div><b>${esc(C.full_name || C.user || "")}</b>
+					<div class="small">${esc(C.email || "")}${C.mobile ? " · " + esc(C.mobile) : ""}</div>
+					<div class="small muted">${esc([C.designation, C.department].filter(Boolean).join(" · "))}${name ? " · on " + dt(L.creation) : ""}</div></div>
+				<label>Lead owner (who follows it up)<select id="ld-owner">${(d.users || []).map((u) => `<option value="${esc(u.name)}" ${u.name === (L.lead_owner || d.me.user) ? "selected" : ""}>${esc(u.full_name || u.name)}</option>`).join("")}</select></label>
+			</div>
+		</div>
+		<div class="bar"><button class="btn pri big" data-act="ld-save">Save lead</button>
+			${name ? `<button class="btn" data-act="mk" data-src="Lead" data-n="${esc(name)}" data-t="Opportunity" data-cn="${esc(L.company_name || "")}" data-p="${esc(L.sbi_project || "")}">+ Opportunity</button>
+			<button class="btn" data-act="mk" data-src="Lead" data-n="${esc(name)}" data-t="Quotation" data-cn="${esc(L.company_name || "")}" data-p="${esc(L.sbi_project || "")}">+ Quotation</button>` : ""}
+			<button class="btn" data-act="ld-back">Back to CRM board</button></div>`);
+	leadWorkRender();
+	leadActsRender();
+}
+function leadWorkRead() {
+	R.querySelectorAll("#ld-work tr[data-w]").forEach((tr) => {
+		const r = S.lead.L.structures[Number(tr.dataset.w)];
+		["structure", "work_type", "work_other", "unit", "length", "width", "height", "area_sqft", "remarks"].forEach((k) => { const el = tr.querySelector(".w-" + k); if (el) r[k] = el.value; });
+		r.man = tr.querySelector(".w-area_sqft").dataset.man === "1";
+	});
+}
+function leadWorkRender() {
+	const box = q("#ld-work");
+	if (!box) return;
+	const T = S.lead.d.types || [];
+	box.innerHTML = `<table class="mst ldw"><thead><tr><th>#</th><th>Building / structure</th><th>Type of work</th><th>Unit</th><th class="r">Length</th><th class="r">Width</th><th class="r">Height</th><th class="r">Area (sq ft)</th><th>Remarks</th><th></th></tr></thead><tbody>
+		${S.lead.L.structures.map((r, i) => `<tr data-w="${i}"><td>${i + 1}</td>
+			<td><input class="ms-in w-structure" value="${esc(r.structure || "")}" placeholder="Building ${i + 1}"></td>
+			<td><select class="ms-in w-work_type"><option value="">—</option>${T.map((t) => `<option ${r.work_type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+				<input class="ms-in w-work_other ${r.work_type === "Others" ? "" : "hide"}" value="${esc(r.work_other || "")}" placeholder="What work?"></td>
+			<td><select class="ms-in w-unit"><option value="ft" ${r.unit !== "m" ? "selected" : ""}>ft</option><option value="m" ${r.unit === "m" ? "selected" : ""}>m</option></select></td>
+			<td class="r"><input class="ms-in q w-length" type="number" min="0" step="0.01" value="${r.length || ""}"></td>
+			<td class="r"><input class="ms-in q w-width" type="number" min="0" step="0.01" value="${r.width || ""}"></td>
+			<td class="r"><input class="ms-in q w-height" type="number" min="0" step="0.01" value="${r.height || ""}"></td>
+			<td class="r"><input class="ms-in q w-area_sqft" type="number" min="0" step="0.01" value="${r.area_sqft || ""}" data-man="${r.man ? 1 : 0}" title="Length × width; type to change"></td>
+			<td><input class="ms-in w-remarks" value="${esc(r.remarks || "")}" placeholder="optional"></td>
+			<td><button class="btn sm ghost" data-act="ldw-del" data-i="${i}">✕</button></td></tr>`).join("")}</tbody></table>
+		<div class="bar"><button class="btn sm" data-act="ldw-add">＋ Add building / structure</button><span id="ldw-tot" class="mstot ok"></span></div>`;
+	leadWorkTotals();
+}
+function leadWorkTotals() {
+	let t = 0;
+	const types = [];
+	R.querySelectorAll("#ld-work tr[data-w]").forEach((tr) => {
+		const ar = tr.querySelector(".w-area_sqft");
+		if (ar.dataset.man !== "1") {
+			const a = leadArea({ length: tr.querySelector(".w-length").value, width: tr.querySelector(".w-width").value, unit: tr.querySelector(".w-unit").value });
+			ar.value = a || "";
+		}
+		t += Number(ar.value || 0);
+		const wt = tr.querySelector(".w-work_type").value;
+		tr.querySelector(".w-work_other").classList.toggle("hide", wt !== "Others");
+		const lab = wt === "Others" ? (tr.querySelector(".w-work_other").value || "Others") : wt;
+		if (lab && types.indexOf(lab) < 0) types.push(lab);
+	});
+	const el = q("#ldw-tot");
+	if (el) el.textContent = (types.length ? types.join(" / ") + " · " : "") + "Total " + (Math.round(t * 100) / 100).toLocaleString("en-IN") + " sq ft";
+}
+function leadActsRender() {
+	const box = q("#ld-acts");
+	if (!box) return;
+	const d = S.lead.d, A = (S.lead.L.activities || []).slice().reverse();
+	const pend = S.lead.newActs;
+	if (!d.has_acts) { box.innerHTML = `<div class="warn">The activity log needs the SBI Projects app on the site.</div>`; return; }
+	box.innerHTML = `<div class="g g3 ldnew">
+			<label>Activity<select id="la-type"><option value="">—</option>${(d.acts || []).map((a) => `<option>${esc(a)}</option>`).join("")}</select></label>
+			<label>Date<input id="la-date" type="date" value="${frappe.datetime.get_today()}"></label>
+			<label>Next follow-up date<input id="la-ndate" type="date"></label>
+			<label class="span2">What happened<input id="la-rem" placeholder="e.g. Met the client at site, shared PEB drawing"></label>
+			<label>Next action<input id="la-next" placeholder="e.g. Send quotation"></label></div>
+		<div class="bar"><button class="btn sm" data-act="la-add">＋ Add to log</button><span class="muted small">Activities are saved with the lead. Some activities move the status forward (for example Site Visit, Quotation Sent).</span></div>
+		${pend.length || A.length ? `<table class="mst ldlog"><thead><tr><th>Date</th><th>Activity</th><th>What happened</th><th>Next</th><th>By</th></tr></thead><tbody>
+			${pend.map((a, i) => `<tr class="pend"><td>${dt(a.activity_date)}</td><td>${esc(a.activity_type || "")}</td><td>${esc(a.remarks || "")}</td>
+				<td>${esc(a.next_action || "")}${a.next_action_date ? " · " + dt(a.next_action_date) : ""}</td><td><span class="pill orange">not saved</span> <a data-act="la-del" data-i="${i}">✕</a></td></tr>`).join("")}
+			${A.map((a) => `<tr><td>${dt(a.activity_date)}</td><td>${esc(a.activity_type || "")}</td><td>${esc(a.remarks || "")}</td>
+				<td>${esc(a.next_action || "")}${a.next_action_date ? " · " + dt(a.next_action_date) : ""}</td><td>${esc(a.done_by_name || a.done_by || "")}</td></tr>`).join("")}</tbody></table>` : `<div class="hint">No activity yet.</div>`}`;
+}
+function leadActAdd() {
+	const a = { activity_type: val("#la-type"), activity_date: val("#la-date") || frappe.datetime.get_today(), remarks: val("#la-rem"), next_action: val("#la-next"), next_action_date: val("#la-ndate") };
+	if (!a.activity_type && !a.remarks) return frappe.msgprint(__("Pick the activity or write what happened."));
+	leadWorkRead();
+	S.lead.newActs.unshift(a);
+	leadActsRender();
+}
+async function leadSave(btn) {
+	leadWorkRead();
+	const la = { activity_type: val("#la-type"), activity_date: val("#la-date"), remarks: val("#la-rem"), next_action: val("#la-next"), next_action_date: val("#la-ndate") };
+	if (la.activity_type || la.remarks) S.lead.newActs.unshift(la);  // typed but "Add to log" not clicked
+	const on = q(".lstages .lst.on");
+	const data = { name: S.lead.L.name || "", company_name: val("#ld-org"), first_name: val("#ld-person"), job_title: val("#ld-desig"), mobile_no: val("#ld-mob1"),
+		phone: val("#ld-mob2"), email_id: val("#ld-email"), city: val("#ld-city"), sbi_project: val("#ld-proj"), lead_owner: val("#ld-owner"),
+		sbi_lead_stage: on ? on.dataset.s : "", sbi_lost_reason: val("#ld-lost"), structures: S.lead.L.structures, new_activities: S.lead.newActs.slice().reverse() };
+	if (!data.company_name && !data.first_name) return frappe.msgprint(__("Give the customer organisation name or the contact person."));
+	if (on && on.dataset.lost === "1" && !data.sbi_lost_reason) return frappe.msgprint(__("Write why the lead was lost."));
+	btn.disabled = true;
+	try {
+		const r = await call("lead_save", { data: JSON.stringify(data) });
+		frappe.show_alert({ message: __("Lead {0} saved", [r.name]), indicator: "green" }, 5);
+		viewLead(r.name);
+	} catch (e) { btn.disabled = false; }
 }
 function crmPill(st) {
 	const g = /Converted|Ordered|Completed|To Bill|Interested|Quotation|Opportunity/.test(st), r = /Lost|Cancelled|Expired|Do Not|Closed/.test(st);
@@ -7778,7 +8049,9 @@ async function viewCrm(project) {
 	const pTag = (p) => p ? `<a class="ptag" data-act="crm-proj" data-p="${esc(p)}">${esc(pLabel(findProject(p)))}</a>` : "";
 	const leadCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Lead" data-name="${esc(r.name)}">${esc(r.company_name || r.lead_name)}</a>
 		<div class="muted">${esc([r.company_name ? r.lead_name : "", r.phone, r.city].filter(Boolean).join(" · "))}</div>
-		<div class="crm-meta">${crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)} <span class="muted">${dt(r.creation)}</span></div>${mkChips("Lead", r)}</div>`;
+		${r.work_type || r.sqft ? `<div class="small">🏗 ${esc(r.work_type || "")}${r.sqft ? " · " + Math.round(r.sqft).toLocaleString("en-IN") + " sq ft" : ""}</div>` : ""}
+		<div class="crm-meta">${r.stage ? `<span class="pill blue">${esc(r.stage)}</span>` : crmPill(r.status)} ${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""} ${pTag(r.project)}
+			${r.next_followup ? `<span class="muted">follow-up ${dt(r.next_followup)}</span>` : ""} <span class="muted">${dt(r.creation)}${r.owner && r.owner !== "Administrator" ? " · " + esc(String(r.owner).split("@")[0]) : ""}</span></div>${mkChips("Lead", r)}</div>`;
 	const oppCard = (r) => `<div class="crm-card"><a class="t" data-act="open" data-dt="Opportunity" data-name="${esc(r.name)}">${esc(r.customer_name || r.party_name)}</a>
 		<div class="muted">${esc(r.name)}${r.sales_stage ? " · " + esc(r.sales_stage) : ""}${r.expected_closing ? " · close by " + dt(r.expected_closing) : ""}</div>
 		<div class="crm-meta">${crmPill(r.status)} ${r.amount ? `<b>${money(r.amount)}</b>` : ""} ${pTag(r.project)}</div>${mkChips("Opportunity", r)}</div>`;
@@ -8797,6 +9070,8 @@ R.addEventListener("click", async (e) => {
 	if (!el) return;
 	const a = el.dataset.act;
 	if (a !== "open" && el.tagName === "A") e.preventDefault();
+	if (a === "open" && el.dataset.dt === "Lead" && el.dataset.name) { e.preventDefault(); e.stopPropagation(); return viewLead(el.dataset.name); }
+	if (a === "open-desk") { const nm = el.dataset.name; return frameForm(el.dataset.dt, nm, [["CRM", () => go("crm", "crm")], ["Lead " + nm, () => viewLead(nm)]]); }
 	if (a === "open") {
 		e.preventDefault(); e.stopPropagation();
 		const last = S.crumbs[S.crumbs.length - 1] || ["Back", null];
@@ -8822,6 +9097,13 @@ R.addEventListener("click", async (e) => {
 	else if (a === "o-save") orderSave(el);
 	else if (a === "ms-mode") { if (S.ms && S.ms.edit) msEditSwitch(el.dataset.m); else if (S.ms) { bldSetMode(el.dataset.m); clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); } }
 	else if (a === "mse-save") msEditSave(el);
+	else if (a === "ld-save") leadSave(el);
+	else if (a === "ld-back") go("crm", "crm");
+	else if (a === "ld-stage") { R.querySelectorAll(".lstages .lst").forEach((x) => x.classList.toggle("on", x === el && !el.classList.contains("on"))); q("#ld-lostbox").classList.toggle("hide", !(el.classList.contains("on") && el.dataset.lost === "1")); }
+	else if (a === "ldw-add") { leadWorkRead(); S.lead.L.structures.push({ structure: "Building " + (S.lead.L.structures.length + 1), unit: "ft" }); leadWorkRender(); }
+	else if (a === "ldw-del") { leadWorkRead(); S.lead.L.structures.splice(Number(el.dataset.i), 1); leadWorkRender(); }
+	else if (a === "la-add") leadActAdd();
+	else if (a === "la-del") { S.lead.newActs.splice(Number(el.dataset.i), 1); leadActsRender(); }
 	else if (a === "mse-pend") msEditSave(el, true);
 	else if (a === "mse-discard") { askP(__("Discard the pending milestones? The order keeps its current milestones.")).then((y) => y && msEditPending(el, "clear")); }
 	else if (a === "e-add") { emsRead(); const left = Math.round((100 - S.ms.erows.reduce((x, r) => x + Number(r.pct || 0), 0)) * 100) / 100; S.ms.erows.push({ row: "", name: "Stage " + (S.ms.erows.length + 1), pct: left > 0 ? left : "", desc: "" }); emsRender(); }
@@ -9083,6 +9365,7 @@ R.addEventListener("input", (e) => {
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
 	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
+	if (e.target.closest && e.target.closest("#ld-work")) { if (e.target.classList.contains("w-area_sqft")) e.target.dataset.man = e.target.value ? "1" : "0"; leadWorkTotals(); }
 	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }
 	if (e.target.id === "hd-q") { hdList(); return; }
 	if (e.target.id === "pn-name") { delete e.target.dataset.auto; return; }
@@ -11485,6 +11768,30 @@ for pair in [["Lead", "company_name"], ["Opportunity", "party_name"], ["Quotatio
     ORDER_FIELDS.append({"dt": pair[0], "fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project",
         "insert_after": pair[1], "in_standard_filter": 1, "search_index": 1,
         "description": "Fill when this enquiry is for an existing project (extra work, change order)."})
+# CRM lead: the construction work asked for (one row per building / structure: type of work, L x W x H, area)
+LS_DT = "SBI Lead Structure"
+if not frappe.db.exists("DocType", LS_DT):
+    frappe.get_doc({"doctype": "DocType", "name": LS_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "CRM",
+        "custom": 1, "istable": 1, "editable_grid": 1,
+        "fields": [
+            {"fieldname": "structure", "label": "Building / structure", "fieldtype": "Data", "in_list_view": 1, "columns": 2},
+            {"fieldname": "work_type", "label": "Type of work", "fieldtype": "Select", "options": "Civil\nPEB\nCivil + PEB\nOthers", "in_list_view": 1, "columns": 1},
+            {"fieldname": "work_other", "label": "Other work (what)", "fieldtype": "Data"},
+            {"fieldname": "unit", "label": "Unit", "fieldtype": "Select", "options": "ft\nm", "default": "ft"},
+            {"fieldname": "length", "label": "Length", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "width", "label": "Width", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "height", "label": "Height", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "area_sqft", "label": "Area (sq ft)", "fieldtype": "Float", "in_list_view": 1, "columns": 1},
+            {"fieldname": "remarks", "label": "Remarks", "fieldtype": "Data", "in_list_view": 1, "columns": 2},
+        ]}).insert(ignore_permissions=True)
+    log("doctype added: " + LS_DT)
+for lf in [
+    {"fieldname": "sbi_work_sb", "label": "Construction work", "fieldtype": "Section Break", "insert_after": "sbi_project", "collapsible": 0},
+    {"fieldname": "sbi_work_type", "label": "Type of work", "fieldtype": "Data", "insert_after": "sbi_work_sb", "read_only": 1, "in_list_view": 1, "in_standard_filter": 1},
+    {"fieldname": "sbi_total_sqft", "label": "Total area (sq ft)", "fieldtype": "Float", "insert_after": "sbi_work_type", "read_only": 1},
+    {"fieldname": "sbi_structures", "label": "Buildings / structures", "fieldtype": "Table", "options": LS_DT, "insert_after": "sbi_total_sqft"},
+]:
+    ORDER_FIELDS.append(dict(lf, dt="Lead"))
 # milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)
 ORDER_FIELDS.append({"dt": "Sales Order", "fieldname": "sbi_ms_pending", "label": "Milestones pending (Lite ERP)", "fieldtype": "Long Text",
     "insert_after": "payment_schedule", "hidden": 1, "allow_on_submit": 1, "no_copy": 1, "print_hide": 1})

@@ -633,3 +633,16 @@ a.pill.red { cursor: pointer; }
 .card.ms.picked { outline: 2px solid #c8102e; background: #fff5f6; }
 .card.ms .msredo { display: inline-block; margin-top: 6px; font-size: 12px; color: #c8102e; }
 #ms-selbar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #fff; border: 1px solid #c8102e; border-radius: 10px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); }
+/* CRM lead form */
+.fm.lead h3.lsec { margin: 18px 0 8px; font-size: 14px; color: var(--sb-red, #c8102e); border-bottom: 1px solid var(--border-color); padding-bottom: 4px; }
+.fm.lead h3.lsec:first-child { margin-top: 0; }
+.lstages { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.lstages .lst { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--c); color: var(--c); font-size: 12.5px; cursor: pointer; background: #fff; }
+.lstages .lst.on { background: var(--c); color: #fff; font-weight: 600; }
+table.ldw td .ms-in { min-width: 60px; }
+table.ldw .w-structure, table.ldw .w-remarks { min-width: 130px; }
+table.ldw .w-work_other { margin-top: 4px; }
+table.ldlog tr.pend td { background: #fffbeb; }
+.fm.lead .span2 { grid-column: span 2; }
+.lby { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--subtle-fg, #f8f8f8); }
+@media (max-width: 760px) { table.ldw { display: block; overflow-x: auto; } .fm.lead .span2 { grid-column: auto; } }

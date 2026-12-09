@@ -37,7 +37,7 @@ AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
     "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
-    "crm": ["crm_board"],
+    "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
@@ -3468,6 +3468,117 @@ if act == "req_action":
     done = True
 
 # ================================================================== CRM: leads -> opportunities -> quotations -> orders, linked to projects
+# ================================================================== CRM lead form: customer, status, construction work, activity log, created by
+LEAD_TYPES = ["Civil", "PEB", "Civil + PEB", "Others"]
+
+def lead_user_info(u):
+    if not u:
+        return {}
+    ud = frappe.db.get_value("User", u, ["full_name", "email", "mobile_no"], as_dict=1) or {}
+    emp = frappe.db.get_value("Employee", {"user_id": u}, ["name", "employee_name", "designation", "department", "cell_number"], as_dict=1) or {}
+    return {"user": u, "full_name": ud.get("full_name") or emp.get("employee_name") or u, "email": ud.get("email") or u,
+        "mobile": ud.get("mobile_no") or emp.get("cell_number") or "", "employee": emp.get("name") or "", "designation": emp.get("designation") or "",
+        "department": emp.get("department") or ""}
+
+if act == "lead_get":
+    lmeta = frappe.get_meta("Lead")
+    out = {"stages": frappe.get_all("Lead Stage", filters={"is_active": 1}, fields=["name", "indicator_color", "is_lost", "is_converted"], order_by="sequence asc") if frappe.db.exists("DocType", "Lead Stage") else [],
+        "acts": frappe.get_all("Lead Activity Type", filters={"is_active": 1}, pluck="name", order_by="sequence asc") if frappe.db.exists("DocType", "Lead Activity Type") else [],
+        "types": LEAD_TYPES, "has_work": 1 if lmeta.has_field("sbi_structures") else 0, "has_acts": 1 if lmeta.has_field("sbi_activities") else 0,
+        "me": lead_user_info(frappe.session.user),
+        "users": frappe.db.sql("""select u.name, u.full_name from `tabUser` u where u.enabled = 1 and u.user_type = 'System User'
+            and u.name not in ('Administrator', 'Guest') order by u.full_name""", as_dict=1)}
+    ln = fd.get("name") or ""
+    if ln:
+        d = frappe.get_doc("Lead", ln)
+        L = {"name": d.name, "status": d.status, "creation": str(d.creation), "modified": str(d.modified)}
+        for k in ["company_name", "first_name", "mobile_no", "phone", "email_id", "job_title", "city", "sbi_project", "sbi_lead_stage", "sbi_lost_reason",
+            "sbi_next_followup", "lead_owner", "sbi_work_type", "sbi_total_sqft"]:
+            L[k] = d.get(k) if lmeta.has_field(k) else ""
+        L["structures"] = []
+        for r in (d.get("sbi_structures") or []):
+            L["structures"].append({"structure": r.structure or "", "work_type": r.work_type or "", "work_other": r.work_other or "", "unit": r.unit or "ft",
+                "length": r.length, "width": r.width, "height": r.height, "area_sqft": r.area_sqft, "remarks": r.remarks or ""})
+        L["activities"] = []
+        for r in (d.get("sbi_activities") or []):
+            L["activities"].append({"activity_type": r.activity_type or "", "activity_date": str(r.activity_date or ""), "done_by": r.done_by or "",
+                "done_by_name": frappe.db.get_value("User", r.done_by, "full_name") if r.done_by else "", "remarks": r.remarks or "",
+                "next_action": r.next_action or "", "next_action_date": str(r.next_action_date or "")})
+        L["created_by"] = lead_user_info(d.owner)
+        L["owner_info"] = lead_user_info(d.lead_owner) if d.lead_owner else {}
+        out["lead"] = L
+    done = True
+
+if act == "lead_save":
+    lmeta = frappe.get_meta("Lead")
+    data = json.loads(fd.get("data") or "{}")
+    ln = data.get("name") or ""
+    if ln:
+        d = frappe.get_doc("Lead", ln)
+    else:
+        d = frappe.new_doc("Lead")
+        d.lead_owner = data.get("lead_owner") or frappe.session.user
+    org = (data.get("company_name") or "").strip()
+    person = (data.get("first_name") or "").strip()
+    if not org and not person:
+        frappe.throw("Give the customer organisation or the contact person.")
+    d.company_name = org
+    d.first_name = person or org
+    d.last_name = ""
+    for k in ["mobile_no", "phone", "email_id", "job_title", "city"]:
+        if lmeta.has_field(k):
+            d.set(k, (data.get(k) or "").strip())
+    if data.get("lead_owner"):
+        d.lead_owner = data.get("lead_owner")
+    if lmeta.has_field("sbi_project"):
+        sp = data.get("sbi_project") or ""
+        d.sbi_project = sp if (sp and frappe.db.exists("Project", sp)) else None
+    if lmeta.has_field("sbi_lead_stage"):
+        st = data.get("sbi_lead_stage") or ""
+        d.sbi_lead_stage = st if (st and frappe.db.exists("Lead Stage", st)) else None
+        d.sbi_lost_reason = (data.get("sbi_lost_reason") or "").strip()
+    if lmeta.has_field("sbi_structures"):
+        rows = []
+        types = []
+        total = 0.0
+        for r in (data.get("structures") or []):
+            ln_ = frappe.utils.flt(r.get("length"))
+            wd = frappe.utils.flt(r.get("width"))
+            ht = frappe.utils.flt(r.get("height"))
+            unit = "m" if r.get("unit") == "m" else "ft"
+            area = frappe.utils.flt(r.get("area_sqft"))
+            if not area and ln_ and wd:
+                area = round(ln_ * wd * (10.7639 if unit == "m" else 1), 2)
+            wt = r.get("work_type") if r.get("work_type") in LEAD_TYPES else ""
+            nm = (r.get("structure") or "").strip()
+            if not (nm or wt or ln_ or wd or area or (r.get("remarks") or "").strip()):
+                continue
+            label = ((r.get("work_other") or "").strip() or "Others") if wt == "Others" else wt
+            if label and label not in types:
+                types.append(label)
+            total = total + area
+            rows.append({"structure": nm, "work_type": wt, "work_other": (r.get("work_other") or "").strip() if wt == "Others" else "", "unit": unit,
+                "length": ln_, "width": wd, "height": ht, "area_sqft": area, "remarks": (r.get("remarks") or "").strip()})
+        d.set("sbi_structures", rows)
+        d.sbi_work_type = " / ".join(types)[:140]
+        d.sbi_total_sqft = total
+    if lmeta.has_field("sbi_activities"):
+        for a in (data.get("new_activities") or []):
+            if not (a.get("activity_type") or (a.get("remarks") or "").strip()):
+                continue
+            if a.get("activity_type") and not frappe.db.exists("Lead Activity Type", a.get("activity_type")):
+                frappe.throw("Unknown activity: " + a.get("activity_type"))
+            d.append("sbi_activities", {"activity_type": a.get("activity_type") or None, "activity_date": a.get("activity_date") or frappe.utils.nowdate(),
+                "done_by": frappe.session.user, "remarks": (a.get("remarks") or "").strip(), "next_action": (a.get("next_action") or "").strip(),
+                "next_action_date": a.get("next_action_date") or None})
+    d.flags.ignore_permissions = True
+    if ln:
+        d.save(ignore_permissions=True)
+    else:
+        d.insert(ignore_permissions=True)
+    out = {"name": d.name, "stage": d.get("sbi_lead_stage") or "", "status": d.status}
+    done = True
+
 if act == "crm_board":
     cproj = fd.get("project") or ""
     cq = (fd.get("q") or "").strip()
@@ -3497,7 +3608,9 @@ if act == "crm_board":
     lsrc = "utm_source" if lmeta.has_field("utm_source") else ("source" if lmeta.has_field("source") else "")
     out["leads"] = sql("""select name, lead_name, ifnull(company_name, '') company_name, status, """ + ("ifnull(" + lsrc + ", '')" if lsrc else "''") + """ source,
         ifnull(mobile_no, ifnull(phone, '')) phone, ifnull(email_id, '') email_id, ifnull(city, '') city, creation, """ +
-        ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user from `tabLead`
+        ("ifnull(sbi_project, '')" if has_lp else "''") + """ project, ifnull(lead_owner, '') owner_user, owner,
+        """ + ("ifnull(sbi_lead_stage, '') stage, sbi_next_followup next_followup," if lmeta.has_field("sbi_lead_stage") else "'' stage, null next_followup,") +
+        ("ifnull(sbi_work_type, '') work_type, ifnull(sbi_total_sqft, 0) sqft" if lmeta.has_field("sbi_work_type") else "'' work_type, 0 sqft") + """ from `tabLead`
         where """ + " and ".join(w) + " order by creation desc limit 80", tuple(args), as_dict=1)
     # opportunities
     w = ["1=1"]
