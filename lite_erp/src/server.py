@@ -3518,6 +3518,15 @@ if act == "lead_save":
     else:
         d = frappe.new_doc("Lead")
         d.lead_owner = data.get("lead_owner") or frappe.session.user
+        # CRM-A### numbers: the next one after the highest lead number (the series counter can be behind)
+        if (d.get("naming_series") or "") == "CRM-A.###":
+            top = 0
+            for x in frappe.db.sql("select name from `tabLead` where name like 'CRM-A%%'"):
+                tail = x[0][5:]
+                if tail.isdigit() and int(tail) > top:
+                    top = int(tail)
+            d.name = "CRM-A" + str(top + 1).zfill(3)
+            d.flags.name_set = True
     org = (data.get("company_name") or "").strip()
     person = (data.get("first_name") or "").strip()
     if not org and not person:

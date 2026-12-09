@@ -3544,6 +3544,15 @@ if act == "lead_save":
     else:
         d = frappe.new_doc("Lead")
         d.lead_owner = data.get("lead_owner") or frappe.session.user
+        # CRM-A### numbers: the next one after the highest lead number (the series counter can be behind)
+        if (d.get("naming_series") or "") == "CRM-A.###":
+            top = 0
+            for x in frappe.db.sql("select name from `tabLead` where name like 'CRM-A%%'"):
+                tail = x[0][5:]
+                if tail.isdigit() and int(tail) > top:
+                    top = int(tail)
+            d.name = "CRM-A" + str(top + 1).zfill(3)
+            d.flags.name_set = True
     org = (data.get("company_name") or "").strip()
     person = (data.get("first_name") or "").strip()
     if not org and not person:
@@ -5027,11 +5036,33 @@ function frameList(doctype, filters, label) {
 	const fld = FY_FIELD[doctype];
 	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
 	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
-	if (REPORT_VIEW.indexOf(doctype) >= 0) return frameGo(["List", doctype, "Report"], BASE + "/" + slug(doctype) + "/view/report", f);
+	if (REPORT_VIEW.indexOf(doctype) >= 0) return frameGo(["List", doctype, "Report"], BASE + "/" + slug(doctype) + "/view/report", f).then((w) => { reportWidths(doctype); return w; });
 	return frameGo(["List", doctype], BASE + "/" + slug(doctype), f);
 }
 // lists that open as a report (table with columns) instead of the plain list
 const REPORT_VIEW = ["Lead"];
+// report view: the ID column wide enough for the whole number, the name column wider (applied again after each refresh)
+const REPORT_WIDTHS = { name: 150, title: 240 };
+async function reportWidths(doctype) {
+	let w = null;
+	const lv = await waitFor(() => { try { w = q("#frame").contentWindow; const l = w.cur_list; return l && l.doctype === doctype && l.datatable && (l.data || []).length ? l : null; } catch (e) { return null; } }, 20000).catch(() => null);
+	if (!lv) return;
+	const apply = () => {
+		try {
+			const dtb = lv.datatable;
+			dtb.getColumns().forEach((c, i) => {
+				const want = REPORT_WIDTHS[c.id];
+				if (want && Number(c.width || 0) < want) dtb.columnmanager.setColumnWidth(i, want);
+			});
+		} catch (e) { /* ignore */ }
+	};
+	apply();
+	if (!lv.__lx_w) {
+		lv.__lx_w = true;
+		const orig = lv.render.bind(lv);
+		lv.render = function () { const r = orig.apply(null, arguments); setTimeout(apply, 50); return r; };
+	}
+}
 
 // new form inside the page, values set through the form so ERPNext's own triggers run
 async function frameNew(doctype, values, after, back) {
