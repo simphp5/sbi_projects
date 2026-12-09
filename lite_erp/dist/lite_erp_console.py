@@ -5027,8 +5027,11 @@ function frameList(doctype, filters, label) {
 	const fld = FY_FIELD[doctype];
 	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
 	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
+	if (REPORT_VIEW.indexOf(doctype) >= 0) return frameGo(["List", doctype, "Report"], BASE + "/" + slug(doctype) + "/view/report", f);
 	return frameGo(["List", doctype], BASE + "/" + slug(doctype), f);
 }
+// lists that open as a report (table with columns) instead of the plain list
+const REPORT_VIEW = ["Lead"];
 
 // new form inside the page, values set through the form so ERPNext's own triggers run
 async function frameNew(doctype, values, after, back) {
@@ -11906,6 +11909,15 @@ PROPS = [
     ["Employee", "employee_number", "label", "Employee ID No.", "Data"],
     # Payment Due Date is not used by Shiv Bharat: hidden on sales invoices (ERPNext still fills it with the posting date by itself)
     ["Sales Invoice", "due_date", "hidden", "1", "Check"],
+    # lead report view: the columns the sales team reads
+    ["Lead", "company_name", "in_list_view", "1", "Check"],
+    ["Lead", "mobile_no", "in_list_view", "1", "Check"],
+    ["Lead", "city", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_lead_stage", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_lead_stage", "in_standard_filter", "1", "Check"],
+    ["Lead", "sbi_total_sqft", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_next_followup", "in_list_view", "1", "Check"],
+    ["Lead", "lead_owner", "in_list_view", "1", "Check"],
     ["Sales Invoice", "due_date", "in_list_view", "0", "Check"],
     ["Sales Invoice", "due_date", "in_standard_filter", "0", "Check"],
     ["Sales Invoice", "due_date", "print_hide", "1", "Check"],

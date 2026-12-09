@@ -403,6 +403,15 @@ PROPS = [
     ["Employee", "employee_number", "label", "Employee ID No.", "Data"],
     # Payment Due Date is not used by Shiv Bharat: hidden on sales invoices (ERPNext still fills it with the posting date by itself)
     ["Sales Invoice", "due_date", "hidden", "1", "Check"],
+    # lead report view: the columns the sales team reads
+    ["Lead", "company_name", "in_list_view", "1", "Check"],
+    ["Lead", "mobile_no", "in_list_view", "1", "Check"],
+    ["Lead", "city", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_lead_stage", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_lead_stage", "in_standard_filter", "1", "Check"],
+    ["Lead", "sbi_total_sqft", "in_list_view", "1", "Check"],
+    ["Lead", "sbi_next_followup", "in_list_view", "1", "Check"],
+    ["Lead", "lead_owner", "in_list_view", "1", "Check"],
     ["Sales Invoice", "due_date", "in_list_view", "0", "Check"],
     ["Sales Invoice", "due_date", "in_standard_filter", "0", "Check"],
     ["Sales Invoice", "due_date", "print_hide", "1", "Check"],

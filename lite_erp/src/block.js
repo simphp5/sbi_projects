@@ -641,8 +641,11 @@ function frameList(doctype, filters, label) {
 	const fld = FY_FIELD[doctype];
 	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
 	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
+	if (REPORT_VIEW.indexOf(doctype) >= 0) return frameGo(["List", doctype, "Report"], BASE + "/" + slug(doctype) + "/view/report", f);
 	return frameGo(["List", doctype], BASE + "/" + slug(doctype), f);
 }
+// lists that open as a report (table with columns) instead of the plain list
+const REPORT_VIEW = ["Lead"];
 
 // new form inside the page, values set through the form so ERPNext's own triggers run
 async function frameNew(doctype, values, after, back) {
