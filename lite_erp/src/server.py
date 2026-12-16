@@ -1268,8 +1268,12 @@ if act == "bank_det_opts":
     out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
         if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
     out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
-    out["projects"] = sql("""select name n, project_name nm, ifnull(cost_center, '') cc, ifnull(customer, '') customer from `tabProject`
-        where company=%s and status='Open' order by project_name""", bco, as_dict=1)
+    out["projects"] = sql("""select p.name n, p.project_name nm, ifnull(p.cost_center, '') cc, ifnull(c.is_group, 0) cc_group, ifnull(p.customer, '') customer
+        from `tabProject` p left join `tabCost Center` c on c.name = p.cost_center
+        where p.company=%s and p.status='Open' order by p.project_name""", bco, as_dict=1)
+    out["cc_parent"] = {}
+    for x in sql("select name, ifnull(parent_cost_center, '') from `tabCost Center` where company=%s and is_group=0", bco):
+        out["cc_parent"][x[0]] = x[1]
     pur = []
     for x in sql("select ifnull(sbi_purposes, '') from `tabBank Account` where ifnull(sbi_purposes, '') != ''") if frappe.get_meta("Bank Account").has_field("sbi_purposes") else []:
         for p in x[0].split(","):

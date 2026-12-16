@@ -1294,8 +1294,12 @@ if act == "bank_det_opts":
     out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
         if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
     out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
-    out["projects"] = sql("""select name n, project_name nm, ifnull(cost_center, '') cc, ifnull(customer, '') customer from `tabProject`
-        where company=%s and status='Open' order by project_name""", bco, as_dict=1)
+    out["projects"] = sql("""select p.name n, p.project_name nm, ifnull(p.cost_center, '') cc, ifnull(c.is_group, 0) cc_group, ifnull(p.customer, '') customer
+        from `tabProject` p left join `tabCost Center` c on c.name = p.cost_center
+        where p.company=%s and p.status='Open' order by p.project_name""", bco, as_dict=1)
+    out["cc_parent"] = {}
+    for x in sql("select name, ifnull(parent_cost_center, '') from `tabCost Center` where company=%s and is_group=0", bco):
+        out["cc_parent"][x[0]] = x[1]
     pur = []
     for x in sql("select ifnull(sbi_purposes, '') from `tabBank Account` where ifnull(sbi_purposes, '') != ''") if frappe.get_meta("Bank Account").has_field("sbi_purposes") else []:
         for p in x[0].split(","):
@@ -9199,11 +9203,14 @@ async function bankDetails(txn) {
 	const others = (S.bankAccounts || []).filter((x) => x.name !== S.bankAcc);
 	const who0 = whoList.indexOf(t.ptype) >= 0 ? t.ptype : "";
 	const name0 = t.pdt === "Lead" ? (t.pname || "") + " [" + t.party + "]" : (t.pname || "");
-	const dlg = new frappe.ui.Dialog({
+	const H = {};
+	let dlg = null;
+	dlg = new frappe.ui.Dialog({
 		title: __("Entry details · {0} {1}", [inn ? "+" : "−", money(amt)]), size: "large",
 		fields: [
 			{ fieldtype: "HTML", fieldname: "head" },
-			{ fieldtype: "Select", fieldname: "who", label: inn ? __("Received from") : __("Paid to"), reqd: 1, options: [""].concat(whoList), default: who0 },
+			{ fieldtype: "Select", fieldname: "who", label: inn ? __("Received from") : __("Paid to"), reqd: 1, options: [""].concat(whoList), default: who0,
+				onchange: () => H.who && H.who() },
 			{ fieldtype: "Data", fieldname: "party_name", label: __("Name"), depends_on: "eval:doc.who && !['Employee','Own account transfer'].includes(doc.who)",
 				description: __("Type to search, or type a new name") },
 			{ fieldtype: "Link", fieldname: "employee", label: __("Employee"), options: "Employee", depends_on: "eval:doc.who=='Employee'",
@@ -9213,9 +9220,13 @@ async function bankDetails(txn) {
 			{ fieldtype: "HTML", fieldname: "party_hint" },
 			{ fieldtype: "Section Break", label: __("Where it belongs") },
 			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", default: t.project || "",
-				get_query: () => ({ filters: { company: S.company, status: "Open" } }) },
+				get_query: () => ({ filters: { company: S.company, status: "Open" } }), onchange: () => H.project && H.project() },
 			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", reqd: 1, default: t.cc || "",
-				get_query: () => ({ filters: { company: S.company, is_group: 0 } }) },
+				description: __("Pick the project first to see only its cost centers (Material, Manpower …)"),
+				get_query: () => {
+					const p = (o.projects || []).find((x) => x.n === (dlg && dlg.get_value("project")));
+					return p && p.cc && p.cc_group ? { filters: { company: S.company, is_group: 0, parent_cost_center: p.cc } } : { filters: { company: S.company, is_group: 0 } };
+				} },
 			{ fieldtype: "Column Break" },
 			{ fieldtype: "Data", fieldname: "purpose", label: __("Purpose"), default: t.purpose || "", description: __("e.g. Cement, Site wages, Diesel — or your own") },
 			{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remark"), default: t.st === "No Invoice" ? (t.remarks || "") : "" },
@@ -9248,19 +9259,31 @@ async function bankDetails(txn) {
 	inp.addEventListener("input", hint);
 	inp.addEventListener("awesomplete-selectcomplete", hint);
 	inp.addEventListener("focus", () => { if (aw && !inp.value) aw.evaluate(); });
-	dlg.fields_dict.who.$input.on("change", () => {
+	let ready = false;
+	H.who = () => {
 		const w = dlg.get_value("who");
 		if (aw) aw.list = bdNameList(o, w);
+		if (!ready) return;
 		dlg.set_value("inv", (BD_DEFAULT_INV[w] || "No") === "Yes" ? INV_YES : INV_NO);
 		if (BD_REASON[w]) dlg.set_value("reason", BD_REASON[w]);
 		hint();
-	});
-	dlg.fields_dict.project.$input.on("change awesomplete-selectcomplete", () => setTimeout(() => {
+	};
+	H.project = () => setTimeout(() => {
 		const p = (o.projects || []).find((x) => x.n === dlg.get_value("project"));
-		if (p && p.cc) dlg.set_value("cost_center", p.cc);
+		if (p && p.cc) {
+			const cur = dlg.get_value("cost_center") || "";
+			if (!p.cc_group) dlg.set_value("cost_center", p.cc);
+			else if (!(o.cc_parent || {})[cur] || o.cc_parent[cur] !== p.cc) {
+				// the project's own cost center that matches the purpose (Material, Manpower …), else its General one
+				const kids = Object.keys(o.cc_parent || {}).filter((c) => o.cc_parent[c] === p.cc);
+				const pur = String(dlg.get_value("purpose") || "").toLowerCase();
+				const pick = kids.find((c) => pur && c.toLowerCase().indexOf(pur.split(" ")[0]) >= 0) || kids.find((c) => / General - /.test(c)) || "";
+				dlg.set_value("cost_center", pick);
+			}
+		}
 		const v = dlg.get_values(true) || {};
 		if (p && p.customer && v.who === "Client" && !inp.value) { const c = o.customers.find((x) => x.n === p.customer); inp.value = c ? c.nm : p.customer; hint(); }
-	}, 200));
+	}, 150);
 	try {
 		const pin = dlg.fields_dict.purpose.$input[0];
 		const pa = new Awesomplete(pin, { list: o.purposes || [], minChars: 0, maxItems: 30 });
@@ -9268,6 +9291,7 @@ async function bankDetails(txn) {
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
 	dlg.show();
+	setTimeout(() => { ready = true; }, 400);
 	hint();
 }
 
