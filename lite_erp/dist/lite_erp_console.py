@@ -1169,7 +1169,9 @@ if act == "bank_list":
         sc = " and bt.sbi_check_status='No Invoice'"
     txns = sql("""select bt.name, bt.date, bt.description, bt.reference_number ref, bt.deposit, bt.withdrawal,
         ifnull(bt.sbi_check_status, '') st, bt.sbi_match_doctype mdt, bt.sbi_match_name mname, bt.sbi_reason reason,
-        bt.sbi_remarks remarks, bt.sbi_checked_by checked_by
+        bt.sbi_remarks remarks, bt.sbi_checked_by checked_by""" + (""", bt.sbi_party_type ptype, bt.sbi_party_doctype pdt, bt.sbi_party party,
+        bt.sbi_party_name pname, bt.sbi_cost_center cc, bt.sbi_project project, bt.sbi_purpose purpose, bt.sbi_inv_needed inv_needed"""
+        if frappe.get_meta("Bank Transaction").has_field("sbi_party_type") else "") + """
         from `tabBank Transaction` bt where bt.docstatus=1 and bt.bank_account=%(b)s and bt.date between %(f)s and %(t)s""" + sc +
         " order by bt.date, bt.creation limit 400", pf, as_dict=1)
     counts = sql("""select sum(case when ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
@@ -1214,7 +1216,25 @@ if act == "bank_list":
                 note = note + ", name in narration"
             scored.append({"doctype": dt_, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": g,
                 "outstanding": o, "project": inv.project, "note": note, "score": score})
-        t["cands"] = sorted(scored, key=lambda x: x["score"])[:3]
+        # invoices of the party picked in the entry details, whatever the amount
+        if t.get("party") and t.get("pdt") == ("Customer" if dt_ == "Sales Invoice" else "Supplier"):
+            pfield = "customer" if dt_ == "Sales Invoice" else "supplier"
+            have = [x["name"] for x in scored]
+            for inv in sql("select name, " + pcol + """ party, posting_date, base_grand_total g, outstanding_amount o, project
+                    from `tab""" + dt_ + "` inv where docstatus=1 and " + pfield + """=%(p)s and ifnull(is_return, 0)=0 and company=%(bc)s
+                    and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+                    order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s) limit 4""", {"p": t.party, "bc": bco, "a": amt}, as_dict=1):
+                if inv.name in have:
+                    for x in scored:
+                        if x["name"] == inv.name:
+                            x["score"] = x["score"] - 100
+                            x["note"] = x["note"] + ", same party"
+                    continue
+                g = frappe.utils.flt(inv.g)
+                scored.append({"doctype": dt_, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": g,
+                    "outstanding": frappe.utils.flt(inv.o), "project": inv.project, "note": "same party" + (", exact" if abs(g - amt) <= 1 else ""),
+                    "score": -60 if abs(g - amt) <= 1 else 10})
+        t["cands"] = sorted(scored, key=lambda x: x["score"])[:4]
         t["kind"] = dt_
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
@@ -1255,6 +1275,102 @@ if act == "bank_set":
         vals["sbi_checked_on"] = None
     frappe.db.set_value("Bank Transaction", txn, vals)
     out["ok"] = 1
+    done = True
+
+# ================================================================== BANK: who the money went to / came from, cost center, invoice
+BANK_WHO_OUT = ["Vendor with GST", "Vendor without GST", "Walk-in / one-time", "Employee", "Own account transfer", "Others"]
+BANK_WHO_IN = ["Client", "Own account transfer", "Others"]
+
+if act == "bank_det_opts":
+    bco = fd.get("company") or company
+    out["suppliers"] = sql("""select name n, supplier_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Supplier").has_field("gstin") else "''") +
+        """ g from `tabSupplier` where ifnull(disabled, 0)=0 order by supplier_name limit 5000""", as_dict=1)
+    out["customers"] = sql("""select name n, customer_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Customer").has_field("gstin") else "''") +
+        """ g from `tabCustomer` where ifnull(disabled, 0)=0 order by customer_name limit 5000""", as_dict=1)
+    out["leads"] = sql("""select name n, coalesce(nullif(company_name, ''), lead_name, name) nm from `tabLead`
+        where ifnull(status, '') not in ('Converted', 'Do Not Contact') order by modified desc limit 3000""", as_dict=1)
+    out["employees"] = sql("""select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name""", as_dict=1) \
+        if frappe.db.exists("DocType", "Employee") else []
+    out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
+        if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
+    out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+    out["projects"] = sql("""select name n, project_name nm, ifnull(cost_center, '') cc, ifnull(customer, '') customer from `tabProject`
+        where company=%s and status='Open' order by project_name""", bco, as_dict=1)
+    pur = []
+    for x in sql("select ifnull(sbi_purposes, '') from `tabBank Account` where ifnull(sbi_purposes, '') != ''") if frappe.get_meta("Bank Account").has_field("sbi_purposes") else []:
+        for p in x[0].split(","):
+            if p.strip() and p.strip() not in pur:
+                pur.append(p.strip())
+    for p in BANK_PURPOSES:
+        if p not in pur:
+            pur.append(p)
+    for x in sql("select distinct sbi_purpose from `tabBank Transaction` where ifnull(sbi_purpose, '') != '' limit 200") if frappe.get_meta("Bank Transaction").has_field("sbi_purpose") else []:
+        if x[0] not in pur:
+            pur.append(x[0])
+    out["purposes"] = pur
+    out["who_out"] = BANK_WHO_OUT
+    out["who_in"] = BANK_WHO_IN
+    out["reasons"] = BANK_REASONS
+    done = True
+
+# what the party has open: invoices to match, orders to bill, drafts
+if act in ("bank_det_save", "bank_party_docs"):
+    txn = fd.get("txn") or ""
+    if not frappe.db.exists("Bank Transaction", txn):
+        frappe.throw("Bank line not found.")
+    bt = frappe.db.get_value("Bank Transaction", txn, ["deposit", "withdrawal", "company", "date"], as_dict=1)
+    money_in = frappe.utils.flt(bt.deposit) > 0
+    if act == "bank_det_save":
+        data = json.loads(fd.get("data") or "{}")
+        who = data.get("who") or ""
+        if who not in (BANK_WHO_IN if money_in else BANK_WHO_OUT):
+            frappe.throw("Choose who the money " + ("came from." if money_in else "went to."))
+        pdt = data.get("party_doctype") or ""
+        party = (data.get("party") or "").strip()
+        if pdt and pdt not in ("Customer", "Supplier", "Lead", "Employee", "Bank Account"):
+            pdt = ""
+        if pdt and party and not frappe.db.exists(pdt, party):
+            pdt = ""
+        pname = (data.get("party_name") or "").strip() or party
+        if not pname:
+            frappe.throw("Give the name.")
+        cc = data.get("cost_center") or ""
+        if not cc or not frappe.db.exists("Cost Center", cc):
+            frappe.throw("Choose the cost center.")
+        prj = data.get("project") or ""
+        if prj and not frappe.db.exists("Project", prj):
+            prj = ""
+        need = data.get("inv_needed") if data.get("inv_needed") in ("Yes", "No") else ""
+        vals = {"sbi_party_type": who, "sbi_party_doctype": pdt or None, "sbi_party": party or None, "sbi_party_name": pname[:140],
+            "sbi_cost_center": cc, "sbi_project": prj or None, "sbi_purpose": (data.get("purpose") or "").strip()[:140] or None, "sbi_inv_needed": need or None}
+        if need == "No":
+            rem = (data.get("remarks") or "").strip() or (pname + ((" – " + data.get("purpose")) if data.get("purpose") else ""))
+            vals.update({"sbi_check_status": "No Invoice", "sbi_reason": data.get("reason") or "Other", "sbi_remarks": rem,
+                "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now(), "sbi_match_doctype": None, "sbi_match_name": None})
+        frappe.db.set_value("Bank Transaction", txn, vals)
+        pdt_use = pdt
+        party_use = party
+    else:
+        pdt_use = fd.get("party_doctype") or ""
+        party_use = fd.get("party") or ""
+    docs = {"invoices": [], "orders": [], "drafts": [], "kind": "in" if money_in else "out"}
+    if pdt_use in ("Customer", "Supplier") and party_use:
+        idt = "Sales Invoice" if pdt_use == "Customer" else "Purchase Invoice"
+        odt = "Sales Order" if pdt_use == "Customer" else "Purchase Order"
+        pf2 = {"p": party_use, "bc": bt.company, "a": frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)}
+        pfield = "customer" if pdt_use == "Customer" else "supplier"
+        docs["invoices"] = sql("select name, posting_date date, base_grand_total g, outstanding_amount o, project from `tab" + idt +
+            "` inv where docstatus=1 and " + pfield + """=%(p)s and company=%(bc)s and ifnull(is_return, 0)=0
+            and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+            order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s), posting_date desc limit 8""", pf2, as_dict=1)
+        docs["drafts"] = sql("select name, posting_date date, base_grand_total g, project from `tab" + idt + "` where docstatus=0 and " + pfield +
+            "=%(p)s and company=%(bc)s order by modified desc limit 5", pf2, as_dict=1)
+        docs["orders"] = sql("select name, transaction_date date, base_grand_total g, per_billed, project, status from `tab" + odt +
+            "` where docstatus=1 and " + pfield + """=%(p)s and company=%(bc)s and ifnull(per_billed, 0) < 99.99
+            and status not in ('Closed', 'Completed', 'Cancelled') order by transaction_date desc limit 8""", pf2, as_dict=1)
+        docs["invoice_doctype"] = idt
+        docs["order_doctype"] = odt
+    out = docs
     done = True
 
 # ================================================================== BANK: entries with no invoice (for the owner)
@@ -4620,7 +4736,10 @@ table.fmt th { background: #e8f0fe; }
 .bcard .n .pill { font-size: 11px; white-space: nowrap; }
 .bcard .bsec { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); margin: 10px 0 4px; padding-top: 6px; border-top: 1px dashed var(--border-color); }
 .bprog { height: 6px; background: #eceff1; border-radius: 4px; overflow: hidden; margin: 2px 0 4px; }
-.bprog i { display: block; height: 100%; background: #2e7d32; }'''
+.bprog i { display: block; height: 100%; background: #2e7d32; }
+.bt-det { font-size: 12.5px; margin: 2px 0 8px; padding: 6px 10px; background: #f3f7ff; border: 1px solid #dbe6fb; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bt-det.none { background: none; border: 0; padding: 0; }
+.bt-det a { cursor: pointer; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -8984,6 +9103,8 @@ async function viewBankCheck(accName, show) {
 			<div class="tile go" data-act="bk-show" data-show="noinv"><div class="l">No invoice, remarked</div><div class="v">${c.no_invoice || 0}</div></div>
 			<div class="tile go" data-act="bk-show" data-show="all"><div class="l">All entries in period</div><div class="v">${c.total || 0}</div></div></div>`;
 	const rows = d.rows || [];
+	S.bankRows = {};
+	rows.forEach((t) => { S.bankRows[t.name] = t; });
 	if (!rows.length) {
 		h += `<div class="hint">${show === "check" ? "Nothing left to check in this period. ✔" : "No entries here."}
 			${!c.total ? ` <a data-act="bank-up" data-acc="${esc(accName)}">Upload a statement</a>` : ""}</div>`;
@@ -9001,12 +9122,13 @@ async function viewBankCheck(accName, show) {
 			h += `<span class="pill green">✔ Matched</span> <a data-act="open" data-dt="${esc(t.mdt)}" data-name="${esc(t.mname)}">${esc(t.mname)}</a>
 				<span class="muted">${esc(mi.party || "")}${mi.g ? " · " + money(mi.g) : ""}${mi.project ? " · " + esc(pLabel(findProject(mi.project))) : ""}</span>
 				${t.remarks ? `<span class="muted"> · ${esc(t.remarks)}</span>` : ""}
-				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>`;
+				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>${bdLine(t, false)}`;
 		} else if (t.st === "No Invoice") {
 			h += `<span class="pill orange">No invoice</span> <b>${esc(t.reason || "")}</b> — ${esc(t.remarks || "")}
 				<span class="muted">${t.checked_by ? " · " + esc(t.checked_by) : ""}</span>
-				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>`;
+				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>${bdLine(t, false)}`;
 		} else {
+			h += bdLine(t, true);
 			if ((t.cands || []).length) {
 				h += `<div class="bt-c"><span class="muted">Possible invoice:</span>${t.cands.map((x) => `
 					<button class="cand" data-act="bk-match" data-txn="${esc(t.name)}" data-dt="${esc(x.doctype)}" data-name="${esc(x.name)}"
@@ -9027,6 +9149,247 @@ async function viewBankCheck(accName, show) {
 	});
 	showView(h);
 	if (S.bankKeep) { q("#view").scrollTop = keepScroll; S.bankKeep = false; }
+}
+
+// ---------- entry details: who it was paid to / received from, cost center, purpose, then the invoice
+async function bankDetOpts() {
+	if (S.bdo && S.bdo.company === S.company) return S.bdo;
+	const d = await call("bank_det_opts", {});
+	d.company = S.company;
+	S.bdo = d;
+	return d;
+}
+const BD_DEFAULT_INV = { "Vendor with GST": "Yes", "Vendor without GST": "Yes", Client: "Yes" };
+const BD_REASON = { Employee: "Salary / wages", "Own account transfer": "Transfer between own accounts", "Walk-in / one-time": "Other", Others: "Other" };
+const BD_CSS = `<style>.bd-head{background:#f7f8fa;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px}.bd-h{margin:14px 0 6px;font-weight:600}.bd-t td{vertical-align:middle}.bd-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}</style>`;
+const INV_YES = "Yes – make or match the invoice", INV_NO = "No – no invoice for this entry";
+function bdNameList(o, who) {
+	if (who === "Vendor with GST") return o.suppliers.filter((x) => x.g).map((x) => ({ label: x.nm + " · " + x.g, value: x.nm }));
+	if (who === "Vendor without GST" || who === "Walk-in / one-time") return o.suppliers.map((x) => ({ label: x.nm + (x.g ? " · " + x.g : " · no GST"), value: x.nm }));
+	if (who === "Client") return o.customers.map((x) => ({ label: x.nm + (x.g ? " · " + x.g : "") + " · customer", value: x.nm }))
+		.concat(o.leads.map((x) => ({ label: x.nm + " · CRM " + x.n, value: x.nm + " [" + x.n + "]" })));
+	if (who === "Others") return o.customers.map((x) => ({ label: x.nm + " · customer", value: x.nm })).concat(o.suppliers.map((x) => ({ label: x.nm + " · vendor", value: x.nm })));
+	return [];
+}
+// the typed name → an existing supplier / customer / CRM lead, if there is one
+function bdResolve(o, who, typed) {
+	const t = String(typed || "").trim(), lo = t.toLowerCase();
+	if (!t) return { doctype: "", name: "", label: "" };
+	const lead = t.match(/\[([^\]]+)\]$/);
+	if (lead) { const l = o.leads.find((x) => x.n === lead[1]); if (l) return { doctype: "Lead", name: l.n, label: l.nm }; }
+	const find = (arr) => arr.find((x) => x.n.toLowerCase() === lo || String(x.nm || "").toLowerCase() === lo);
+	if (who.indexOf("Vendor") === 0 || who === "Walk-in / one-time") { const s = find(o.suppliers); if (s) return { doctype: "Supplier", name: s.n, label: s.nm, gstin: s.g }; }
+	if (who === "Client") {
+		const c = find(o.customers); if (c) return { doctype: "Customer", name: c.n, label: c.nm, gstin: c.g };
+		const l = find(o.leads); if (l) return { doctype: "Lead", name: l.n, label: l.nm };
+	}
+	if (who === "Others") {
+		const c = find(o.customers); if (c) return { doctype: "Customer", name: c.n, label: c.nm };
+		const s = find(o.suppliers); if (s) return { doctype: "Supplier", name: s.n, label: s.nm };
+	}
+	return { doctype: "", name: "", label: t };
+}
+
+async function bankDetails(txn) {
+	const t = (S.bankRows || {})[txn];
+	if (!t) return;
+	const o = await bankDetOpts();
+	const inn = Number(t.deposit || 0) > 0, amt = inn ? t.deposit : t.withdrawal;
+	const whoList = inn ? o.who_in : o.who_out;
+	const others = (S.bankAccounts || []).filter((x) => x.name !== S.bankAcc);
+	const who0 = whoList.indexOf(t.ptype) >= 0 ? t.ptype : "";
+	const name0 = t.pdt === "Lead" ? (t.pname || "") + " [" + t.party + "]" : (t.pname || "");
+	const dlg = new frappe.ui.Dialog({
+		title: __("Entry details · {0} {1}", [inn ? "+" : "−", money(amt)]), size: "large",
+		fields: [
+			{ fieldtype: "HTML", fieldname: "head" },
+			{ fieldtype: "Select", fieldname: "who", label: inn ? __("Received from") : __("Paid to"), reqd: 1, options: [""].concat(whoList), default: who0 },
+			{ fieldtype: "Data", fieldname: "party_name", label: __("Name"), depends_on: "eval:doc.who && !['Employee','Own account transfer'].includes(doc.who)",
+				description: __("Type to search, or type a new name") },
+			{ fieldtype: "Link", fieldname: "employee", label: __("Employee"), options: "Employee", depends_on: "eval:doc.who=='Employee'",
+				default: t.pdt === "Employee" ? t.party : "" },
+			{ fieldtype: "Select", fieldname: "own_acc", label: __("Other bank account"), depends_on: "eval:doc.who=='Own account transfer'",
+				options: [""].concat(others.map((x) => x.name)), default: t.pdt === "Bank Account" ? t.party : "" },
+			{ fieldtype: "HTML", fieldname: "party_hint" },
+			{ fieldtype: "Section Break", label: __("Where it belongs") },
+			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", default: t.project || "",
+				get_query: () => ({ filters: { company: S.company, status: "Open" } }) },
+			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", reqd: 1, default: t.cc || "",
+				get_query: () => ({ filters: { company: S.company, is_group: 0 } }) },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Data", fieldname: "purpose", label: __("Purpose"), default: t.purpose || "", description: __("e.g. Cement, Site wages, Diesel — or your own") },
+			{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remark"), default: t.st === "No Invoice" ? (t.remarks || "") : "" },
+			{ fieldtype: "Section Break", label: __("Invoice") },
+			{ fieldtype: "Select", fieldname: "inv", label: __("Is a GST invoice needed?"), options: [INV_YES, INV_NO],
+				default: t.inv_needed === "No" ? INV_NO : t.inv_needed === "Yes" ? INV_YES : INV_YES },
+			{ fieldtype: "Select", fieldname: "reason", label: __("Why no invoice"), options: [""].concat(o.reasons), depends_on: `eval:doc.inv=='${INV_NO}'`,
+				default: t.reason || "" },
+		],
+		primary_action_label: __("Save and continue"),
+		primary_action: (v) => bankDetSave(dlg, t, o, v),
+	});
+	dlg.fields_dict.head.$wrapper.html(BD_CSS + `<div class="bd-head"><b>${dt(t.date)}</b> · ${frappe.utils.escape_html(t.description || "")}${t.ref ? ` · ref ${frappe.utils.escape_html(t.ref)}` : ""}
+		<div class="${inn ? "text-success" : "text-danger"}" style="font-weight:600;margin-top:4px">${inn ? "Money in" : "Money out"} ${money(amt)}</div></div>`);
+	const inp = dlg.fields_dict.party_name.$input[0];
+	inp.value = name0;
+	let aw = null;
+	try { aw = new Awesomplete(inp, { list: bdNameList(o, who0), minChars: 0, maxItems: 40, autoFirst: true }); } catch (e) { /* plain text box then */ }
+	const hint = () => {
+		const v = dlg.get_values(true) || {};
+		const r = bdResolve(o, v.who || "", inp.value);
+		let h = "";
+		if (v.who && inp.value) {
+			if (r.doctype) h = `<span class="text-success">✓ ${r.doctype === "Lead" ? "CRM lead" : r.doctype} <b>${frappe.utils.escape_html(r.label)}</b>${r.gstin ? " · GSTIN " + r.gstin : ""}</span>`;
+			else h = `<span class="text-muted">New name — not in ${v.who === "Client" ? "customers / CRM" : "vendors"} yet${["Vendor with GST", "Vendor without GST", "Client"].indexOf(v.who) >= 0 ? ". You can create it on the next step." : "."}</span>`;
+			if (v.who === "Vendor with GST" && r.doctype === "Supplier" && !r.gstin) h += ` <span class="text-warning">· this vendor has no GSTIN</span>`;
+		}
+		dlg.fields_dict.party_hint.$wrapper.html(h ? `<div style="margin:-6px 0 8px;font-size:12px">${h}</div>` : "");
+	};
+	inp.addEventListener("input", hint);
+	inp.addEventListener("awesomplete-selectcomplete", hint);
+	inp.addEventListener("focus", () => { if (aw && !inp.value) aw.evaluate(); });
+	dlg.fields_dict.who.$input.on("change", () => {
+		const w = dlg.get_value("who");
+		if (aw) aw.list = bdNameList(o, w);
+		dlg.set_value("inv", (BD_DEFAULT_INV[w] || "No") === "Yes" ? INV_YES : INV_NO);
+		if (BD_REASON[w]) dlg.set_value("reason", BD_REASON[w]);
+		hint();
+	});
+	dlg.fields_dict.project.$input.on("change awesomplete-selectcomplete", () => setTimeout(() => {
+		const p = (o.projects || []).find((x) => x.n === dlg.get_value("project"));
+		if (p && p.cc) dlg.set_value("cost_center", p.cc);
+		const v = dlg.get_values(true) || {};
+		if (p && p.customer && v.who === "Client" && !inp.value) { const c = o.customers.find((x) => x.n === p.customer); inp.value = c ? c.nm : p.customer; hint(); }
+	}, 200));
+	try {
+		const pin = dlg.fields_dict.purpose.$input[0];
+		const pa = new Awesomplete(pin, { list: o.purposes || [], minChars: 0, maxItems: 30 });
+		pin.addEventListener("focus", () => pa.evaluate());
+	} catch (e) { /* ignore */ }
+	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
+	dlg.show();
+	hint();
+}
+
+async function bankDetSave(dlg, t, o, v) {
+	const who = v.who;
+	const inp = dlg.fields_dict.party_name.$input[0];
+	let pdt = "", party = "", pname = "";
+	if (who === "Employee") {
+		if (!v.employee) return frappe.msgprint(__("Choose the employee."));
+		pdt = "Employee"; party = v.employee; const e = o.employees.find((x) => x.n === v.employee); pname = e ? e.nm : v.employee;
+	} else if (who === "Own account transfer") {
+		if (!v.own_acc) return frappe.msgprint(__("Choose the other bank account."));
+		pdt = "Bank Account"; party = v.own_acc; pname = v.own_acc;
+	} else {
+		const r = bdResolve(o, who, inp.value);
+		if (!r.label) return frappe.msgprint(__("Type the name."));
+		pdt = r.doctype; party = r.name; pname = r.label;
+	}
+	const need = v.inv === INV_NO ? "No" : "Yes";
+	if (need === "No" && !v.reason) return frappe.msgprint(__("Choose why there is no invoice."));
+	const d = await call("bank_det_save", { txn: t.name, data: JSON.stringify({ who: who, party_doctype: pdt, party: party, party_name: pname,
+		cost_center: v.cost_center, project: v.project || "", purpose: v.purpose || "", inv_needed: need, reason: v.reason || "", remarks: v.remarks || "" }) });
+	dlg.hide();
+	Object.assign(t, { ptype: who, pdt: pdt, party: party, pname: pname, cc: v.cost_center, project: v.project || "", purpose: v.purpose || "", inv_needed: need });
+	if (need === "No") {
+		frappe.show_alert({ message: __("Saved — no invoice ({0})", [v.reason]), indicator: "green" }, 4);
+		return bankRefresh();
+	}
+	bankInvoiceStep(t, d, o);
+}
+
+function bankRefresh() {
+	S.bankKeep = true;
+	S.bankAccounts = null;
+	return viewBankCheck(S.bankAcc, S.bankShow);
+}
+
+// step 2: match one of the party's invoices, bill an open order, or make the invoice / order
+function bankInvoiceStep(t, d, o) {
+	const inn = Number(t.deposit || 0) > 0, amt = inn ? t.deposit : t.withdrawal;
+	const E = frappe.utils.escape_html;
+	const idt = inn ? "Sales Invoice" : "Purchase Invoice", odt = inn ? "Sales Order" : "Purchase Order", pdt = inn ? "Customer" : "Supplier";
+	let h = BD_CSS + `<div class="bd-head"><b>${E(t.pname)}</b> · ${inn ? "money in" : "money out"} <b>${money(amt)}</b> · ${dt(t.date)}${t.project ? " · " + E(t.project) : ""}</div>`;
+	if (t.pdt === pdt) {
+		const inv = d.invoices || [];
+		h += `<h6 class="bd-h">Invoices of ${E(t.pname)} not yet matched</h6>`;
+		h += inv.length ? `<table class="table table-sm bd-t"><tbody>${inv.map((x) => `<tr><td><b>${E(x.name)}</b></td><td>${dt(x.date)}</td>
+			<td class="text-right">${money(x.g)}${Number(x.o) > 0 ? `<div class="text-muted small">due ${money(x.o)}</div>` : ""}</td>
+			<td class="small ${Math.abs(Number(x.g) - amt) <= 1 || Math.abs(Number(x.o) - amt) <= 1 ? "text-success" : "text-muted"}">${Math.abs(Number(x.g) - amt) <= 1 || Math.abs(Number(x.o) - amt) <= 1 ? "same amount" : ""}</td>
+			<td class="text-right"><button class="btn btn-xs btn-primary" data-bd="match" data-n="${E(x.name)}">Match</button></td></tr>`).join("")}</tbody></table>`
+			: `<div class="text-muted small">None.</div>`;
+		if ((d.drafts || []).length) h += `<h6 class="bd-h">Draft invoices (not submitted)</h6>${d.drafts.map((x) => `<button class="btn btn-xs btn-default" data-bd="open" data-dt="${idt}" data-n="${E(x.name)}">${E(x.name)} · ${money(x.g)}</button>`).join(" ")}`;
+		h += `<h6 class="bd-h">Open ${inn ? "sales" : "purchase"} orders to bill</h6>`;
+		h += (d.orders || []).length ? `<table class="table table-sm bd-t"><tbody>${d.orders.map((x) => `<tr><td><b>${E(x.name)}</b></td><td>${dt(x.date)}</td>
+			<td class="text-right">${money(x.g)}</td><td class="small text-muted">${Math.round(Number(x.per_billed || 0))}% billed${x.project ? " · " + E(x.project) : ""}</td>
+			<td class="text-right"><button class="btn btn-xs btn-default" data-bd="from-order" data-n="${E(x.name)}">Make invoice from this order</button></td></tr>`).join("")}</tbody></table>`
+			: `<div class="text-muted small">None.</div>`;
+		h += `<div class="bd-acts"><button class="btn btn-sm btn-primary" data-bd="new-inv">＋ New ${inn ? "sales" : "purchase"} invoice</button>
+			<button class="btn btn-sm btn-default" data-bd="new-order">＋ New ${inn ? "sales" : "purchase"} order first</button></div>`;
+	} else if (t.pdt === "Lead") {
+		h += `<div class="alert alert-info small">${E(t.pname)} is a CRM lead, not a customer yet. Make the customer first, then the invoice.</div>
+			<div class="bd-acts"><button class="btn btn-sm btn-primary" data-bd="lead-cust">Make customer from lead ${E(t.party)}</button></div>`;
+	} else if (t.ptype.indexOf("Vendor") === 0 || t.ptype === "Client" || t.ptype === "Walk-in / one-time") {
+		h += `<div class="alert alert-warning small"><b>${E(t.pname)}</b> is not a ${inn ? "customer" : "vendor"} yet. Create it to make the invoice.</div>
+			<div class="bd-acts"><button class="btn btn-sm btn-primary" data-bd="new-party">＋ Create ${inn ? "customer" : "vendor"} ${E(t.pname)}</button></div>`;
+	} else {
+		h += `<div class="text-muted">For ${E(t.ptype)} pick the invoice number in the entry, or mark it “no invoice”.</div>`;
+	}
+	h += `<div class="text-muted small" style="margin-top:10px">After the invoice is submitted, come back to Bank check — it is shown first under “Possible invoice” for this entry.</div>`;
+	const dlg = new frappe.ui.Dialog({ title: __("Invoice for this entry"), size: "large", fields: [{ fieldtype: "HTML", fieldname: "b" }],
+		primary_action_label: __("Later"), primary_action: () => { dlg.hide(); bankRefresh(); } });
+	dlg.fields_dict.b.$wrapper.html(h);
+	const back = [["Bank", () => viewBankAccounts("overview")], [((S.bankAccounts || []).find((x) => x.name === S.bankAcc) || {}).account_name || S.bankAcc, () => viewBankCheck(S.bankAcc)]];
+	const vals = { project: t.project, cost_center: t.cc };
+	vals[inn ? "customer" : "supplier"] = t.party;
+	dlg.$wrapper.on("click", "[data-bd]", async (e) => {
+		const b = e.currentTarget.dataset, k = b.bd;
+		if (k === "match") { dlg.hide(); await call("bank_set", { txn: t.name, status: "Matched", doctype: idt, name: b.n }); frappe.show_alert({ message: __("Matched to {0}", [b.n]), indicator: "green" }); return bankRefresh(); }
+		dlg.hide();
+		if (k === "open") return frameForm(b.dt, b.n, back);
+		if (k === "from-order") return frameMapped(inn ? "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice"
+			: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", b.n, idt, { cost_center: t.cc }, back);
+		if (k === "new-inv") return frameNew(idt, vals, null, back);
+		if (k === "new-order") return frameNew(odt, vals, null, back);
+		if (k === "lead-cust") return frameMapped("erpnext.crm.doctype.lead.lead.make_customer", t.party, "Customer", {}, back);
+		if (k === "new-party") return frameNew(inn ? "Customer" : "Supplier", inn ? { customer_name: t.pname } : { supplier_name: t.pname }, null, back);
+	});
+	dlg.show();
+}
+
+// ERPNext's own "Create → Invoice from order" (or lead → customer), opened inside the page
+async function frameMapped(method, source, doctype, values, back) {
+	crumbs((back || []).concat([["New " + doctype, null]]), openTabLink());
+	showFrame();
+	const fz = frappe.dom.freeze(__("Opening {0}…", [__(doctype)]));
+	try {
+		const w = await frameWin();
+		w.frappe.model.open_mapped_doc({ method: method, source_name: source });
+		const frm = await waitFor(() => (w.cur_frm && w.cur_frm.doctype === doctype && w.cur_frm.is_new() ? w.cur_frm : null), 25000);
+		await sleep(500);
+		for (const k of Object.keys(values || {})) {
+			if (!values[k] || !frm.fields_dict[k]) continue;
+			await frm.set_value(k, values[k]);
+		}
+		return frm;
+	} catch (e) {
+		frappe.msgprint(__("Could not open the form inside the page. Please try again."));
+	} finally {
+		frappe.dom.unfreeze();
+	}
+}
+
+// one line with the details given for a bank entry
+function bdLine(t, unchecked) {
+	if (!t.ptype) return unchecked ? `<div class="bt-det none"><button class="btn sm pri" data-act="bk-det" data-txn="${esc(t.name)}">＋ Add details — ${Number(t.deposit || 0) > 0 ? "received from" : "paid to"}, cost center, invoice</button></div>` : "";
+	const parts = [`<b>${esc(t.ptype)}</b>`, esc(t.pname || "")];
+	if (t.cc) parts.push("CC " + esc(String(t.cc).replace(/ - [A-Z]+$/, "")));
+	if (t.project) parts.push(esc(pLabel(findProject(t.project) || { name: t.project })));
+	if (t.purpose) parts.push(esc(t.purpose));
+	return `<div class="bt-det">👤 ${parts.join(" · ")}
+		${unchecked && t.inv_needed === "Yes" ? `<span class="pill orange">invoice to make / match</span> <a data-act="bk-inv" data-txn="${esc(t.name)}">open invoice options</a>` : ""}
+		<a class="muted" data-act="bk-det" data-txn="${esc(t.name)}">✎ edit</a></div>`;
 }
 
 async function bankSet(args) {
@@ -9755,6 +10118,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "bk-det") bankDetails(el.dataset.txn);
+	else if (a === "bk-inv") {
+		const t = (S.bankRows || {})[el.dataset.txn];
+		if (t) bankDetOpts().then((o) => call("bank_party_docs", { txn: t.name, party_doctype: t.pdt || "", party: t.party || "" }).then((d) => bankInvoiceStep(t, d, o)));
+	}
 	else if (a === "bu-tpl-dl") downloadTplFormat();
 	else if (a === "bu-tpl-clear") {
 		frappe.confirm(__("Forget the saved statement format of this account? The next upload will be set up again."), async () => {
@@ -12450,6 +12818,16 @@ BT_FIELDS = [
     {"fieldname": "sbi_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_reason"},
     {"fieldname": "sbi_checked_by", "label": "Checked By", "fieldtype": "Link", "options": "User", "insert_after": "sbi_remarks", "read_only": 1},
     {"fieldname": "sbi_checked_on", "label": "Checked On", "fieldtype": "Datetime", "insert_after": "sbi_checked_by", "read_only": 1},
+    {"fieldname": "sbi_det_sb", "label": "Entry details (Lite ERP)", "fieldtype": "Section Break", "insert_after": "sbi_checked_on", "collapsible": 0},
+    {"fieldname": "sbi_party_type", "label": "Paid to / received from", "fieldtype": "Data", "insert_after": "sbi_det_sb", "in_standard_filter": 1},
+    {"fieldname": "sbi_party_doctype", "label": "Party Type", "fieldtype": "Data", "insert_after": "sbi_party_type"},
+    {"fieldname": "sbi_party", "label": "Party", "fieldtype": "Data", "insert_after": "sbi_party_doctype"},
+    {"fieldname": "sbi_party_name", "label": "Party Name", "fieldtype": "Data", "insert_after": "sbi_party", "in_list_view": 1},
+    {"fieldname": "sbi_det_cb", "fieldtype": "Column Break", "insert_after": "sbi_party_name"},
+    {"fieldname": "sbi_cost_center", "label": "Cost Center", "fieldtype": "Link", "options": "Cost Center", "insert_after": "sbi_det_cb", "in_standard_filter": 1},
+    {"fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project", "insert_after": "sbi_cost_center", "in_standard_filter": 1},
+    {"fieldname": "sbi_purpose", "label": "Purpose", "fieldtype": "Data", "insert_after": "sbi_project"},
+    {"fieldname": "sbi_inv_needed", "label": "Invoice Needed", "fieldtype": "Select", "options": "\nYes\nNo", "insert_after": "sbi_purpose"},
 ]
 if frappe.db.exists("DocType", "Bank Transaction"):
     for f in BT_FIELDS:

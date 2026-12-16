@@ -676,3 +676,6 @@ table.fmt th { background: #e8f0fe; }
 .bcard .bsec { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); margin: 10px 0 4px; padding-top: 6px; border-top: 1px dashed var(--border-color); }
 .bprog { height: 6px; background: #eceff1; border-radius: 4px; overflow: hidden; margin: 2px 0 4px; }
 .bprog i { display: block; height: 100%; background: #2e7d32; }
+.bt-det { font-size: 12.5px; margin: 2px 0 8px; padding: 6px 10px; background: #f3f7ff; border: 1px solid #dbe6fb; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bt-det.none { background: none; border: 0; padding: 0; }
+.bt-det a { cursor: pointer; }

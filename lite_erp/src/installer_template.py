@@ -116,6 +116,16 @@ BT_FIELDS = [
     {"fieldname": "sbi_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_reason"},
     {"fieldname": "sbi_checked_by", "label": "Checked By", "fieldtype": "Link", "options": "User", "insert_after": "sbi_remarks", "read_only": 1},
     {"fieldname": "sbi_checked_on", "label": "Checked On", "fieldtype": "Datetime", "insert_after": "sbi_checked_by", "read_only": 1},
+    {"fieldname": "sbi_det_sb", "label": "Entry details (Lite ERP)", "fieldtype": "Section Break", "insert_after": "sbi_checked_on", "collapsible": 0},
+    {"fieldname": "sbi_party_type", "label": "Paid to / received from", "fieldtype": "Data", "insert_after": "sbi_det_sb", "in_standard_filter": 1},
+    {"fieldname": "sbi_party_doctype", "label": "Party Type", "fieldtype": "Data", "insert_after": "sbi_party_type"},
+    {"fieldname": "sbi_party", "label": "Party", "fieldtype": "Data", "insert_after": "sbi_party_doctype"},
+    {"fieldname": "sbi_party_name", "label": "Party Name", "fieldtype": "Data", "insert_after": "sbi_party", "in_list_view": 1},
+    {"fieldname": "sbi_det_cb", "fieldtype": "Column Break", "insert_after": "sbi_party_name"},
+    {"fieldname": "sbi_cost_center", "label": "Cost Center", "fieldtype": "Link", "options": "Cost Center", "insert_after": "sbi_det_cb", "in_standard_filter": 1},
+    {"fieldname": "sbi_project", "label": "Project", "fieldtype": "Link", "options": "Project", "insert_after": "sbi_cost_center", "in_standard_filter": 1},
+    {"fieldname": "sbi_purpose", "label": "Purpose", "fieldtype": "Data", "insert_after": "sbi_project"},
+    {"fieldname": "sbi_inv_needed", "label": "Invoice Needed", "fieldtype": "Select", "options": "\nYes\nNo", "insert_after": "sbi_purpose"},
 ]
 if frappe.db.exists("DocType", "Bank Transaction"):
     for f in BT_FIELDS:

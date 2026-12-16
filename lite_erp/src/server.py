@@ -1143,7 +1143,9 @@ if act == "bank_list":
         sc = " and bt.sbi_check_status='No Invoice'"
     txns = sql("""select bt.name, bt.date, bt.description, bt.reference_number ref, bt.deposit, bt.withdrawal,
         ifnull(bt.sbi_check_status, '') st, bt.sbi_match_doctype mdt, bt.sbi_match_name mname, bt.sbi_reason reason,
-        bt.sbi_remarks remarks, bt.sbi_checked_by checked_by
+        bt.sbi_remarks remarks, bt.sbi_checked_by checked_by""" + (""", bt.sbi_party_type ptype, bt.sbi_party_doctype pdt, bt.sbi_party party,
+        bt.sbi_party_name pname, bt.sbi_cost_center cc, bt.sbi_project project, bt.sbi_purpose purpose, bt.sbi_inv_needed inv_needed"""
+        if frappe.get_meta("Bank Transaction").has_field("sbi_party_type") else "") + """
         from `tabBank Transaction` bt where bt.docstatus=1 and bt.bank_account=%(b)s and bt.date between %(f)s and %(t)s""" + sc +
         " order by bt.date, bt.creation limit 400", pf, as_dict=1)
     counts = sql("""select sum(case when ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
@@ -1188,7 +1190,25 @@ if act == "bank_list":
                 note = note + ", name in narration"
             scored.append({"doctype": dt_, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": g,
                 "outstanding": o, "project": inv.project, "note": note, "score": score})
-        t["cands"] = sorted(scored, key=lambda x: x["score"])[:3]
+        # invoices of the party picked in the entry details, whatever the amount
+        if t.get("party") and t.get("pdt") == ("Customer" if dt_ == "Sales Invoice" else "Supplier"):
+            pfield = "customer" if dt_ == "Sales Invoice" else "supplier"
+            have = [x["name"] for x in scored]
+            for inv in sql("select name, " + pcol + """ party, posting_date, base_grand_total g, outstanding_amount o, project
+                    from `tab""" + dt_ + "` inv where docstatus=1 and " + pfield + """=%(p)s and ifnull(is_return, 0)=0 and company=%(bc)s
+                    and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+                    order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s) limit 4""", {"p": t.party, "bc": bco, "a": amt}, as_dict=1):
+                if inv.name in have:
+                    for x in scored:
+                        if x["name"] == inv.name:
+                            x["score"] = x["score"] - 100
+                            x["note"] = x["note"] + ", same party"
+                    continue
+                g = frappe.utils.flt(inv.g)
+                scored.append({"doctype": dt_, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": g,
+                    "outstanding": frappe.utils.flt(inv.o), "project": inv.project, "note": "same party" + (", exact" if abs(g - amt) <= 1 else ""),
+                    "score": -60 if abs(g - amt) <= 1 else 10})
+        t["cands"] = sorted(scored, key=lambda x: x["score"])[:4]
         t["kind"] = dt_
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
@@ -1229,6 +1249,102 @@ if act == "bank_set":
         vals["sbi_checked_on"] = None
     frappe.db.set_value("Bank Transaction", txn, vals)
     out["ok"] = 1
+    done = True
+
+# ================================================================== BANK: who the money went to / came from, cost center, invoice
+BANK_WHO_OUT = ["Vendor with GST", "Vendor without GST", "Walk-in / one-time", "Employee", "Own account transfer", "Others"]
+BANK_WHO_IN = ["Client", "Own account transfer", "Others"]
+
+if act == "bank_det_opts":
+    bco = fd.get("company") or company
+    out["suppliers"] = sql("""select name n, supplier_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Supplier").has_field("gstin") else "''") +
+        """ g from `tabSupplier` where ifnull(disabled, 0)=0 order by supplier_name limit 5000""", as_dict=1)
+    out["customers"] = sql("""select name n, customer_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Customer").has_field("gstin") else "''") +
+        """ g from `tabCustomer` where ifnull(disabled, 0)=0 order by customer_name limit 5000""", as_dict=1)
+    out["leads"] = sql("""select name n, coalesce(nullif(company_name, ''), lead_name, name) nm from `tabLead`
+        where ifnull(status, '') not in ('Converted', 'Do Not Contact') order by modified desc limit 3000""", as_dict=1)
+    out["employees"] = sql("""select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name""", as_dict=1) \
+        if frappe.db.exists("DocType", "Employee") else []
+    out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
+        if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
+    out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+    out["projects"] = sql("""select name n, project_name nm, ifnull(cost_center, '') cc, ifnull(customer, '') customer from `tabProject`
+        where company=%s and status='Open' order by project_name""", bco, as_dict=1)
+    pur = []
+    for x in sql("select ifnull(sbi_purposes, '') from `tabBank Account` where ifnull(sbi_purposes, '') != ''") if frappe.get_meta("Bank Account").has_field("sbi_purposes") else []:
+        for p in x[0].split(","):
+            if p.strip() and p.strip() not in pur:
+                pur.append(p.strip())
+    for p in BANK_PURPOSES:
+        if p not in pur:
+            pur.append(p)
+    for x in sql("select distinct sbi_purpose from `tabBank Transaction` where ifnull(sbi_purpose, '') != '' limit 200") if frappe.get_meta("Bank Transaction").has_field("sbi_purpose") else []:
+        if x[0] not in pur:
+            pur.append(x[0])
+    out["purposes"] = pur
+    out["who_out"] = BANK_WHO_OUT
+    out["who_in"] = BANK_WHO_IN
+    out["reasons"] = BANK_REASONS
+    done = True
+
+# what the party has open: invoices to match, orders to bill, drafts
+if act in ("bank_det_save", "bank_party_docs"):
+    txn = fd.get("txn") or ""
+    if not frappe.db.exists("Bank Transaction", txn):
+        frappe.throw("Bank line not found.")
+    bt = frappe.db.get_value("Bank Transaction", txn, ["deposit", "withdrawal", "company", "date"], as_dict=1)
+    money_in = frappe.utils.flt(bt.deposit) > 0
+    if act == "bank_det_save":
+        data = json.loads(fd.get("data") or "{}")
+        who = data.get("who") or ""
+        if who not in (BANK_WHO_IN if money_in else BANK_WHO_OUT):
+            frappe.throw("Choose who the money " + ("came from." if money_in else "went to."))
+        pdt = data.get("party_doctype") or ""
+        party = (data.get("party") or "").strip()
+        if pdt and pdt not in ("Customer", "Supplier", "Lead", "Employee", "Bank Account"):
+            pdt = ""
+        if pdt and party and not frappe.db.exists(pdt, party):
+            pdt = ""
+        pname = (data.get("party_name") or "").strip() or party
+        if not pname:
+            frappe.throw("Give the name.")
+        cc = data.get("cost_center") or ""
+        if not cc or not frappe.db.exists("Cost Center", cc):
+            frappe.throw("Choose the cost center.")
+        prj = data.get("project") or ""
+        if prj and not frappe.db.exists("Project", prj):
+            prj = ""
+        need = data.get("inv_needed") if data.get("inv_needed") in ("Yes", "No") else ""
+        vals = {"sbi_party_type": who, "sbi_party_doctype": pdt or None, "sbi_party": party or None, "sbi_party_name": pname[:140],
+            "sbi_cost_center": cc, "sbi_project": prj or None, "sbi_purpose": (data.get("purpose") or "").strip()[:140] or None, "sbi_inv_needed": need or None}
+        if need == "No":
+            rem = (data.get("remarks") or "").strip() or (pname + ((" – " + data.get("purpose")) if data.get("purpose") else ""))
+            vals.update({"sbi_check_status": "No Invoice", "sbi_reason": data.get("reason") or "Other", "sbi_remarks": rem,
+                "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now(), "sbi_match_doctype": None, "sbi_match_name": None})
+        frappe.db.set_value("Bank Transaction", txn, vals)
+        pdt_use = pdt
+        party_use = party
+    else:
+        pdt_use = fd.get("party_doctype") or ""
+        party_use = fd.get("party") or ""
+    docs = {"invoices": [], "orders": [], "drafts": [], "kind": "in" if money_in else "out"}
+    if pdt_use in ("Customer", "Supplier") and party_use:
+        idt = "Sales Invoice" if pdt_use == "Customer" else "Purchase Invoice"
+        odt = "Sales Order" if pdt_use == "Customer" else "Purchase Order"
+        pf2 = {"p": party_use, "bc": bt.company, "a": frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)}
+        pfield = "customer" if pdt_use == "Customer" else "supplier"
+        docs["invoices"] = sql("select name, posting_date date, base_grand_total g, outstanding_amount o, project from `tab" + idt +
+            "` inv where docstatus=1 and " + pfield + """=%(p)s and company=%(bc)s and ifnull(is_return, 0)=0
+            and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+            order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s), posting_date desc limit 8""", pf2, as_dict=1)
+        docs["drafts"] = sql("select name, posting_date date, base_grand_total g, project from `tab" + idt + "` where docstatus=0 and " + pfield +
+            "=%(p)s and company=%(bc)s order by modified desc limit 5", pf2, as_dict=1)
+        docs["orders"] = sql("select name, transaction_date date, base_grand_total g, per_billed, project, status from `tab" + odt +
+            "` where docstatus=1 and " + pfield + """=%(p)s and company=%(bc)s and ifnull(per_billed, 0) < 99.99
+            and status not in ('Closed', 'Completed', 'Cancelled') order by transaction_date desc limit 8""", pf2, as_dict=1)
+        docs["invoice_doctype"] = idt
+        docs["order_doctype"] = odt
+    out = docs
     done = True
 
 # ================================================================== BANK: entries with no invoice (for the owner)
