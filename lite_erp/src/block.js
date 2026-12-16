@@ -4430,11 +4430,11 @@ function bdNameList(o, who) {
 }
 // the typed name → an existing supplier / customer / CRM lead, if there is one
 function bdResolve(o, who, typed) {
-	const t = String(typed || "").trim(), lo = t.toLowerCase();
+	const t = String(typed || "").trim(), norm = (x) => String(x || "").toLowerCase().replace(/\s+/g, " ").trim(), lo = norm(t);
 	if (!t) return { doctype: "", name: "", label: "" };
 	const lead = t.match(/\[([^\]]+)\]$/);
 	if (lead) { const l = o.leads.find((x) => x.n === lead[1]); if (l) return { doctype: "Lead", name: l.n, label: l.nm }; }
-	const find = (arr) => arr.find((x) => x.n.toLowerCase() === lo || String(x.nm || "").toLowerCase() === lo);
+	const find = (arr) => arr.find((x) => norm(x.n) === lo || norm(x.nm) === lo);
 	if (who.indexOf("Vendor") === 0 || who === "Walk-in / one-time") { const s = find(o.suppliers); if (s) return { doctype: "Supplier", name: s.n, label: s.nm, gstin: s.g }; }
 	if (who === "Client") {
 		const c = find(o.customers); if (c) return { doctype: "Customer", name: c.n, label: c.nm, gstin: c.g };
@@ -4481,7 +4481,8 @@ async function bankDetails(txn) {
 					return p && p.cc && p.cc_group ? { filters: { company: S.company, is_group: 0, parent_cost_center: p.cc } } : { filters: { company: S.company, is_group: 0 } };
 				} },
 			{ fieldtype: "Column Break" },
-			{ fieldtype: "Data", fieldname: "purpose", label: __("Purpose"), default: t.purpose || "", description: __("e.g. Cement, Site wages, Diesel — or your own") },
+			{ fieldtype: "Data", fieldname: "purpose", label: __("Purpose"), default: t.purpose || "", description: __("e.g. Material, Manpower, Equipment rent, Diesel — or your own"),
+				onchange: () => H.project && H.project(true) },
 			{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remark"), default: t.st === "No Invoice" ? (t.remarks || "") : "" },
 			{ fieldtype: "Section Break", label: __("Invoice") },
 			{ fieldtype: "Select", fieldname: "inv", label: __("Is a GST invoice needed?"), options: [INV_YES, INV_NO],
@@ -4521,17 +4522,18 @@ async function bankDetails(txn) {
 		if (BD_REASON[w]) dlg.set_value("reason", BD_REASON[w]);
 		hint();
 	};
-	H.project = () => setTimeout(() => {
+	H.project = (byPurpose) => setTimeout(() => {
 		const p = (o.projects || []).find((x) => x.n === dlg.get_value("project"));
 		if (p && p.cc) {
 			const cur = dlg.get_value("cost_center") || "";
-			if (!p.cc_group) dlg.set_value("cost_center", p.cc);
-			else if (!(o.cc_parent || {})[cur] || o.cc_parent[cur] !== p.cc) {
+			if (!p.cc_group) { if (!byPurpose) dlg.set_value("cost_center", p.cc); }
+			else if (byPurpose || !(o.cc_parent || {})[cur] || o.cc_parent[cur] !== p.cc) {
 				// the project's own cost center that matches the purpose (Material, Manpower …), else its General one
 				const kids = Object.keys(o.cc_parent || {}).filter((c) => o.cc_parent[c] === p.cc);
 				const pur = String(dlg.get_value("purpose") || "").toLowerCase();
-				const pick = kids.find((c) => pur && c.toLowerCase().indexOf(pur.split(" ")[0]) >= 0) || kids.find((c) => / General - /.test(c)) || "";
-				dlg.set_value("cost_center", pick);
+				const w = pur.split(/[\s\/,]+/)[0];
+				const pick = kids.find((c) => w.length >= 4 && c.toLowerCase().indexOf(" " + w) >= 0) || (byPurpose ? "" : kids.find((c) => / General - /.test(c))) || "";
+				if (pick && pick !== cur) dlg.set_value("cost_center", pick);
 			}
 		}
 		const v = dlg.get_values(true) || {};
@@ -4539,7 +4541,10 @@ async function bankDetails(txn) {
 	}, 150);
 	try {
 		const pin = dlg.fields_dict.purpose.$input[0];
-		const pa = new Awesomplete(pin, { list: o.purposes || [], minChars: 0, maxItems: 30 });
+		const plist = (o.purposes || []).slice();
+		["Material", "Manpower", "Equipment cost", "Equipment rent", "Subcontracting", "Overheads", "Diesel", "Transport"].forEach((x) => { if (!plist.some((y) => y.toLowerCase() === x.toLowerCase())) plist.push(x); });
+		const pa = new Awesomplete(pin, { list: plist, minChars: 0, maxItems: 30 });
+		pin.addEventListener("awesomplete-selectcomplete", () => H.project(true));
 		pin.addEventListener("focus", () => pa.evaluate());
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
