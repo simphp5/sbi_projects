@@ -2822,7 +2822,10 @@ if act == "project_from":
             "customer_address", "shipping_address_name"], as_dict=1)
         out = {"customer": so.customer, "customer_name": so.customer_name, "start": str(so.transaction_date or ""), "end": str(so.delivery_date or ""),
             "contract": frappe.utils.flt(so.rounded_total or so.grand_total), "billing": so.customer_address or "", "consignee": so.shipping_address_name or "",
-            "title": so.customer_name or ""}
+            "title": so.customer_name or "", "so": nm}
+        stc = "ifnull(sbi_stage, '')" if frappe.get_meta("Payment Schedule").has_field("sbi_stage") else "''"
+        out["milestones"] = sql("select idx, " + stc + """ stage, ifnull(description, '') description, ifnull(payment_term, '') term,
+            invoice_portion pct, payment_amount amt, due_date from `tabPayment Schedule` where parenttype='Sales Order' and parent=%s order by idx""", nm, as_dict=1)
     elif src == "Lead" and frappe.db.exists("Lead", nm):
         ld = frappe.get_doc("Lead", nm)
         cu = frappe.db.get_value("Customer", {"lead_name": nm}, "name") or ""
@@ -5003,7 +5006,10 @@ table.fmt th { background: #e8f0fe; }
 .pnew .pn-addr { margin-top: 8px; padding: 8px; border: 1px dashed var(--border-color); border-radius: 8px; }
 .pnew .pn-bud input { width: 100%; }
 .pnew .pn-bud td { vertical-align: top; }
-@media (max-width: 860px) { .pnew .g.g2 { grid-template-columns: 1fr; } .pnew .span2 { grid-column: auto; } }'''
+@media (max-width: 860px) { .pnew .g.g2 { grid-template-columns: 1fr; } .pnew .span2 { grid-column: auto; } }
+.pnew .pn-msopt { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.pnew .pn-msopt label, .pnew .chk { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.pnew .pn-msopt input, .pnew .chk input { width: auto; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -8535,7 +8541,7 @@ async function crmMake(el) {
 		if (proj) return viewMilestones(findProject(proj));
 		return frameNew("Sales Invoice", { company: company, customer: cust }, null, back);
 	}
-	if (t === "Project") return frameNew("Project", { project_name: cname || name, customer: cust, company: company }, null, back);
+	if (t === "Project") return viewProjectNew(src === "Lead" ? { lead: name } : src === "Sales Order" ? { so: name } : {});
 	if (t === "Lead") return viewLead(null, { company_name: cname, sbi_project: proj });
 	if (t === "Opportunity") return frameNew("Opportunity", cust ? { opportunity_from: "Customer", party_name: cust, sbi_project: proj, company: company }
 		: { sbi_project: proj, company: company }, null, back);
@@ -9777,36 +9783,15 @@ function bankInvoiceStep(t, d, o) {
 		dlg.hide();
 		if (k === "open") return frameForm(b.dt, b.n, back);
 		if (k === "from-order") return frameMapped(inn ? "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice"
-			: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", b.n, idt, { cost_center: t.cc }, back);
+			: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", b.n, { cost_center: t.cc }, back, "New " + idt + " from " + b.n);
 		if (k === "new-inv") return frameNew(idt, vals, null, back);
 		if (k === "new-order") return frameNew(odt, vals, null, back);
-		if (k === "lead-cust") return frameMapped("erpnext.crm.doctype.lead.lead.make_customer", t.party, "Customer", {}, back);
+		if (k === "lead-cust") return frameMapped("erpnext.crm.doctype.lead.lead.make_customer", t.party, {}, back, "New customer from " + t.party);
 		if (k === "new-party") return frameNew(inn ? "Customer" : "Supplier", inn ? { customer_name: t.pname } : { supplier_name: t.pname }, null, back);
 	});
 	dlg.show();
 }
 
-// ERPNext's own "Create → Invoice from order" (or lead → customer), opened inside the page
-async function frameMapped(method, source, doctype, values, back) {
-	crumbs((back || []).concat([["New " + doctype, null]]), openTabLink());
-	showFrame();
-	const fz = frappe.dom.freeze(__("Opening {0}…", [__(doctype)]));
-	try {
-		const w = await frameWin();
-		w.frappe.model.open_mapped_doc({ method: method, source_name: source });
-		const frm = await waitFor(() => (w.cur_frm && w.cur_frm.doctype === doctype && w.cur_frm.is_new() ? w.cur_frm : null), 25000);
-		await sleep(500);
-		for (const k of Object.keys(values || {})) {
-			if (!values[k] || !frm.fields_dict[k]) continue;
-			await frm.set_value(k, values[k]);
-		}
-		return frm;
-	} catch (e) {
-		frappe.msgprint(__("Could not open the form inside the page. Please try again."));
-	} finally {
-		frappe.dom.unfreeze();
-	}
-}
 
 // one line with the details given for a bank entry
 function bdLine(t, unchecked) {
@@ -9905,12 +9890,15 @@ async function viewProjectNew(from) {
 			<table class="olt pn-bud"><thead><tr><th>Budget head</th><th>Sub cost center</th><th class="r">Budget (₹)</th><th>Remarks</th><th></th></tr></thead><tbody id="pn-bud"></tbody>
 				<tfoot><tr><td colspan="2"><button class="btn sm" data-act="pn-bud-add">＋ Add expense head</button></td><td class="r"><b id="pn-bud-tot"></b></td><td colspan="2" class="muted small">Total goes to the project’s estimated cost</td></tr></tfoot></table>
 			<datalist id="pn-ccs">${(d.cc_cats || []).map((c) => `<option value="${E(c)}">`).join("")}</datalist>
+			<h3 class="lsec">5 · Milestones (from the sales order)</h3>
+			<div id="pn-ms"></div>
 		</div>
 		<div class="bar"><button class="btn pri big" data-act="pn-create">Create project</button><button class="btn" data-act="go" data-go="projects">Cancel</button></div>
 		<div id="pn-done"></div>`);
 	pnAddrSelects();
 	pnBudRender();
 	pnName();
+	pnMsRender();
 	if (from && from.so) { q("#pn-so").value = from.so; pnFrom("Sales Order", from.so); }
 	if (from && from.lead) { q("#pn-lead").value = from.lead; pnFrom("Lead", from.lead); }
 }
@@ -10067,10 +10055,32 @@ function pnBudTot() {
 	const el = q("#pn-bud-tot");
 	if (el) el.textContent = money(t);
 }
+// the order's billing milestones, or what to do when there is no sales order yet
+function pnMsRender() {
+	const box = q("#pn-ms");
+	if (!box) return;
+	const ms = S.pn.ms || [];
+	if (S.pn.so) {
+		box.innerHTML = ms.length ? `<div class="small">Sales order <b>${esc(S.pn.so)}</b> — these milestones become the project’s stages.</div>
+			<table class="olt"><thead><tr><th>#</th><th>Stage / milestone</th><th class="r">%</th><th class="r">Amount</th></tr></thead><tbody>${ms.map((m) => `<tr><td>${m.idx}</td>
+				<td>${esc(m.stage || m.description || m.term || "Milestone " + m.idx)}${m.stage && m.description && m.description !== m.stage ? `<div class="muted small">${esc(m.description)}</div>` : ""}</td>
+				<td class="r">${Number(m.pct || 0).toFixed(2)}</td><td class="r">${money(m.amt)}</td></tr>`).join("")}</tbody>
+			<tfoot><tr><td></td><td><b>Total</b></td><td class="r"><b>${ms.reduce((t, m) => t + Number(m.pct || 0), 0).toFixed(2)}</b></td><td class="r"><b>${money(ms.reduce((t, m) => t + Number(m.amt || 0), 0))}</b></td></tr></tfoot></table>`
+			: `<div class="warn">Sales order ${esc(S.pn.so)} has no milestones yet.</div>
+			<label class="chk"><input type="checkbox" id="pn-ms-after" checked> Open its milestones right after the project is saved</label>`;
+		return;
+	}
+	box.innerHTML = `<div class="warn">No sales order picked. Milestones come from the project’s sales order.</div>
+		<div class="pn-msopt">
+			<label><input type="radio" name="pn-msnext" value="so" checked> Create the sales order with its milestones right after saving the project</label>
+			<label><input type="radio" name="pn-msnext" value="pick"> Pick an existing sales order (top of this page)</label>
+			<label><input type="radio" name="pn-msnext" value="later"> Later</label></div>`;
+}
 async function pnFrom(src, name) {
 	if (!name) return;
 	const r = await call("project_from", { src: src, name: name });
-	if (src === "Sales Order") { S.pn.so = name; S.pn.lead = ""; } else { S.pn.lead = name; S.pn.so = ""; }
+	if (src === "Sales Order") { S.pn.so = name; S.pn.lead = ""; S.pn.ms = r.milestones || []; } else { S.pn.lead = name; S.pn.so = ""; S.pn.ms = []; }
+	pnMsRender();
 	q("#pn-fromtxt").textContent = src === "Sales Order" ? "From sales order " + name : "From CRM lead " + name;
 	if (r.title && !val("#pn-title")) q("#pn-title").value = r.title;
 	const cu = (S.pn.d.customers || []).find((c) => c.n === r.customer);
@@ -10129,6 +10139,14 @@ async function pnCreate(btn) {
 			<div class="bar"><button class="btn pri" data-act="pn-open" data-n="${esc(r.name)}">Open the full project form (other tabs)</button>
 			<button class="btn" data-act="go" data-go="projects">All projects</button></div>`;
 		q("#pn-done").scrollIntoView({ behavior: "smooth" });
+		const p = findProject(r.name);
+		const nextSel = R.querySelector('input[name="pn-msnext"]:checked');
+		if (p && !S.pn.so && nextSel && nextSel.value === "so") {
+			frappe.show_alert({ message: __("Now the sales order and its milestones for {0}", [r.project_name]), indicator: "blue" }, 5);
+			setTimeout(() => viewOrderForm(p, "sales"), 900);
+		} else if (p && S.pn.so && !(S.pn.ms || []).length && (q("#pn-ms-after") || {}).checked) {
+			setTimeout(() => viewMsEdit(p, S.pn.so), 900);
+		}
 	} catch (e) {
 		frappe.dom.unfreeze();
 		btn.disabled = false;
@@ -10968,7 +10986,7 @@ R.addEventListener("change", (e) => {
 	else if (id === "bu-hi") { const v = Math.max(1, Number(e.target.value || 1)) - 1; S.bu.hi = v; S.bu.map = guessMap(S.bu.raw[v] || []); buRender(); }
 	else if (id === "bu-pfrom") S.bu.pfrom = e.target.value;
 	else if (id === "pn-cust") pnCustChange();
-	else if (id === "pn-so") { if (e.target.value) { q("#pn-lead").value = ""; pnFrom("Sales Order", e.target.value); } }
+	else if (id === "pn-so") { if (e.target.value) { q("#pn-lead").value = ""; pnFrom("Sales Order", e.target.value); } else { S.pn.so = ""; S.pn.ms = []; pnMsRender(); } }
 	else if (id === "pn-lead") { const v = e.target.value.trim(); if ((S.pn.d.leads || []).some((l) => l.n === v)) { q("#pn-so").value = ""; pnFrom("Lead", v); } }
 	else if (id === "pn-bill" || id === "pn-cons") pnNewBox(id.slice(3));
 	else if (id === "pn-site") pnSiteTxt();

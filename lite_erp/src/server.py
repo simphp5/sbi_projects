@@ -2796,7 +2796,10 @@ if act == "project_from":
             "customer_address", "shipping_address_name"], as_dict=1)
         out = {"customer": so.customer, "customer_name": so.customer_name, "start": str(so.transaction_date or ""), "end": str(so.delivery_date or ""),
             "contract": frappe.utils.flt(so.rounded_total or so.grand_total), "billing": so.customer_address or "", "consignee": so.shipping_address_name or "",
-            "title": so.customer_name or ""}
+            "title": so.customer_name or "", "so": nm}
+        stc = "ifnull(sbi_stage, '')" if frappe.get_meta("Payment Schedule").has_field("sbi_stage") else "''"
+        out["milestones"] = sql("select idx, " + stc + """ stage, ifnull(description, '') description, ifnull(payment_term, '') term,
+            invoice_portion pct, payment_amount amt, due_date from `tabPayment Schedule` where parenttype='Sales Order' and parent=%s order by idx""", nm, as_dict=1)
     elif src == "Lead" and frappe.db.exists("Lead", nm):
         ld = frappe.get_doc("Lead", nm)
         cu = frappe.db.get_value("Customer", {"lead_name": nm}, "name") or ""

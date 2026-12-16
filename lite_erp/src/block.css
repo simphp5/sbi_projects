@@ -693,3 +693,6 @@ table.fmt th { background: #e8f0fe; }
 .pnew .pn-bud input { width: 100%; }
 .pnew .pn-bud td { vertical-align: top; }
 @media (max-width: 860px) { .pnew .g.g2 { grid-template-columns: 1fr; } .pnew .span2 { grid-column: auto; } }
+.pnew .pn-msopt { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.pnew .pn-msopt label, .pnew .chk { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.pnew .pn-msopt input, .pnew .chk input { width: auto; }
