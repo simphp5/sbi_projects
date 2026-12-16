@@ -9225,7 +9225,8 @@ async function bankDetails(txn) {
 				description: __("Pick the project first to see only its cost centers (Material, Manpower …)"),
 				get_query: () => {
 					const p = (o.projects || []).find((x) => x.n === (dlg && dlg.get_value("project")));
-					return p && p.cc && p.cc_group ? { filters: { company: S.company, is_group: 0, parent_cost_center: p.cc } } : { filters: { company: S.company, is_group: 0 } };
+					const base = p && p.cc ? (p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "") : "";
+					return base ? { filters: { company: S.company, is_group: 0, parent_cost_center: base } } : { filters: { company: S.company, is_group: 0 } };
 				} },
 			{ fieldtype: "Column Break" },
 			{ fieldtype: "Data", fieldname: "purpose", label: __("Purpose"), default: t.purpose || "", description: __("e.g. Material, Manpower, Equipment rent, Diesel — or your own"),
@@ -9269,19 +9270,20 @@ async function bankDetails(txn) {
 		if (BD_REASON[w]) dlg.set_value("reason", BD_REASON[w]);
 		hint();
 	};
+	// the project's cost centers: its own group, or the group its cost center sits in (… Material / Manpower / General …)
+	const ccBase = (p) => (p && p.cc ? (p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "") : "");
 	H.project = (byPurpose) => setTimeout(() => {
 		const p = (o.projects || []).find((x) => x.n === dlg.get_value("project"));
 		if (p && p.cc) {
 			const cur = dlg.get_value("cost_center") || "";
-			if (!p.cc_group) { if (!byPurpose) dlg.set_value("cost_center", p.cc); }
-			else if (byPurpose || !(o.cc_parent || {})[cur] || o.cc_parent[cur] !== p.cc) {
-				// the project's own cost center that matches the purpose (Material, Manpower …), else its General one
-				const kids = Object.keys(o.cc_parent || {}).filter((c) => o.cc_parent[c] === p.cc);
-				const pur = String(dlg.get_value("purpose") || "").toLowerCase();
-				const w = pur.split(/[\s\/,]+/)[0];
-				const pick = kids.find((c) => w.length >= 4 && c.toLowerCase().indexOf(" " + w) >= 0) || (byPurpose ? "" : kids.find((c) => / General - /.test(c))) || "";
-				if (pick && pick !== cur) dlg.set_value("cost_center", pick);
-			}
+			const base = ccBase(p);
+			const kids = base ? Object.keys(o.cc_parent || {}).filter((c) => o.cc_parent[c] === base) : [];
+			const SYN = { salary: "manpower", wages: "manpower", labour: "manpower", labor: "manpower", cement: "material", steel: "material", subcontract: "subcontracting", rent: "equipment rent", overhead: "overheads" };
+			const pur = String(dlg.get_value("purpose") || "").toLowerCase(), w0 = pur.split(/[\s\/,]+/)[0], w = SYN[w0] || w0;
+			const byPur = w.length >= 4 ? kids.find((c) => c.toLowerCase().indexOf(" " + w) >= 0) : "";
+			let pick = byPur || "";
+			if (!pick && !byPurpose && (kids.indexOf(cur) < 0 && cur !== p.cc)) pick = p.cc_group ? (kids.find((c) => / General - /.test(c)) || "") : p.cc;
+			if (pick && pick !== cur) dlg.set_value("cost_center", pick);
 		}
 		const v = dlg.get_values(true) || {};
 		if (p && p.customer && v.who === "Client" && !inp.value) { const c = o.customers.find((x) => x.n === p.customer); inp.value = c ? c.nm : p.customer; hint(); }
