@@ -179,7 +179,7 @@ const MENUS = [
 		["bank", "Daily bank check", "Match each entry to a GST invoice, or remark it"],
 		["bank-upload", "Upload bank statement", "Excel or CSV from the bank, every day"],
 		["bank-accounts", "Bank accounts", "Last statement and what is left to check"],
-		["new:Bank Account", "Add bank account", ""],
+		["bank-acc-new", "Add bank account", "Bank, last 6 digits, type, what it is used for"],
 		["bank-noinv", "Entries without invoice", "Reasons and remarks given"],
 		["route:bank-reconciliation-tool", "ERPNext reconciliation tool", "For the accounts team"],
 	] },
@@ -812,6 +812,7 @@ function go(key, menuId) {
 		bank: () => bankGo("check"),
 		"bank-upload": () => bankGo("upload"),
 		"bank-accounts": () => viewBankAccounts("overview"),
+		"bank-acc-new": () => viewBankAccForm(null),
 		"bank-noinv": viewBankNoInv,
 		hr: () => viewHr(),
 		projects: viewProjects,
@@ -3820,35 +3821,120 @@ async function viewBankAccounts(mode) {
 	S.current = () => viewBankAccounts(mode);
 	setMenu("bank");
 	crumbs([["Bank", null], [mode === "upload" ? "Upload statement — pick the account" : mode === "check" ? "Daily check — pick the account" : "Bank accounts", null]],
-		`<a data-act="go" data-go="new:Bank Account">+ Add bank account</a>`);
+		`<a data-act="go" data-go="bank-acc-new">+ Add bank account</a>`);
 	loading();
 	const list = await bankAccounts();
 	const today = frappe.datetime.get_today();
 	let h = `<h2 class="t">${mode === "upload" ? "Upload bank statement" : mode === "check" ? "Daily bank check" : "Bank accounts"}</h2>
-		<div class="sub">Upload each account’s statement every day, then check every entry against a GST sales or purchase invoice.</div><div class="cards">`;
+		<div class="sub">${mode === "upload" ? "<b>Step 1:</b> which account is this statement for? Tap the account." : "Upload each account’s statement every day, then check every entry against a GST sales or purchase invoice."}</div><div class="cards">`;
 	list.forEach((a) => {
 		const stale = !a.last_upload || String(a.last_upload) < today;
 		h += `<div class="card" data-act="${mode === "upload" ? "bank-up" : "bank-chk"}" data-acc="${esc(a.name)}">
-			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c " + esc(a.bank_account_no) : ""}</div>
+			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
+			${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
 			<div class="f"><span>Statement up to</span><b>${a.last_date ? dt(a.last_date) : "—"}</b></div>
 			<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
 			<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}</b></div>
 			<div class="f"><span>Matched / no invoice</span><b>${a.matched || 0} / ${a.no_invoice || 0}</b></div>
 			<div class="acts"><button class="btn sm pri" data-act="bank-up" data-acc="${esc(a.name)}">Upload statement</button>
-				<button class="btn sm" data-act="bank-chk" data-acc="${esc(a.name)}">Check entries</button></div>
+				<button class="btn sm" data-act="bank-chk" data-acc="${esc(a.name)}">Check entries</button>
+				<button class="btn sm ghost" data-act="baf-edit" data-acc="${esc(a.name)}">✎ Edit</button></div>
 		</div>`;
 	});
-	h += `<div class="card" data-act="go" data-go="new:Bank Account"><div class="n">+ Add bank account</div>
-		<div class="c">Bank, account number, IFSC and the ledger it posts to</div></div></div>`;
-	if (!list.length) h += `<div class="hint">No company bank accounts yet. Add one first (tick “Is Company Account” and pick its bank ledger).</div>`;
+	h += `<div class="card" data-act="go" data-go="bank-acc-new"><div class="n">+ Add bank account</div>
+		<div class="c">Bank, last 6 digits, type (savings / current / loan) and what it is used for</div></div></div>`;
+	if (!list.length) h += `<div class="hint">No company bank accounts yet. Add one first.</div>`;
 	showView(h);
 }
 
 function bankGo(mode) {
 	return bankAccounts().then((list) => {
-		if (list.length === 1) return mode === "upload" ? viewBankUpload(list[0].name) : viewBankCheck(list[0].name);
+		if (list.length === 1 && mode !== "upload") return viewBankCheck(list[0].name);
 		return viewBankAccounts(mode);
 	});
+}
+
+// ---------- add / edit a company bank account: bank, last 6 digits, type, what it is used for
+async function viewBankAccForm(name) {
+	S.here = () => viewBankAccForm(name);
+	setMenu("bank");
+	crumbs([["Bank", () => viewBankAccounts("overview")], [name ? "Edit bank account" : "Add bank account", null]]);
+	loading();
+	const d = await call("bank_acc_get", { name: name || "" });
+	const A = d.acc || { bank: "", last6: "", type: "Current", purposes: [], account: "", account_name: "" };
+	S.baf = { d: d, purposes: (d.purposes || []).slice(), on: (A.purposes || []).slice(), name: name || "", autoName: !A.account_name };
+	A.purposes.forEach((p) => { if (S.baf.purposes.indexOf(p) < 0) S.baf.purposes.push(p); });
+	showView(`<h2 class="t">${name ? "Edit bank account" : "Add bank account"}</h2>
+		<div class="sub">The company account the bank statements are uploaded for. Only the last 6 digits of the account number are kept.</div>
+		<div class="fm bankform">
+			<div class="g g3">
+				<label>Bank name *<input id="baf-bank" list="baf-banks" value="${esc(A.bank || "")}" placeholder="e.g. City Union Bank"></label>
+				<datalist id="baf-banks">${(d.banks || []).map((b) => `<option value="${esc(b)}">`).join("")}</datalist>
+				<label>Account no. – last 6 digits *<input id="baf-last6" inputmode="numeric" maxlength="6" value="${esc(A.last6 || "")}" placeholder="e.g. 012345"></label>
+				<label>Branch (optional)<input id="baf-branch" value="${esc(A.branch || "")}"></label>
+			</div>
+			<div class="lbl">Account type *</div>
+			<div class="seg baf-type">${(d.types || []).map((t) => `<a class="${A.type === t ? "on" : ""}" data-act="baf-type" data-t="${esc(t)}">${esc(t)}</a>`).join("")}</div>
+			<div class="lbl">Used for <span class="muted">(pick one or more, or add your own)</span></div>
+			<div class="chips baf-pur" id="baf-pur"></div>
+			<div class="bar"><input id="baf-newp" placeholder="Other purpose, e.g. Machinery rent" style="max-width:280px"><button class="btn sm" data-act="baf-addp">＋ Add</button></div>
+			<div class="g g3">
+				<label>Account name<input id="baf-name" value="${esc(A.account_name || "")}" placeholder="filled in by itself"></label>
+				<label>Ledger in accounts<select id="baf-ledger"><option value="">Make a new bank ledger for it</option>
+					${(d.ledgers || []).map((l) => `<option value="${esc(l.name)}" ${A.account === l.name ? "selected" : ""}>${esc(l.account_name)}</option>`).join("")}</select></label>
+			</div>
+		</div>
+		<div class="bar"><button class="btn pri big" data-act="baf-save">${name ? "Save changes" : "Add bank account"}</button>
+			<button class="btn" data-act="go" data-go="bank-accounts">Cancel</button></div>`);
+	bafPur();
+	bafName();
+}
+function bafPur() {
+	const box = q("#baf-pur");
+	if (!box) return;
+	box.innerHTML = S.baf.purposes.map((p) => `<a class="chip ${S.baf.on.indexOf(p) >= 0 ? "on" : ""}" data-act="baf-p" data-p="${esc(p)}">${S.baf.on.indexOf(p) >= 0 ? "✓ " : ""}${esc(p)}</a>`).join("");
+}
+function bafType() { const on = q(".baf-type a.on"); return on ? on.dataset.t : ""; }
+// the account name follows bank + type + last 6 digits until the user types their own
+function bafName() {
+	const el = q("#baf-name");
+	if (!el || !S.baf.autoName) return;
+	const b = val("#baf-bank"), l = val("#baf-last6"), t = bafType();
+	el.value = [b, t, l].filter(Boolean).join(" ");
+}
+async function bafSave(btn) {
+	const data = { name: S.baf.name, bank: val("#baf-bank"), last6: val("#baf-last6").replace(/\D/g, ""), type: bafType(), purposes: S.baf.on,
+		account_name: val("#baf-name"), account: val("#baf-ledger"), branch: val("#baf-branch"), company: S.company };
+	if (!data.bank) return frappe.msgprint(__("Give the bank name."));
+	if (data.last6.length !== 6) return frappe.msgprint(__("Give the last 6 digits of the account number."));
+	if (!data.type) return frappe.msgprint(__("Pick the account type."));
+	btn.disabled = true;
+	try {
+		const r = await call("bank_acc_save", { data: JSON.stringify(data) });
+		frappe.show_alert({ message: __("Bank account {0} saved", [r.name]), indicator: "green" }, 5);
+		S.bankAccounts = null;
+		viewBankAccounts("overview");
+	} catch (e) { btn.disabled = false; }
+}
+// the statement layout staff can fill in themselves when the bank's own Excel is not handy
+async function downloadFormat() {
+	const aoa = [["Sl No", "Date", "Details", "Credit", "Debit", "Remarks"],
+		[1, frappe.datetime.str_to_user(frappe.datetime.get_today()), "NEFT from ABC Pvt Ltd – invoice SBI/001/2026-27", 250000, "", "Customer payment"],
+		[2, frappe.datetime.str_to_user(frappe.datetime.get_today()), "UPI to Sri Balaji Cement", "", 38500, "Site material"]];
+	try {
+		const X = await loadXlsx();
+		const wb = X.utils.book_new();
+		const ws = X.utils.aoa_to_sheet(aoa);
+		ws["!cols"] = [{ wch: 7 }, { wch: 12 }, { wch: 52 }, { wch: 14 }, { wch: 14 }, { wch: 28 }];
+		X.utils.book_append_sheet(wb, ws, "Statement");
+		X.writeFile(wb, "Bank_statement_format.xlsx");
+	} catch (e) {
+		const csv = aoa.map((r) => r.map((c) => /[",]/.test(String(c)) ? '"' + String(c).replace(/"/g, '""') + '"' : c).join(",")).join("\n");
+		const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+		const link = document.createElement("a");
+		link.href = url; link.download = "Bank_statement_format.csv"; document.body.appendChild(link); link.click(); link.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 2000);
+	}
 }
 
 // ---------- reading the statement file
@@ -3946,7 +4032,8 @@ function guessMap(head) {
 	const first = (...ix) => { for (const i of ix) if (i >= 0) return i; return -1; };
 	const m = {
 		date: first(find(/(txn|tran|transaction|posting).*date/), find(/^date$/), find(/date/, /value/), find(/date/)),
-		description: find(/narration|description|particular|remark|details/),
+		description: first(find(/narration|description|particular|details/), find(/remark/)),
+		remarks: find(/remark/),
 		reference: find(/ref|chq|cheque|utr|instrument/),
 		withdrawal: find(/withdraw|debit|^dr\.?$|dr amount|dr\.? amt/, /dr.?\/.?cr|cr.?\/.?dr/),
 		deposit: find(/deposit|credit|^cr\.?$|cr amount|cr\.? amt/, /dr.?\/.?cr|cr.?\/.?dr/),
@@ -3955,6 +4042,7 @@ function guessMap(head) {
 		balance: find(/balance|^bal\.?$/),
 	};
 	if (m.reference === m.description) m.reference = -1;
+	if (m.remarks === m.description) m.remarks = -1;
 	return m;
 }
 
@@ -3983,10 +4071,11 @@ function buildRows(raw, hi, m) {
 		}
 		if (!wd && !dp) continue;
 		const desc = m.description >= 0 ? String(r[m.description]).replace(/\s+/g, " ").trim() : "";
+		const rem = m.remarks >= 0 ? String(r[m.remarks]).replace(/\s+/g, " ").trim() : "";
 		let ref = m.reference >= 0 ? String(r[m.reference]).trim() : "";
 		if (!ref || ref === "-" || ref === "0") ref = refFromNarration(desc);
 		const balTxt = m.balance >= 0 ? String(r[m.balance]).trim() : "";
-		out.push({ date: date, description: desc, reference: ref, withdrawal: Math.round(wd * 100) / 100,
+		out.push({ date: date, description: desc, remarks: rem, reference: ref, withdrawal: Math.round(wd * 100) / 100,
 			deposit: Math.round(dp * 100) / 100, balance: balTxt, _bal: balTxt ? parseAmt(balTxt).n : null });
 	}
 	// Trust the running balance over the Debit/Credit columns (as for City Union Bank):
@@ -4060,11 +4149,14 @@ async function viewBankUpload(accName) {
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx) or CSV — or drop it here</span>
 				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt"></label>
-			<div class="box howto"><h3>${ICON("info")} Getting the Excel from the bank</h3>
-				<ol><li><b>City Union Bank:</b> Net Banking → Accounts → Account Statement → pick the account and dates → Format <b>Excel</b> → Download.</li>
-				<li>Other banks: download the statement as Excel or CSV, not PDF.</li>
-				<li>Upload it as it is — the bank’s title lines and the TOTAL line are skipped by themselves.</li></ol>
-				<button class="btn" data-act="bu-sample" data-acc="${esc(accName)}">${ICON("download")} Download sample Excel</button></div>
+			<div class="box howto"><h3>${ICON("info")} Step 2: the Excel format</h3>
+				<table class="fmt"><thead><tr><th>Sl No</th><th>Date</th><th>Details</th><th class="r">Credit</th><th class="r">Debit</th><th>Remarks</th></tr></thead>
+				<tbody><tr><td>1</td><td>16-12-2026</td><td>NEFT from ABC Pvt Ltd</td><td class="r">2,50,000</td><td></td><td>Customer payment</td></tr>
+				<tr><td>2</td><td>16-12-2026</td><td>UPI to Sri Balaji Cement</td><td></td><td class="r">38,500</td><td>Site material</td></tr></tbody></table>
+				<ul><li><b>Credit</b> = money into the account, <b>Debit</b> = money out. One of the two in each row.</li>
+				<li>The bank’s own Excel also works as it is (City Union Bank: Net Banking → Accounts → Account Statement → Format <b>Excel</b>). Not PDF.</li></ul>
+				<div class="bar"><button class="btn pri" data-act="bu-format">${ICON("download")} Download Excel format</button>
+				<button class="btn" data-act="bu-sample" data-acc="${esc(accName)}">${ICON("download")} City Union Bank sample</button></div></div>
 		</div>
 		<div id="bu-out"></div>`);
 }
@@ -4072,7 +4164,7 @@ async function viewBankUpload(accName) {
 function buRender() {
 	const b = S.bu;
 	const head = (b.raw[b.hi] || []).map((h, i) => String(h || "Column " + (i + 1)));
-	const fields = [["date", "Date *"], ["description", "Narration"], ["reference", "Cheque / ref no"], ["withdrawal", "Withdrawal (debit)"],
+	const fields = [["date", "Date *"], ["description", "Details / narration"], ["remarks", "Remarks"], ["reference", "Cheque / ref no"], ["withdrawal", "Withdrawal (debit)"],
 		["deposit", "Deposit (credit)"], ["amount", "Single amount column"], ["drcr", "Dr / Cr column"], ["balance", "Balance"]];
 	const sel = (f) => `<select class="bu-map" data-f="${f}"><option value="-1">— none —</option>${head.map((h, i) =>
 		`<option value="${i}" ${b.map[f] === i ? "selected" : ""}>${esc(h).slice(0, 40)}</option>`).join("")}</select>`;
@@ -4925,6 +5017,19 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bk-show") viewBankCheck(S.bankAcc, el.dataset.show);
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
+	else if (a === "bu-format") downloadFormat();
+	else if (a === "baf-edit") { e.stopPropagation(); viewBankAccForm(el.dataset.acc); }
+	else if (a === "baf-save") bafSave(el);
+	else if (a === "baf-type") { R.querySelectorAll(".baf-type a").forEach((x) => x.classList.toggle("on", x === el)); bafName(); }
+	else if (a === "baf-p") { const p = el.dataset.p, i = S.baf.on.indexOf(p); if (i >= 0) S.baf.on.splice(i, 1); else S.baf.on.push(p); bafPur(); }
+	else if (a === "baf-addp") {
+		const p = val("#baf-newp").replace(/,/g, " ").trim();
+		if (!p) return;
+		if (S.baf.purposes.indexOf(p) < 0) S.baf.purposes.push(p);
+		if (S.baf.on.indexOf(p) < 0) S.baf.on.push(p);
+		q("#baf-newp").value = "";
+		bafPur();
+	}
 	else if (a === "help-drawer") { R.querySelectorAll(".m.open").forEach((x) => x.classList.remove("open")); el.blur && el.blur(); helpDrawer(el.dataset.h || S.menu); }
 	else if (a === "help-close") helpClose();
 	else if (a === "boq-edit") viewBoqEdit(findProject(el.dataset.p), el.dataset.stage);
@@ -5051,6 +5156,8 @@ R.addEventListener("input", (e) => {
 	if (S.ms && q("#o-lines")) { clearTimeout(S.dT); S.dT = setTimeout(olDraftSave, 400); }
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
+	if (S.baf && e.target.id === "baf-name") S.baf.autoName = !e.target.value;
+	if (S.baf && (e.target.id === "baf-bank" || e.target.id === "baf-last6")) { if (e.target.id === "baf-last6") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); bafName(); }
 	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
 	if (e.target.closest && e.target.closest("#ld-work")) { if (e.target.classList.contains("w-area_sqft")) e.target.dataset.man = e.target.value ? "1" : "0"; leadWorkTotals(); }
 	if (e.target.classList.contains("pi-q")) { const b = e.target.closest(".poi"); if (b) poInvTotals(b); return; }

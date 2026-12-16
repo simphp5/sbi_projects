@@ -884,7 +884,8 @@ BANK_REASONS = ("Loan / capital", "Transfer between own accounts", "Advance (inv
 
 if act == "bank_accounts":
     cc = " and ba.company=%(c)s" if company else ""
-    rows = sql("""select ba.name, ba.account_name, ba.bank, ba.bank_account_no, ba.account, ba.company
+    rows = sql("""select ba.name, ba.account_name, ba.bank, ba.bank_account_no, ba.account, ba.company, ifnull(ba.account_type, '') acc_type,
+        """ + ("ifnull(ba.sbi_purposes, '')" if frappe.get_meta("Bank Account").has_field("sbi_purposes") else "''") + """ purposes
         from `tabBank Account` ba where ifnull(ba.is_company_account, 0)=1 and ifnull(ba.disabled, 0)=0""" + cc +
         " order by ba.account_name", pf, as_dict=1)
     for r in rows:
@@ -896,6 +897,96 @@ if act == "bank_accounts":
         r.update(st)
     out["accounts"] = rows
     out["reasons"] = BANK_REASONS
+    done = True
+
+# ================================================================== BANK: add / edit a company bank account (simple form)
+BANK_ACC_TYPES = ["Savings", "Current", "Loan", "Other"]
+BANK_PURPOSES = ["Purchase", "Sales", "Site expense", "Salary", "Equipment", "Travel", "GST / Tax", "Loan / EMI", "Petty cash"]
+
+if act == "bank_acc_get":
+    bco = fd.get("company") or company
+    used = []
+    if frappe.get_meta("Bank Account").has_field("sbi_purposes"):
+        for x in sql("select ifnull(sbi_purposes, '') p from `tabBank Account` where ifnull(sbi_purposes, '') != ''"):
+            for p in x[0].split(","):
+                p = p.strip()
+                if p and p not in BANK_PURPOSES and p not in used:
+                    used.append(p)
+    out = {"banks": frappe.get_all("Bank", pluck="name", order_by="name", limit_page_length=500),
+        "types": BANK_ACC_TYPES, "purposes": BANK_PURPOSES + used,
+        "ledgers": sql("""select name, account_name from `tabAccount` where company=%s and account_type='Bank' and is_group=0 and ifnull(disabled, 0)=0
+            order by account_name""", bco, as_dict=1), "acc": None}
+    ba = fd.get("name") or ""
+    if ba and frappe.db.exists("Bank Account", ba):
+        d = frappe.get_doc("Bank Account", ba)
+        out["acc"] = {"name": d.name, "account_name": d.account_name, "bank": d.bank, "last6": (d.bank_account_no or "")[-6:],
+            "type": d.get("account_type") or "", "account": d.account, "purposes": [p.strip() for p in (d.get("sbi_purposes") or "").split(",") if p.strip()],
+            "branch": d.get("branch_code") or "", "is_default": d.get("is_default") or 0}
+    done = True
+
+if act == "bank_acc_save":
+    data = json.loads(fd.get("data") or "{}")
+    bco = data.get("company") or company
+    last6 = "".join([ch for ch in (data.get("last6") or "") if ch.isdigit()])
+    if len(last6) != 6:
+        frappe.throw("Give the last 6 digits of the account number.")
+    bank = (data.get("bank") or "").strip()
+    if not bank:
+        frappe.throw("Give the bank name.")
+    if not frappe.db.exists("Bank", bank):
+        frappe.get_doc({"doctype": "Bank", "bank_name": bank}).insert(ignore_permissions=True)
+    atype = data.get("type") if data.get("type") in BANK_ACC_TYPES else "Other"
+    if not frappe.db.exists("Bank Account Type", atype):
+        frappe.get_doc({"doctype": "Bank Account Type", "account_type": atype}).insert(ignore_permissions=True)
+    purposes = []
+    for p in (data.get("purposes") or []):
+        p = (p or "").replace(",", " ").strip()[:40]
+        if p and p not in purposes:
+            purposes.append(p)
+    aname = (data.get("account_name") or "").strip() or (bank + " " + atype + " " + last6)
+    # the ledger the bank posts to: the one picked, or a new one under the company's bank group
+    ledger = data.get("account") or ""
+    if ledger and not frappe.db.exists("Account", {"name": ledger, "company": bco}):
+        ledger = ""
+    if not ledger:
+        parent = ""
+        if atype == "Loan":
+            parent = frappe.db.get_value("Account", {"company": bco, "is_group": 1, "account_name": ["like", "%Overdraft%"]}, "name") or \
+                frappe.db.get_value("Account", {"company": bco, "is_group": 1, "account_name": ["like", "Loans (Liabilities)%"]}, "name") or ""
+        if not parent:
+            parent = frappe.db.get_value("Account", {"company": bco, "is_group": 1, "account_type": "Bank"}, "name") or \
+                frappe.db.get_value("Account", {"company": bco, "is_group": 1, "account_name": ["like", "Bank Accounts%"]}, "name")
+        if not parent:
+            frappe.throw("No bank group in the chart of accounts of " + bco + ". Pick the ledger instead.")
+        lname = (bank + " " + atype + " " + last6)[:120]
+        ledger = frappe.db.get_value("Account", {"company": bco, "account_name": lname}, "name")
+        if not ledger:
+            acc = frappe.get_doc({"doctype": "Account", "account_name": lname, "parent_account": parent, "company": bco,
+                "account_type": "Bank", "is_group": 0})
+            acc.insert(ignore_permissions=True)
+            ledger = acc.name
+    name = data.get("name") or ""
+    if name and frappe.db.exists("Bank Account", name):
+        d = frappe.get_doc("Bank Account", name)
+    else:
+        d = frappe.new_doc("Bank Account")
+        d.account_name = aname
+    d.bank = bank
+    d.account_type = atype
+    d.bank_account_no = last6
+    d.is_company_account = 1
+    d.company = bco
+    d.account = ledger
+    if frappe.get_meta("Bank Account").has_field("sbi_purposes"):
+        d.sbi_purposes = ", ".join(purposes)
+    if data.get("branch") is not None and frappe.get_meta("Bank Account").has_field("branch_code"):
+        d.branch_code = (data.get("branch") or "").strip()[:60]
+    d.flags.ignore_permissions = True
+    if name:
+        d.save(ignore_permissions=True)
+    else:
+        d.insert(ignore_permissions=True)
+    out = {"name": d.name, "ledger": ledger}
     done = True
 
 # ================================================================== BANK: save an uploaded statement
@@ -918,6 +1009,9 @@ if act == "bank_upload":
             skipped += 1
             continue
         desc = (r.get("description") or "").strip()
+        rem = (r.get("remarks") or "").strip()
+        if rem and rem not in desc:
+            desc = (desc + " | " + rem) if desc else rem
         ref = (r.get("reference") or "").strip()[:140]
         key = (ba + "|" + d + "|" + str(wd) + "|" + str(dp) + "|" + str(r.get("balance") or "") + "|" + (ref or desc[:40]))[:140]
         if frappe.db.exists("Bank Transaction", {"transaction_id": key, "docstatus": ["<", 2]}):
