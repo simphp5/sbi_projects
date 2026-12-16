@@ -4020,8 +4020,143 @@ function parseCsv(text) {
 	return rows;
 }
 
+// ---------- PDF statements: text read in the browser (pdf.js), rebuilt into rows under the heading columns
+const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+async function loadPdfJs() {
+	if (window.pdfjsLib && window.pdfjsLib.__lx) return window.pdfjsLib;
+	if (!window.pdfjsLib) {
+		await new Promise((res, rej) => {
+			const s = document.createElement("script");
+			s.src = PDFJS + "pdf.min.js";
+			s.onload = res;
+			s.onerror = () => rej(new Error("blocked"));
+			document.head.appendChild(s);
+		});
+	}
+	const lib = window.pdfjsLib;
+	try {
+		const code = await (await fetch(PDFJS + "pdf.worker.min.js")).text();
+		lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+	} catch (e) {
+		lib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js";
+	}
+	lib.__lx = 1;
+	return lib;
+}
+function askPdfPassword(wrong) {
+	return new Promise((res) => {
+		const d = new frappe.ui.Dialog({ title: __("PDF password"), fields: [
+			{ fieldtype: "HTML", options: `<div class="${wrong ? "text-danger" : "text-muted"} small">${wrong ? "Wrong password — try again." : "The bank has locked this statement with a password (often the customer ID or date of birth). It is only used here in your browser to open the file."}</div>` },
+			{ fieldtype: "Password", fieldname: "pw", label: __("Password"), reqd: 1 }],
+			primary_action_label: __("Open"), primary_action: (v) => { d.hide(); res(v.pw); } });
+		d.onhide = () => res(null);
+		d.show();
+	});
+}
+async function readPdf(file) {
+	let lib;
+	try { lib = await loadPdfJs(); }
+	catch (e) { throw new Error(__("Could not load the PDF reader. Download the statement as Excel instead.")); }
+	const data = new Uint8Array(await file.arrayBuffer());
+	let doc = null, pw, wrong = false;
+	for (let tries = 0; tries < 5; tries++) {
+		try { doc = await lib.getDocument({ data: data.slice(), password: pw }).promise; break; }
+		catch (e) {
+			if (e && e.name === "PasswordException") {
+				pw = await askPdfPassword(wrong || e.code === 2);
+				wrong = true;
+				if (pw === null) throw new Error(__("This PDF needs its password to be opened."));
+				continue;
+			}
+			throw new Error(__("Could not read this PDF: {0}", [String((e && e.message) || e)]));
+		}
+	}
+	if (!doc) throw new Error(__("Could not open the PDF."));
+	// text lines: items on the same height, left to right; nearby items joined into one cell
+	const lines = [];
+	for (let pn = 1; pn <= doc.numPages; pn++) {
+		const page = await doc.getPage(pn);
+		const tc = await page.getTextContent();
+		const items = tc.items.filter((it) => it.str && it.str.trim()).map((it) => ({ s: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0, h: Math.abs(it.transform[3]) || 8 }));
+		items.sort((a, b) => b.y - a.y || a.x - b.x);
+		let cur = null;
+		items.forEach((it) => {
+			if (cur && Math.abs(cur.y - it.y) <= Math.max(2.5, it.h * 0.35)) cur.items.push(it);
+			else { cur = { page: pn, y: it.y, h: it.h, items: [it] }; lines.push(cur); }
+		});
+	}
+	lines.forEach((l) => {
+		l.items.sort((a, b) => a.x - b.x);
+		const cells = [];
+		l.items.forEach((it) => {
+			const c = cells[cells.length - 1];
+			const gap = c ? it.x - c.x1 : 99;
+			if (c && gap < Math.max(3, it.h * 0.6)) { c.s += (gap > 0.8 ? " " : "") + it.s; c.x1 = Math.max(c.x1, it.x + it.w); }
+			else cells.push({ s: it.s, x0: it.x, x1: it.x + it.w });
+		});
+		cells.forEach((c) => { c.s = c.s.replace(/\s+/g, " ").trim(); });
+		l.cells = cells.filter((c) => c.s);
+	});
+	if (!lines.length) throw new Error(__("No text in this PDF — it looks like a scanned picture. Download the statement as Excel or CSV from net banking instead."));
+	const isHead = (l) => { const j = l.cells.map((c) => c.s.toLowerCase()).join("|"); return /date/.test(j) && /(withdraw|debit|deposit|credit|amount|\bdr\b|\bcr\b)/.test(j) && l.cells.length >= 3; };
+	const out = [];
+	let anchors = null, labels = null, dateCol = -1, descCol = -1, last = null, lastLine = null;
+	for (let i = 0; i < lines.length; i++) {
+		const l = lines[i];
+		// the heading row, also when it is split over two lines ("Txn" / "Date", "Withdrawal" / "Amount")
+		const nx = lines[i + 1];
+		let hc = null;
+		if (nx && nx.page === l.page && l.y - nx.y < l.h * 1.9 && !nx.cells.some((c) => parseDate(c.s))) {
+			const m = l.cells.map((c) => Object.assign({}, c));
+			nx.cells.forEach((c) => {
+				const h = m.find((x) => c.x1 >= x.x0 - 4 && c.x0 <= x.x1 + 4);
+				if (h) { h.s += " " + c.s; h.x0 = Math.min(h.x0, c.x0); h.x1 = Math.max(h.x1, c.x1); }
+				else m.push(Object.assign({}, c));
+			});
+			m.sort((a, b) => a.x0 - b.x0);
+			if (isHead({ cells: m })) { hc = m; i++; }
+		}
+		if (!hc && isHead(l)) hc = l.cells.map((c) => Object.assign({}, c));
+		if (hc) {
+			const first = !anchors;
+			anchors = hc;
+			labels = hc.map((c) => c.s);
+			const L = labels.map((x) => x.toLowerCase());
+			dateCol = L.findIndex((x) => /(txn|tran|transaction|posting).*date/.test(x));
+			if (dateCol < 0) dateCol = L.findIndex((x) => /date/.test(x) && !/value/.test(x));
+			if (dateCol < 0) dateCol = L.findIndex((x) => /date/.test(x));
+			descCol = L.findIndex((x) => /narration|description|particular|details|remark/.test(x));
+			if (first) out.push(labels.slice());
+			last = null;
+			continue;
+		}
+		if (!anchors) { out.push(l.cells.map((c) => c.s)); continue; }
+		const cuts = anchors.slice(0, -1).map((a, k) => (a.x1 + anchors[k + 1].x0) / 2);
+		const row = labels.map(() => "");
+		l.cells.forEach((c) => {
+			const mid = (c.x0 + c.x1) / 2;
+			let k = cuts.findIndex((x) => mid < x);
+			if (k < 0) k = anchors.length - 1;
+			row[k] = row[k] ? row[k] + " " + c.s : c.s;
+		});
+		const hasDate = dateCol >= 0 && parseDate(row[dateCol]);
+		const hasAmt = row.some((v, k) => k !== dateCol && k !== descCol && /\d[\d,]*\.\d{2}/.test(v));
+		if (!hasDate && !hasAmt && last && descCol >= 0 && lastLine && lastLine.page === l.page && lastLine.y - l.y < l.h * 2.6
+			&& !/page\s*\d+|total|closing|opening|statement|generated/i.test(row.join(" "))) {
+			last[descCol] = (last[descCol] + " " + row.filter(Boolean).join(" ")).trim();
+			lastLine = l;
+			continue;
+		}
+		out.push(row);
+		if (hasDate) { last = row; lastLine = l; } else { last = null; }
+	}
+	if (!anchors) throw new Error(__("Could not find the heading row (Date, Debit, Credit …) in this PDF. Download the statement as Excel instead."));
+	return out;
+}
+
 async function readStatement(file) {
 	const name = file.name.toLowerCase();
+	if (name.endsWith(".pdf")) return readPdf(file);
 	if (name.endsWith(".csv") || name.endsWith(".txt")) return parseCsv(await file.text());
 	let X;
 	try { X = await loadXlsx(); }
@@ -4193,12 +4328,12 @@ async function viewBankUpload(accName) {
 	crumbs([["Bank", () => viewBankAccounts("overview")], [a.account_name || accName, () => viewBankCheck(accName)], ["Upload statement", null]]);
 	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
-		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, or CSV) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
+		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, CSV or PDF) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
 		${a.first_date ? ` Statement uploaded: <b>${dt(a.first_date)} – ${dt(a.last_date)}</b>${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
 		${gapText(a)}
 		<div class="upgrid">
-			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx) or CSV — or drop it here</span>
-				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt"></label>
+			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx), CSV or PDF — or drop it here</span>
+				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt,.pdf"></label>
 			${buHowto(a)}
 		</div>
 		<div id="bu-out"></div>`);
@@ -4222,7 +4357,7 @@ function buHowto(a) {
 			<button class="btn ghost" data-act="bu-tpl-clear" data-acc="${esc(a.name)}">Forget this format</button></div></div>`;
 	}
 	return `<div class="box howto"><h3>${ICON("info")} Step 2: first upload — use the bank’s own statement</h3>
-		<ol><li>Download the statement from net banking as <b>Excel or CSV</b> (not PDF) and upload it exactly as it is.
+		<ol><li>Download the statement from net banking as <b>Excel, CSV or PDF</b> and upload it exactly as it is. <span class="muted">Excel is best; a PDF works when it is the bank’s own (not a scanned copy). A locked PDF asks for its password.</span>
 			<span class="muted">City Union Bank: Net Banking → Accounts → Account Statement → Format Excel.</span></li>
 		<li>Check that the columns below are right (Date, Details, Credit, Debit …) and save.</li>
 		<li>That layout is <b>saved as this account’s template</b>. Next time just upload the bank file — no setting needed — or download a blank template in the same layout.</li></ol>
@@ -4306,7 +4441,8 @@ async function buFile(file) {
 		const td = [];
 		raw.slice(0, hi).forEach((r) => r.forEach((c) => {
 			if (typeof c !== "string") return;
-			c.split(/\s+(?:to|-|–)\s+|\s{2,}/i).forEach((part) => { const d = parseDate(part.trim()); if (d) td.push(d); });
+			(c.match(/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-]?[A-Za-z]{3}[A-Za-z]*[\s\-,]+\d{2,4}/g) || [])
+				.forEach((part) => { const d = parseDate(part.trim()); if (d) td.push(d); });
 		}));
 		if (td.length >= 2) { td.sort(); S.bu.pfrom = td[0]; S.bu.pto = td[td.length - 1]; }
 		buRender();
@@ -4370,7 +4506,7 @@ async function viewBankCheck(accName, show) {
 		const inn = Number(t.deposit || 0) > 0;
 		const amt = inn ? t.deposit : t.withdrawal;
 		h += `<div class="bt ${t.st === "Matched" ? "ok" : t.st ? "nb" : ""}">
-			<div class="bt-h"><div class="bt-d">${dt(t.date)}</div>
+			<div class="bt-h"><div class="bt-sl" title="Serial no. of this entry in the account (date order)">${t.sl || ""}</div><div class="bt-d">${dt(t.date)}</div>
 				<div class="bt-n">${esc(t.description || "(no narration)")}${t.ref ? `<span class="muted"> · ref ${esc(t.ref)}</span>` : ""}</div>
 				<div class="bt-m ${inn ? "in" : "outm"}">${inn ? "+ " : "− "}${money(amt)}<span>${inn ? "money in → sales invoice" : "money out → purchase invoice"}</span></div></div>
 			<div class="bt-a">`;

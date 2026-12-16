@@ -679,3 +679,4 @@ table.fmt th { background: #e8f0fe; }
 .bt-det { font-size: 12.5px; margin: 2px 0 8px; padding: 6px 10px; background: #f3f7ff; border: 1px solid #dbe6fb; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .bt-det.none { background: none; border: 0; padding: 0; }
 .bt-det a { cursor: pointer; }
+.bt-sl { flex: none; min-width: 34px; height: 22px; padding: 0 6px; border-radius: 11px; background: #eef2f7; color: #455a64; font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; margin-right: 8px; }

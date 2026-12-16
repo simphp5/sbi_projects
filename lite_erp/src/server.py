@@ -1152,7 +1152,14 @@ if act == "bank_list":
         sum(case when sbi_check_status='Matched' then 1 else 0 end) matched,
         sum(case when sbi_check_status='No Invoice' then 1 else 0 end) no_invoice, count(*) total
         from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s and date between %(f)s and %(t)s""", pf, as_dict=1)[0]
+    # serial no. of each entry in the account, in date order (stays the same whatever is shown)
+    slmap = {}
+    k = 0
+    for x in sql("select name from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s order by date, creation, name", pf):
+        k += 1
+        slmap[x[0]] = k
     for t in txns:
+        t["sl"] = slmap.get(t.name)
         t["cands"] = []
         if t.st:
             if t.mname and t.mdt:
