@@ -40,7 +40,7 @@ AREA_ACTS = {
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
+    "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
@@ -2730,6 +2730,233 @@ if act == "ms_bill":
         else:
             insert_free_name(inv)
         out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
+    done = True
+
+# ================================================================== NEW PROJECT (Lite ERP form): ID, customer + GST, addresses, site GPS, budget
+PROJ_BUDGET_HEADS = [["Manpower", "Manpower"], ["BOQ", "Material"], ["Equipment", "Equipment Cost"], ["Travel", "Travel"],
+    ["Petty cash", "Petty Cash"], ["Other expense", "Overheads"]]
+PROJ_CC_CATS = ["General", "Material", "Manpower", "Equipment Cost", "Equipment Rent", "Subcontracting", "Overheads", "Travel", "Petty Cash"]
+
+def proj_addr_rows(dt_, name_, fr=frappe):
+    return fr.db.sql("""select a.name, a.address_title, a.address_type, a.address_line1, a.address_line2, a.city, a.state, a.pincode,
+        """ + ("ifnull(a.gstin, '')" if fr.get_meta("Address").has_field("gstin") else "''") + """ gstin,
+        a.is_primary_address, a.is_shipping_address
+        from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype=%s and dl.link_name=%s and ifnull(a.disabled, 0)=0
+        order by a.is_primary_address desc, a.modified desc""", (dt_, name_), as_dict=1)
+
+if act == "project_new_opts":
+    nso = frappe.get_meta("Project").get_field("naming_series")
+    out["series"] = [x for x in ((nso.options if nso else "") or "").split("\n") if x.strip()]
+    mx = 0
+    codes = [x[0] for x in sql("select project_name from `tabProject`")]
+    if frappe.get_meta("Project").has_field("sbi_project_code"):
+        codes = codes + [x[0] for x in sql("select ifnull(sbi_project_code, '') from `tabProject`")]
+    for c in codes:
+        c = (c or "").strip().upper()
+        if c[:2] == "CP":
+            num = ""
+            for ch in c[2:]:
+                if ch.isdigit():
+                    num += ch
+                else:
+                    break
+            if num and int(num) > mx:
+                mx = int(num)
+    out["next_id"] = "CP" + str(mx + 1).zfill(3)
+    out["customers"] = sql("""select name n, customer_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Customer").has_field("gstin") else "''") +
+        """ g from `tabCustomer` where ifnull(disabled, 0)=0 order by customer_name""", as_dict=1)
+    out["leads"] = sql("""select name n, coalesce(nullif(company_name, ''), lead_name, name) nm, ifnull(city, '') city,
+        """ + ("ifnull(sbi_project_title, '')" if frappe.get_meta("Lead").has_field("sbi_project_title") else "''") + """ title
+        from `tabLead` where ifnull(status, '') not in ('Do Not Contact') order by modified desc limit 1000""", as_dict=1)
+    out["orders"] = sql("""select so.name, so.customer, so.customer_name, so.transaction_date, so.grand_total from `tabSales Order` so
+        where so.docstatus=1 and so.company=%s and (ifnull(so.project, '')='' or not exists (select 1 from `tabProject` p where p.name=so.project))
+        and not exists (select 1 from `tabProject` p2 where p2.sales_order=so.name)
+        order by so.transaction_date desc limit 200""", company, as_dict=1)
+    out["employees"] = sql("select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name", as_dict=1)
+    out["abbr"] = frappe.db.get_value("Company", company, "abbr") or ""
+    out["heads"] = PROJ_BUDGET_HEADS
+    out["cc_cats"] = PROJ_CC_CATS
+    out["has_fields"] = 1 if frappe.get_meta("Project").has_field("sbi_project_code") else 0
+    done = True
+
+if act == "project_party":
+    cu = fd.get("customer") or ""
+    if not cu or not frappe.db.exists("Customer", cu):
+        frappe.throw("Customer not found.")
+    out["gstin"] = (frappe.db.get_value("Customer", cu, "gstin") if frappe.get_meta("Customer").has_field("gstin") else "") or ""
+    out["addresses"] = proj_addr_rows("Customer", cu)
+    done = True
+
+if act == "project_from":
+    src = fd.get("src") or ""
+    nm = fd.get("name") or ""
+    if src == "Sales Order" and frappe.db.exists("Sales Order", nm):
+        so = frappe.db.get_value("Sales Order", nm, ["customer", "customer_name", "transaction_date", "delivery_date", "grand_total", "rounded_total",
+            "customer_address", "shipping_address_name"], as_dict=1)
+        out = {"customer": so.customer, "customer_name": so.customer_name, "start": str(so.transaction_date or ""), "end": str(so.delivery_date or ""),
+            "contract": frappe.utils.flt(so.rounded_total or so.grand_total), "billing": so.customer_address or "", "consignee": so.shipping_address_name or "",
+            "title": so.customer_name or ""}
+    elif src == "Lead" and frappe.db.exists("Lead", nm):
+        ld = frappe.get_doc("Lead", nm)
+        cu = frappe.db.get_value("Customer", {"lead_name": nm}, "name") or ""
+        out = {"customer": cu, "customer_name": ld.company_name or ld.lead_name or "", "title": ld.get("sbi_project_title") or ld.company_name or "",
+            "city": ld.city or "", "lead": nm, "contact": ld.lead_name or "", "mobile": ld.mobile_no or ""}
+    else:
+        frappe.throw("Not found.")
+    done = True
+
+if act == "project_create":
+    data = json.loads(fd.get("data") or "{}")
+    pco = data.get("company") or company
+    abbr = frappe.db.get_value("Company", pco, "abbr") or ""
+    code = (data.get("code") or "").strip().upper()
+    title = (data.get("title") or "").strip()
+    if not code:
+        frappe.throw("Give the project ID (e.g. CP049).")
+    if frappe.get_meta("Project").has_field("sbi_project_code") and frappe.db.exists("Project", {"sbi_project_code": code}):
+        frappe.throw("Project ID " + code + " is already used.")
+    pname = (code + " " + title).strip()[:120]
+    if frappe.db.exists("Project", {"project_name": pname}):
+        frappe.throw("A project named " + pname + " already exists.")
+    for x in sql("select project_name from `tabProject` where project_name like %s", (code + "%",)):
+        nxt = (x[0] or "")[len(code):len(code) + 1]
+        if nxt in ("", " ", "-", "_"):
+            frappe.throw("Project ID " + code + " is already used by " + x[0] + ".")
+    # customer: picked, or new (with its GSTIN / registered address)
+    cu = data.get("customer") or ""
+    gin = (data.get("gstin") or "").strip().upper().replace(" ", "")
+    if gin and (len(gin) != 15 or gin[:2] not in GST_STATES):
+        frappe.throw("GSTIN must have 15 letters / numbers and start with a state code.")
+    if cu and not frappe.db.exists("Customer", cu):
+        cu = ""
+    if not cu:
+        cname = (data.get("customer_name") or "").strip()
+        if not cname:
+            frappe.throw("Choose or type the customer.")
+        ex = frappe.db.get_value("Customer", {"gstin": gin}, "name") if gin and frappe.get_meta("Customer").has_field("gstin") else ""
+        ex = ex or frappe.db.get_value("Customer", {"customer_name": cname}, "name")
+        if ex:
+            cu = ex
+        else:
+            c = frappe.new_doc("Customer")
+            c.customer_name = cname
+            c.customer_type = "Company"
+            c.customer_group = frappe.db.get_single_value("Selling Settings", "customer_group") or frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
+            c.territory = frappe.db.get_single_value("Selling Settings", "territory") or ("India" if frappe.db.exists("Territory", "India") else frappe.db.get_value("Territory", {"is_group": 0}, "name"))
+            if data.get("lead") and c.meta.has_field("lead_name"):
+                c.lead_name = data.get("lead")
+            if c.meta.has_field("gstin"):
+                c.gstin = gin
+                c.gst_category = (data.get("gst_category") or "Registered Regular") if gin else "Unregistered"
+            if gin and c.meta.has_field("pan"):
+                c.pan = gin[2:12]
+            c.insert(ignore_permissions=True)
+            cu = c.name
+    elif gin and frappe.get_meta("Customer").has_field("gstin") and not frappe.db.get_value("Customer", cu, "gstin"):
+        frappe.db.set_value("Customer", cu, {"gstin": gin, "gst_category": data.get("gst_category") or "Registered Regular"})
+    # addresses: an existing one, or a new one typed / taken from the GST portal
+    made = {}
+    for key, atype, ttl in [["billing", "Billing", "Billing"], ["consignee", "Shipping", "Consignee"], ["site", "Other", "Site"]]:
+        a = data.get(key) or {}
+        if a.get("name") and frappe.db.exists("Address", a.get("name")):
+            made[key] = a.get("name")
+            continue
+        if not (a.get("address_line1") or "").strip():
+            made[key] = ""
+            continue
+        if not (a.get("city") or "").strip():
+            frappe.throw(ttl + " address: give the city.")
+        st = (a.get("state") or "").strip()
+        a_gin = gin if key == "billing" else (a.get("gstin") or "").strip().upper()
+        if a_gin and a_gin[:2] in GST_STATES:
+            st = GST_STATES[a_gin[:2]]
+        ad = frappe.get_doc({"doctype": "Address", "address_title": (cu + " " + ("" if key == "billing" else (ttl + " " + code))).strip()[:140],
+            "address_type": atype, "address_line1": a.get("address_line1").strip()[:140], "address_line2": (a.get("address_line2") or "").strip()[:140],
+            "city": a.get("city").strip(), "state": st, "pincode": (a.get("pincode") or "").strip(), "country": "India",
+            "is_primary_address": 1 if key == "billing" else 0, "is_shipping_address": 1 if key != "billing" else 0,
+            "links": [{"link_doctype": "Customer", "link_name": cu}]})
+        if ad.meta.has_field("gstin"):
+            ad.gstin = a_gin
+            ad.gst_category = (data.get("gst_category") or "Registered Regular") if a_gin else "Unregistered"
+        if ad.meta.has_field("gst_state") and st:
+            ad.gst_state = st
+        ad.flags.ignore_permissions = True
+        ad.insert(ignore_permissions=True)
+        made[key] = ad.name
+    site_txt = (data.get("site_text") or "").strip()
+    if not site_txt and made.get("site"):
+        s = frappe.db.get_value("Address", made["site"], ["address_line1", "address_line2", "city", "pincode"], as_dict=1)
+        site_txt = ", ".join([x for x in [s.address_line1, s.address_line2, s.city, s.pincode] if x])
+    # the project
+    p = frappe.new_doc("Project")
+    if data.get("series"):
+        p.naming_series = data.get("series")
+    p.project_name = pname
+    p.company = pco
+    p.customer = cu
+    p.status = "Open"
+    if data.get("start"):
+        p.expected_start_date = data.get("start")
+    if data.get("end"):
+        p.expected_end_date = data.get("end")
+    so = data.get("sales_order") or ""
+    if so and frappe.db.exists("Sales Order", so):
+        p.sales_order = so
+    sets = {"sbi_project_code": code, "sbi_customer_gstin": gin, "sbi_billing_address": made.get("billing") or None,
+        "sbi_consignee_address": made.get("consignee") or None, "sbi_site_address_name": made.get("site") or None,
+        "sbi_site_address": site_txt or None, "sbi_site_gps_link": (data.get("gps_link") or "").strip() or None,
+        "sbi_site_latitude": data.get("lat") or None, "sbi_site_longitude": data.get("lng") or None,
+        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or None, "sbi_site_incharge": data.get("incharge") or None,
+        "sbi_lead": data.get("lead") or None, "sbi_project_template": data.get("template") or None}
+    for k in sets:
+        if sets[k] is not None and p.meta.has_field(k):
+            p.set(k, sets[k])
+    budget = []
+    total = 0.0
+    for b in data.get("budget") or []:
+        amt = frappe.utils.flt(b.get("amount"))
+        head = (b.get("head") or "").strip()
+        if not head:
+            continue
+        budget.append({"head": head[:140], "sub": (b.get("sub") or head).strip()[:60], "amount": amt, "remarks": (b.get("remarks") or "").strip()[:140]})
+        total += amt
+    if total:
+        p.estimated_costing = total
+    p.flags.ignore_permissions = True
+    p.insert(ignore_permissions=True)
+    # site cost centers: the app makes "<project> - ABBR" with General, Material, Manpower …; add one for every budget head
+    label = (p.project_name or p.name).strip()[:120]
+    group = label + " - " + abbr
+    if not frappe.db.exists("Cost Center", group):
+        sites = frappe.db.get_value("Cost Center", {"company": pco, "cost_center_name": "Sites", "is_group": 1}, "name") or \
+            frappe.db.get_value("Cost Center", {"company": pco, "is_group": 1}, "name", order_by="lft asc")
+        frappe.get_doc({"doctype": "Cost Center", "cost_center_name": label, "company": pco, "parent_cost_center": sites, "is_group": 1}).insert(ignore_permissions=True)
+    if not frappe.db.get_value("Cost Center", group, "is_group"):
+        group = frappe.db.get_value("Cost Center", group, "parent_cost_center") or group
+    rows = []
+    for b in budget:
+        disp = (label + " " + b["sub"])[:125]
+        leaf = disp + " - " + abbr
+        if not frappe.db.exists("Cost Center", leaf):
+            frappe.get_doc({"doctype": "Cost Center", "cost_center_name": disp, "company": pco, "parent_cost_center": group, "is_group": 0}).insert(ignore_permissions=True)
+        rows.append({"head": b["head"], "cost_center": leaf, "amount": b["amount"], "remarks": b["remarks"]})
+    general = label + " General - " + abbr
+    if not frappe.db.exists("Cost Center", general):
+        general = frappe.db.get_value("Project", p.name, "cost_center") or ""
+    if frappe.get_meta("Project").has_field("sbi_budget") and rows:
+        pd = frappe.get_doc("Project", p.name)
+        for r in rows:
+            pd.append("sbi_budget", r)
+        if general and not pd.cost_center:
+            pd.cost_center = general
+        pd.flags.ignore_permissions = True
+        pd.save(ignore_permissions=True)
+    elif general and not frappe.db.get_value("Project", p.name, "cost_center"):
+        frappe.db.set_value("Project", p.name, "cost_center", general)
+    if so and frappe.db.exists("Sales Order", so) and not frappe.db.get_value("Sales Order", so, "project"):
+        frappe.db.set_value("Sales Order", so, "project", p.name, update_modified=False)
+    out = {"name": p.name, "project_name": p.project_name, "cost_center": frappe.db.get_value("Project", p.name, "cost_center") or "", "budget": rows, "customer": cu}
     done = True
 
 if act == "nonms_bill":

@@ -134,7 +134,7 @@ const MENUS = [
 	] },
 	{ id: "projects", label: "Projects", items: [
 		["projects", "All projects", "Money in and out for each project"],
-		["new:Project", "New project", ""],
+		["project-new", "New project", "ID, customer + GST, addresses, site GPS, budget"],
 		["boq", "Project BOQ", "Project \u2192 stage \u2192 type or upload the BOQ"],
 		["list:Project BOQ", "All BOQ records", ""],
 	] },
@@ -813,6 +813,7 @@ function go(key, menuId) {
 		"bank-upload": () => bankGo("upload"),
 		"bank-accounts": () => viewBankAccounts("overview"),
 		"bank-acc-new": () => viewBankAccForm(null),
+		"project-new": () => viewProjectNew(),
 		"bank-noinv": viewBankNoInv,
 		hr: () => viewHr(),
 		projects: viewProjects,
@@ -2470,7 +2471,7 @@ async function summary() {
 async function viewProjects() {
 	S.here = viewProjects;
 	setMenu("projects");
-	crumbs([["Projects", null]], `<a data-act="go" data-go="new:Project">+ New project</a>`);
+	crumbs([["Projects", null]], `<a data-act="go" data-go="project-new">+ New project</a>`);
 	S.current = viewProjects;
 	loading();
 	const list = await summary();
@@ -4845,6 +4846,288 @@ async function viewBankNoInv() {
 	showView(h);
 }
 
+
+// ------------------------------------------------------------------ NEW PROJECT: ID, customer + GST, addresses, site GPS, cost centre and budget
+async function viewProjectNew(from) {
+	S.here = () => viewProjectNew(from);
+	setMenu("projects");
+	crumbs([["Projects", () => go("projects", "projects")], ["New project", null]], `<a data-act="go" data-go="new:Project">Full ERPNext form ↗</a>`);
+	loading();
+	const d = await call("project_new_opts", {});
+	S.pn = { d: d, addrs: [], gst: null, gstFor: "", siteNew: null, lead: "", so: "", budget: (d.heads || []).map((h) => ({ head: h[0], sub: h[1], amount: "", remarks: "" })) };
+	const E = esc;
+	showView(`<h2 class="t">New project</h2>
+		<div class="sub">The project’s cost centers (General, Material, Manpower …) are made by themselves from the project ID. Other details stay in the full project form.</div>
+		<div class="fm pnew">
+			<div class="pn-from"><b>Start from</b>
+				<select id="pn-so"><option value="">— a sales order —</option>${(d.orders || []).map((o) => `<option value="${E(o.name)}">${E(o.name)} · ${E(o.customer_name || o.customer)} · ${money(o.grand_total)}</option>`).join("")}</select>
+				<input id="pn-lead" list="pn-leads" placeholder="— or a CRM lead (type to search) —">
+				<datalist id="pn-leads">${(d.leads || []).map((l) => `<option value="${E(l.n)}">${E(l.nm)}${l.title ? " · " + E(l.title) : ""}${l.city ? " · " + E(l.city) : ""}</option>`).join("")}</datalist>
+				<span class="muted small" id="pn-fromtxt"></span></div>
+			<h3 class="lsec">1 · Project</h3>
+			<div class="g g4">
+				<label>Series<select id="pn-series">${(d.series || []).map((s) => `<option>${E(s)}</option>`).join("")}</select></label>
+				<label>Project ID *<input id="pn-code" value="${E(d.next_id || "")}" style="text-transform:uppercase" placeholder="e.g. CP049"></label>
+				<label class="span2">Project title<input id="pn-title" placeholder="e.g. VODA Enviro – warehouse at Oragadam"></label>
+				<label>Start date<input id="pn-start" type="date" value="${frappe.datetime.get_today()}"></label>
+				<label>Expected end date<input id="pn-end" type="date"></label>
+				<label>Contract value (₹)<input id="pn-contract" type="number" min="0" step="0.01"></label>
+				<label>Site in-charge<select id="pn-inch"><option value="">—</option>${(d.employees || []).map((e) => `<option value="${E(e.n)}">${E(e.nm)}</option>`).join("")}</select></label>
+			</div>
+			<div class="muted small">Project name: <b id="pn-pname"></b></div>
+			<h3 class="lsec">2 · Customer and GST</h3>
+			<div class="g g4">
+				<label class="span2">Customer name *<input id="pn-cust" list="pn-custs" placeholder="Type to search, or a new customer"></label>
+				<datalist id="pn-custs">${(d.customers || []).map((c) => `<option value="${E(c.nm)}">${c.g ? E(c.g) : ""}</option>`).join("")}</datalist>
+				<label>GSTIN<input id="pn-gstin" maxlength="15" style="text-transform:uppercase" placeholder="fetched by itself"></label>
+				<div class="pn-st small" id="pn-gst-st"></div>
+			</div>
+			<div class="g g2">
+				<div><div class="lbl2">Billing address (from GST)</div><select id="pn-bill"></select><div id="pn-bill-new"></div></div>
+				<div><div class="lbl2">Consignee address</div><select id="pn-cons"></select><div id="pn-cons-new"></div></div>
+			</div>
+			<h3 class="lsec">3 · Site</h3>
+			<div class="g g2">
+				<div><div class="lbl2">Site address</div><div class="bar0"><select id="pn-site"></select>
+					<button class="btn sm" data-act="pn-site-new">＋ New site address</button></div><div class="small muted" id="pn-site-txt"></div></div>
+				<div><div class="lbl2">Site GPS</div><div class="bar0"><button class="btn sm pri" data-act="pn-gps">📍 Take GPS from this phone</button>
+					<input id="pn-gpslink" placeholder="or paste a Google Maps link" style="flex:1"></div><div class="small" id="pn-gps-txt"></div></div>
+			</div>
+			<h3 class="lsec">4 · Cost center and budget</h3>
+			<div class="small">Default cost center: <b id="pn-cc"></b></div>
+			<table class="olt pn-bud"><thead><tr><th>Budget head</th><th>Sub cost center</th><th class="r">Budget (₹)</th><th>Remarks</th><th></th></tr></thead><tbody id="pn-bud"></tbody>
+				<tfoot><tr><td colspan="2"><button class="btn sm" data-act="pn-bud-add">＋ Add expense head</button></td><td class="r"><b id="pn-bud-tot"></b></td><td colspan="2" class="muted small">Total goes to the project’s estimated cost</td></tr></tfoot></table>
+			<datalist id="pn-ccs">${(d.cc_cats || []).map((c) => `<option value="${E(c)}">`).join("")}</datalist>
+		</div>
+		<div class="bar"><button class="btn pri big" data-act="pn-create">Create project</button><button class="btn" data-act="go" data-go="projects">Cancel</button></div>
+		<div id="pn-done"></div>`);
+	pnAddrSelects();
+	pnBudRender();
+	pnName();
+	if (from && from.so) { q("#pn-so").value = from.so; pnFrom("Sales Order", from.so); }
+	if (from && from.lead) { q("#pn-lead").value = from.lead; pnFrom("Lead", from.lead); }
+}
+function pnName() {
+	const code = val("#pn-code").toUpperCase(), t = val("#pn-title");
+	const pn = (code + " " + t).trim();
+	q("#pn-pname").textContent = pn || "—";
+	q("#pn-cc").textContent = pn ? pn + " General - " + (S.pn.d.abbr || "") : "—";
+	pnBudRender(true);
+}
+function pnCustomer() {
+	const v = val("#pn-cust"), lo = v.toLowerCase().replace(/\s+/g, " ");
+	return (S.pn.d.customers || []).find((c) => String(c.nm).toLowerCase().replace(/\s+/g, " ") === lo || c.n.toLowerCase() === lo) || null;
+}
+async function pnCustChange() {
+	const c = pnCustomer();
+	if (c && S.pn.custLoaded === c.n) return;
+	S.pn.custLoaded = c ? c.n : "";
+	S.pn.addrs = [];
+	if (c) {
+		const r = await call("project_party", { customer: c.n });
+		S.pn.addrs = r.addresses || [];
+		if (r.gstin) { q("#pn-gstin").value = r.gstin; S.pn.gstFor = r.gstin; q("#pn-gst-st").innerHTML = `<span style="color:#16a34a">✓ ${esc(c.nm)} · ${esc(GST_STATE_NAMES[r.gstin.slice(0, 2)] || "")}</span>`; }
+		else { q("#pn-gst-st").innerHTML = `<span class="muted">No GSTIN saved for this customer — type it to fetch from the GST portal.</span>`; }
+	} else if (val("#pn-cust")) {
+		q("#pn-gst-st").innerHTML = `<span class="muted">New customer — type the GSTIN to fill the name and address from the GST portal.</span>`;
+	}
+	pnAddrSelects();
+}
+async function pnGstin() {
+	const g = val("#pn-gstin").toUpperCase().replace(/\s/g, "");
+	const st = q("#pn-gst-st");
+	if (g.length !== 15 || g === S.pn.gstFor) return;
+	S.pn.gstFor = g;
+	if (!/^[0-9]{2}[A-Z0-9]{13}$/.test(g)) { st.innerHTML = `<span class="warn-t">GSTIN must be 15 letters / numbers starting with the state code.</span>`; return; }
+	const known = (S.pn.d.customers || []).find((c) => c.g === g);
+	if (known) { q("#pn-cust").value = known.nm; st.innerHTML = `<span style="color:#16a34a">✓ ${esc(known.nm)} already has this GSTIN</span>`; return pnCustChange(); }
+	st.innerHTML = `<span class="muted">getting details from the GST portal…</span>`;
+	let info = null, why = "";
+	try {
+		const x = await fetch("/api/method/india_compliance.gst_india.utils.gstin_info.get_gstin_info", { method: "POST",
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token, "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ gstin: g }) });
+		const t = await x.json();
+		if (x.ok) info = t.message;
+		else { try { why = JSON.parse(t._server_messages || "[]").map((m) => { try { return JSON.parse(m).message; } catch (e) { return m; } }).join(" "); } catch (e) { /* ignore */ } why = String(why || "").replace(/<[^>]+>/g, ""); }
+	} catch (e) { why = "no connection"; }
+	if (!info || !(info.business_name || info.permanent_address)) {
+		S.pn.gst = null;
+		st.innerHTML = `${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · <span class="warn-t">could not get the details from the GST portal${why ? ": " + esc(why) : ""}</span> — type the address.`;
+		pnAddrSelects();
+		return;
+	}
+	S.pn.gst = Object.assign({ gstin: g }, info);
+	if (!val("#pn-cust") || !pnCustomer()) q("#pn-cust").value = info.business_name || info.legal_name || val("#pn-cust");
+	const bad = info.status && !/active/i.test(info.status);
+	st.innerHTML = `<b>${esc(info.business_name || "")}</b>${info.trade_name && info.trade_name !== info.business_name ? " (" + esc(info.trade_name) + ")" : ""} · ${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · ${esc(info.gst_category || "")} ·
+		${bad ? `<span class="warn-t">GSTIN ${esc(info.status)}</span>` : `<span style="color:#16a34a">${esc(info.status || "Active")}</span>`}`;
+	pnAddrSelects();
+}
+const pnAddrText = (a) => [a.address_line1, a.address_line2, a.city, a.pincode].filter(Boolean).join(", ");
+// the address choices: the customer's saved addresses, the GST portal's addresses, or a new one typed
+function pnAddrSelects() {
+	const A = S.pn.addrs || [], G = (S.pn.gst && (S.pn.gst.all_addresses || (S.pn.gst.permanent_address ? [S.pn.gst.permanent_address] : []))) || [];
+	const saved = A.map((a) => `<option value="a:${esc(a.name)}">${esc(pnAddrText(a))}${a.gstin ? " · " + esc(a.gstin) : ""} (${esc(a.address_type || "")})</option>`).join("");
+	const gst = G.map((a, i) => `<option value="g:${i}">GST: ${esc(pnAddrText(a))}${i === 0 ? " (main)" : ""}</option>`).join("");
+	const keep = (id) => (q(id) || {}).value || "";
+	const fill = (id, html, def) => { const el = q(id); const old = keep(id); el.innerHTML = html; if (old && [...el.options].some((o) => o.value === old)) el.value = old; else if (def && [...el.options].some((o) => o.value === def)) el.value = def; };
+	const billDef = A.find((a) => a.is_primary_address || a.address_type === "Billing") ? "a:" + A.find((a) => a.is_primary_address || a.address_type === "Billing").name : (G.length ? "g:0" : (A[0] ? "a:" + A[0].name : ""));
+	fill("#pn-bill", `<option value="">—</option>${saved}${gst}<option value="new">＋ Type a new billing address</option>`, S.pn.billDef || billDef);
+	const consDef = A.find((a) => a.is_shipping_address && !a.is_primary_address);
+	fill("#pn-cons", `<option value="same">Same as billing address</option>${saved}${gst}<option value="new">＋ Type a new consignee address</option>`, S.pn.consDef || (consDef ? "a:" + consDef.name : "same"));
+	const siteOpt = S.pn.siteNew ? `<option value="n:site">New: ${esc(pnAddrText(S.pn.siteNew))}</option>` : "";
+	fill("#pn-site", `<option value="">— none yet —</option>${siteOpt}${saved}${gst}`, S.pn.siteNew ? "n:site" : "");
+	S.pn.billDef = ""; S.pn.consDef = "";
+	pnNewBox("bill"); pnNewBox("cons"); pnSiteTxt();
+}
+function pnNewBox(k) {
+	const sel = q("#pn-" + k), box = q("#pn-" + k + "-new");
+	if (!sel || !box) return;
+	if (sel.value !== "new") { box.innerHTML = ""; return; }
+	if (box.innerHTML) return;
+	box.innerHTML = `<div class="g g2 pn-addr" data-k="${k}">
+		<label class="span2">Address line 1 *<input class="a-l1"></label><label class="span2">Address line 2<input class="a-l2"></label>
+		<label>City *<input class="a-city"></label><label>Pincode<input class="a-pin" maxlength="6" inputmode="numeric"></label>
+		<label class="span2">State<select class="a-state"><option value="">—</option>${Object.values(GST_STATE_NAMES).map((s) => `<option ${s === "Tamil Nadu" ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+		${k === "cons" ? `<label class="span2">Consignee GSTIN (if any)<input class="a-gstin" maxlength="15" style="text-transform:uppercase"></label>` : ""}</div>`;
+}
+function pnSiteTxt() {
+	const v = (q("#pn-site") || {}).value || "", el = q("#pn-site-txt");
+	if (!el) return;
+	if (v === "n:site") el.textContent = pnAddrText(S.pn.siteNew);
+	else el.textContent = "";
+}
+function pnSiteNew() {
+	const dlg = new frappe.ui.Dialog({ title: __("New site address"), fields: [
+		{ fieldtype: "Data", fieldname: "l1", label: __("Address line 1 (survey no., plot, street)"), reqd: 1 },
+		{ fieldtype: "Data", fieldname: "l2", label: __("Address line 2 (area / village / landmark)") },
+		{ fieldtype: "Data", fieldname: "city", label: __("City / town"), reqd: 1 },
+		{ fieldtype: "Column Break" },
+		{ fieldtype: "Select", fieldname: "state", label: __("State"), options: Object.values(GST_STATE_NAMES), default: "Tamil Nadu" },
+		{ fieldtype: "Data", fieldname: "pin", label: __("Pincode") },
+		{ fieldtype: "Small Text", fieldname: "note", label: __("Directions (optional)") }],
+		primary_action_label: __("Use this address"),
+		primary_action: (v) => {
+			S.pn.siteNew = { address_line1: v.l1, address_line2: v.l2 || "", city: v.city, state: v.state, pincode: v.pin || "", note: v.note || "" };
+			dlg.hide();
+			pnAddrSelects();
+		} });
+	dlg.show();
+}
+function pnGps() {
+	const out = q("#pn-gps-txt");
+	if (!navigator.geolocation) { out.innerHTML = `<span class="warn-t">No GPS in this browser — paste a Google Maps link instead.</span>`; return; }
+	out.textContent = "Getting the location… (allow location when asked)";
+	navigator.geolocation.getCurrentPosition((p) => {
+		const lat = p.coords.latitude.toFixed(6), lng = p.coords.longitude.toFixed(6);
+		q("#pn-gpslink").value = `https://maps.google.com/?q=${lat},${lng}`;
+		pnGpsShow(Math.round(p.coords.accuracy));
+	}, (e) => { out.innerHTML = `<span class="warn-t">Could not get the location: ${esc(e.message || "")}. Turn on location, or paste a Google Maps link.</span>`; },
+	{ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+function pnGpsParse(s) {
+	const t = String(s || "");
+	const m = t.match(/@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/) || t.match(/[?&](?:q|query|ll|destination)=(-?\d{1,2}\.\d+)(?:,|%2C)\s*(-?\d{1,3}\.\d+)/i)
+		|| t.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/) || t.match(/^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/);
+	return m ? { lat: m[1], lng: m[2] } : null;
+}
+function pnGpsShow(acc) {
+	const link = val("#pn-gpslink"), g = pnGpsParse(link), out = q("#pn-gps-txt");
+	if (!link) { out.textContent = ""; return; }
+	out.innerHTML = g ? `<span style="color:#16a34a">✓ ${g.lat}, ${g.lng}</span>${acc ? ` · accurate to about ${acc} m` : ""} · <a href="https://maps.google.com/?q=${g.lat},${g.lng}" target="_blank">open map ↗</a>`
+		: `<span class="muted">Link saved as it is (short links like maps.app.goo.gl don’t show the position here — open it and copy the full link, or take GPS on site).</span>`;
+}
+function pnBudRead() {
+	R.querySelectorAll("#pn-bud tr[data-i]").forEach((tr) => {
+		const b = S.pn.budget[Number(tr.dataset.i)];
+		b.head = tr.querySelector(".b-head").value; b.sub = tr.querySelector(".b-sub").value; b.amount = tr.querySelector(".b-amt").value; b.remarks = tr.querySelector(".b-rem").value;
+	});
+}
+function pnBudRender(keep) {
+	const body = q("#pn-bud");
+	if (!body) return;
+	if (keep) pnBudRead();
+	const pn = (val("#pn-code").toUpperCase() + " " + val("#pn-title")).trim(), ab = S.pn.d.abbr || "";
+	body.innerHTML = S.pn.budget.map((b, i) => `<tr data-i="${i}"><td><input class="b-head" value="${esc(b.head)}" placeholder="e.g. Scaffolding"></td>
+		<td><input class="b-sub" list="pn-ccs" value="${esc(b.sub)}" placeholder="cost center"><div class="muted small">${pn ? esc(pn + " " + (b.sub || b.head) + " - " + ab) : ""}</div></td>
+		<td class="r"><input class="b-amt r" type="number" min="0" step="0.01" value="${esc(b.amount)}" style="width:130px"></td>
+		<td><input class="b-rem" value="${esc(b.remarks)}"></td><td><a class="muted" data-act="pn-bud-del" data-i="${i}" title="Remove">✕</a></td></tr>`).join("");
+	pnBudTot();
+}
+function pnBudTot() {
+	let t = 0;
+	R.querySelectorAll("#pn-bud .b-amt").forEach((x) => { t += Number(x.value || 0); });
+	const el = q("#pn-bud-tot");
+	if (el) el.textContent = money(t);
+}
+async function pnFrom(src, name) {
+	if (!name) return;
+	const r = await call("project_from", { src: src, name: name });
+	if (src === "Sales Order") { S.pn.so = name; S.pn.lead = ""; } else { S.pn.lead = name; S.pn.so = ""; }
+	q("#pn-fromtxt").textContent = src === "Sales Order" ? "From sales order " + name : "From CRM lead " + name;
+	if (r.title && !val("#pn-title")) q("#pn-title").value = r.title;
+	const cu = (S.pn.d.customers || []).find((c) => c.n === r.customer);
+	q("#pn-cust").value = cu ? cu.nm : (r.customer_name || r.customer || "");
+	if (r.start) q("#pn-start").value = r.start;
+	if (r.end) q("#pn-end").value = r.end;
+	if (r.contract) q("#pn-contract").value = r.contract;
+	S.pn.billDef = r.billing ? "a:" + r.billing : "";
+	S.pn.consDef = r.consignee ? "a:" + r.consignee : "";
+	S.pn.custLoaded = "";
+	pnName();
+	await pnCustChange();
+}
+function pnAddrRead(k) {
+	const v = (q("#pn-" + k) || {}).value || "";
+	if (!v) return {};
+	if (v === "same") return pnAddrRead("bill");
+	if (v.indexOf("a:") === 0) return { name: v.slice(2) };
+	if (v.indexOf("g:") === 0) {
+		const G = (S.pn.gst && (S.pn.gst.all_addresses || [S.pn.gst.permanent_address])) || [];
+		const a = G[Number(v.slice(2))] || {};
+		return { address_line1: a.address_line1, address_line2: a.address_line2, city: a.city, state: a.state, pincode: a.pincode, gstin: S.pn.gst.gstin };
+	}
+	if (v === "n:site") return Object.assign({}, S.pn.siteNew);
+	if (v === "new") {
+		const b = q(`.pn-addr[data-k="${k}"]`);
+		const g = (c) => ((b.querySelector(c) || {}).value || "").trim();
+		return { address_line1: g(".a-l1"), address_line2: g(".a-l2"), city: g(".a-city"), pincode: g(".a-pin"), state: g(".a-state"), gstin: g(".a-gstin").toUpperCase() };
+	}
+	return {};
+}
+async function pnCreate(btn) {
+	pnBudRead();
+	const code = val("#pn-code").toUpperCase();
+	if (!code) return frappe.msgprint(__("Give the project ID."));
+	if (!val("#pn-cust")) return frappe.msgprint(__("Choose or type the customer."));
+	const cu = pnCustomer();
+	const g = pnGpsParse(val("#pn-gpslink"));
+	const site = pnAddrRead("site");
+	const data = { company: S.company, series: val("#pn-series"), code: code, title: val("#pn-title"), start: val("#pn-start"), end: val("#pn-end"),
+		contract: val("#pn-contract"), incharge: val("#pn-inch"), customer: cu ? cu.n : "", customer_name: val("#pn-cust"),
+		gstin: val("#pn-gstin").toUpperCase().replace(/\s/g, ""), gst_category: (S.pn.gst && S.pn.gst.gst_category) || "",
+		billing: pnAddrRead("bill"), consignee: pnAddrRead("cons"), site: site,
+		site_text: site && site.address_line1 ? [pnAddrText(site), site.note].filter(Boolean).join(" — ") : "",
+		gps_link: val("#pn-gpslink"), lat: g ? g.lat : "", lng: g ? g.lng : "", lead: S.pn.lead, sales_order: S.pn.so,
+		budget: S.pn.budget.filter((b) => b.head) };
+	btn.disabled = true;
+	frappe.dom.freeze(__("Creating the project and its cost centers…"));
+	try {
+		const r = await call("project_create", { data: JSON.stringify(data) });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("Project {0} created", [r.project_name]), indicator: "green" }, 6);
+		try { const x = await call("init", {}); if (x.projects) S.projects = x.projects; } catch (e) { /* the list refreshes on reload */ }
+		q("#pn-done").innerHTML = `<div class="okb">✓ <b>${esc(r.name)}</b> · ${esc(r.project_name)} created. Default cost center: <b>${esc(r.cost_center || "")}</b>.
+			${(r.budget || []).length ? ` Budget cost centers: ${r.budget.map((b) => esc(b.cost_center)).join(", ")}.` : ""}</div>
+			<div class="bar"><button class="btn pri" data-act="pn-open" data-n="${esc(r.name)}">Open the full project form (other tabs)</button>
+			<button class="btn" data-act="go" data-go="projects">All projects</button></div>`;
+		q("#pn-done").scrollIntoView({ behavior: "smooth" });
+	} catch (e) {
+		frappe.dom.unfreeze();
+		btn.disabled = false;
+	}
+}
+
 // ------------------------------------------------------------------ PROJECT BOQ (type or upload, per stage)
 const BOQ_TYPES = ["Material", "Manpower", "Equipment", "Transport", "Subcontract", "Other"];
 const BOQ_TONE = { Material: "blue", Manpower: "green", Equipment: "amber", Transport: "teal", Subcontract: "violet", Other: "red" };
@@ -5538,6 +5821,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "pn-site-new") pnSiteNew();
+	else if (a === "pn-gps") pnGps();
+	else if (a === "pn-bud-add") { pnBudRead(); S.pn.budget.push({ head: "", sub: "", amount: "", remarks: "" }); pnBudRender(); }
+	else if (a === "pn-bud-del") { pnBudRead(); S.pn.budget.splice(Number(el.dataset.i), 1); pnBudRender(); }
+	else if (a === "pn-create") pnCreate(el);
+	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];
@@ -5671,6 +5960,11 @@ R.addEventListener("change", (e) => {
 	else if (id === "boq-file") { if (e.target.files && e.target.files[0]) boqFile(e.target.files[0]); e.target.value = ""; }
 	else if (id === "bu-hi") { const v = Math.max(1, Number(e.target.value || 1)) - 1; S.bu.hi = v; S.bu.map = guessMap(S.bu.raw[v] || []); buRender(); }
 	else if (id === "bu-pfrom") S.bu.pfrom = e.target.value;
+	else if (id === "pn-cust") pnCustChange();
+	else if (id === "pn-so") { if (e.target.value) { q("#pn-lead").value = ""; pnFrom("Sales Order", e.target.value); } }
+	else if (id === "pn-lead") { const v = e.target.value.trim(); if ((S.pn.d.leads || []).some((l) => l.n === v)) { q("#pn-so").value = ""; pnFrom("Lead", v); } }
+	else if (id === "pn-bill" || id === "pn-cons") pnNewBox(id.slice(3));
+	else if (id === "pn-site") pnSiteTxt();
 	else if (id === "bu-pto") S.bu.pto = e.target.value;
 	else if (e.target.classList.contains("bu-map")) { S.bu.map[e.target.dataset.f] = Number(e.target.value); buRender(); }
 	else if (id === "bk-acc") viewBankCheck(e.target.value, S.bankShow);
@@ -5693,6 +5987,18 @@ R.addEventListener("input", (e) => {
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
 	if (S.baf && e.target.id === "baf-name") S.baf.autoName = !e.target.value;
+	if (S.pn && q("#pn-code")) {
+		const id2 = e.target.id;
+		if (id2 === "pn-code" || id2 === "pn-title") pnName();
+		else if (id2 === "pn-gstin") pnGstin();
+		else if (id2 === "pn-gpslink") pnGpsShow();
+		else if (e.target.classList.contains("b-amt")) pnBudTot();
+		else if (e.target.classList.contains("b-sub") || e.target.classList.contains("b-head")) {
+			const tr = e.target.closest("tr"), pn = (val("#pn-code").toUpperCase() + " " + val("#pn-title")).trim();
+			const sub = tr.querySelector(".b-sub").value || tr.querySelector(".b-head").value;
+			tr.querySelector(".b-sub").nextElementSibling.textContent = pn ? pn + " " + sub + " - " + (S.pn.d.abbr || "") : "";
+		}
+	}
 	if (S.baf && (e.target.id === "baf-bank" || e.target.id === "baf-last6")) { if (e.target.id === "baf-last6") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); bafName(); }
 	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
 	if (e.target.closest && e.target.closest("#ld-work")) { if (e.target.classList.contains("w-area_sqft")) e.target.dataset.man = e.target.value ? "1" : "0"; leadWorkTotals(); }

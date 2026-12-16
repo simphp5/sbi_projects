@@ -66,7 +66,7 @@ AREA_ACTS = {
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "projects": ["project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
+    "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
@@ -2758,6 +2758,233 @@ if act == "ms_bill":
         out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
     done = True
 
+# ================================================================== NEW PROJECT (Lite ERP form): ID, customer + GST, addresses, site GPS, budget
+PROJ_BUDGET_HEADS = [["Manpower", "Manpower"], ["BOQ", "Material"], ["Equipment", "Equipment Cost"], ["Travel", "Travel"],
+    ["Petty cash", "Petty Cash"], ["Other expense", "Overheads"]]
+PROJ_CC_CATS = ["General", "Material", "Manpower", "Equipment Cost", "Equipment Rent", "Subcontracting", "Overheads", "Travel", "Petty Cash"]
+
+def proj_addr_rows(dt_, name_, fr=frappe):
+    return fr.db.sql("""select a.name, a.address_title, a.address_type, a.address_line1, a.address_line2, a.city, a.state, a.pincode,
+        """ + ("ifnull(a.gstin, '')" if fr.get_meta("Address").has_field("gstin") else "''") + """ gstin,
+        a.is_primary_address, a.is_shipping_address
+        from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype=%s and dl.link_name=%s and ifnull(a.disabled, 0)=0
+        order by a.is_primary_address desc, a.modified desc""", (dt_, name_), as_dict=1)
+
+if act == "project_new_opts":
+    nso = frappe.get_meta("Project").get_field("naming_series")
+    out["series"] = [x for x in ((nso.options if nso else "") or "").split("\n") if x.strip()]
+    mx = 0
+    codes = [x[0] for x in sql("select project_name from `tabProject`")]
+    if frappe.get_meta("Project").has_field("sbi_project_code"):
+        codes = codes + [x[0] for x in sql("select ifnull(sbi_project_code, '') from `tabProject`")]
+    for c in codes:
+        c = (c or "").strip().upper()
+        if c[:2] == "CP":
+            num = ""
+            for ch in c[2:]:
+                if ch.isdigit():
+                    num += ch
+                else:
+                    break
+            if num and int(num) > mx:
+                mx = int(num)
+    out["next_id"] = "CP" + str(mx + 1).zfill(3)
+    out["customers"] = sql("""select name n, customer_name nm, """ + ("ifnull(gstin, '')" if frappe.get_meta("Customer").has_field("gstin") else "''") +
+        """ g from `tabCustomer` where ifnull(disabled, 0)=0 order by customer_name""", as_dict=1)
+    out["leads"] = sql("""select name n, coalesce(nullif(company_name, ''), lead_name, name) nm, ifnull(city, '') city,
+        """ + ("ifnull(sbi_project_title, '')" if frappe.get_meta("Lead").has_field("sbi_project_title") else "''") + """ title
+        from `tabLead` where ifnull(status, '') not in ('Do Not Contact') order by modified desc limit 1000""", as_dict=1)
+    out["orders"] = sql("""select so.name, so.customer, so.customer_name, so.transaction_date, so.grand_total from `tabSales Order` so
+        where so.docstatus=1 and so.company=%s and (ifnull(so.project, '')='' or not exists (select 1 from `tabProject` p where p.name=so.project))
+        and not exists (select 1 from `tabProject` p2 where p2.sales_order=so.name)
+        order by so.transaction_date desc limit 200""", company, as_dict=1)
+    out["employees"] = sql("select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name", as_dict=1)
+    out["abbr"] = frappe.db.get_value("Company", company, "abbr") or ""
+    out["heads"] = PROJ_BUDGET_HEADS
+    out["cc_cats"] = PROJ_CC_CATS
+    out["has_fields"] = 1 if frappe.get_meta("Project").has_field("sbi_project_code") else 0
+    done = True
+
+if act == "project_party":
+    cu = fd.get("customer") or ""
+    if not cu or not frappe.db.exists("Customer", cu):
+        frappe.throw("Customer not found.")
+    out["gstin"] = (frappe.db.get_value("Customer", cu, "gstin") if frappe.get_meta("Customer").has_field("gstin") else "") or ""
+    out["addresses"] = proj_addr_rows("Customer", cu)
+    done = True
+
+if act == "project_from":
+    src = fd.get("src") or ""
+    nm = fd.get("name") or ""
+    if src == "Sales Order" and frappe.db.exists("Sales Order", nm):
+        so = frappe.db.get_value("Sales Order", nm, ["customer", "customer_name", "transaction_date", "delivery_date", "grand_total", "rounded_total",
+            "customer_address", "shipping_address_name"], as_dict=1)
+        out = {"customer": so.customer, "customer_name": so.customer_name, "start": str(so.transaction_date or ""), "end": str(so.delivery_date or ""),
+            "contract": frappe.utils.flt(so.rounded_total or so.grand_total), "billing": so.customer_address or "", "consignee": so.shipping_address_name or "",
+            "title": so.customer_name or ""}
+    elif src == "Lead" and frappe.db.exists("Lead", nm):
+        ld = frappe.get_doc("Lead", nm)
+        cu = frappe.db.get_value("Customer", {"lead_name": nm}, "name") or ""
+        out = {"customer": cu, "customer_name": ld.company_name or ld.lead_name or "", "title": ld.get("sbi_project_title") or ld.company_name or "",
+            "city": ld.city or "", "lead": nm, "contact": ld.lead_name or "", "mobile": ld.mobile_no or ""}
+    else:
+        frappe.throw("Not found.")
+    done = True
+
+if act == "project_create":
+    data = json.loads(fd.get("data") or "{}")
+    pco = data.get("company") or company
+    abbr = frappe.db.get_value("Company", pco, "abbr") or ""
+    code = (data.get("code") or "").strip().upper()
+    title = (data.get("title") or "").strip()
+    if not code:
+        frappe.throw("Give the project ID (e.g. CP049).")
+    if frappe.get_meta("Project").has_field("sbi_project_code") and frappe.db.exists("Project", {"sbi_project_code": code}):
+        frappe.throw("Project ID " + code + " is already used.")
+    pname = (code + " " + title).strip()[:120]
+    if frappe.db.exists("Project", {"project_name": pname}):
+        frappe.throw("A project named " + pname + " already exists.")
+    for x in sql("select project_name from `tabProject` where project_name like %s", (code + "%",)):
+        nxt = (x[0] or "")[len(code):len(code) + 1]
+        if nxt in ("", " ", "-", "_"):
+            frappe.throw("Project ID " + code + " is already used by " + x[0] + ".")
+    # customer: picked, or new (with its GSTIN / registered address)
+    cu = data.get("customer") or ""
+    gin = (data.get("gstin") or "").strip().upper().replace(" ", "")
+    if gin and (len(gin) != 15 or gin[:2] not in GST_STATES):
+        frappe.throw("GSTIN must have 15 letters / numbers and start with a state code.")
+    if cu and not frappe.db.exists("Customer", cu):
+        cu = ""
+    if not cu:
+        cname = (data.get("customer_name") or "").strip()
+        if not cname:
+            frappe.throw("Choose or type the customer.")
+        ex = frappe.db.get_value("Customer", {"gstin": gin}, "name") if gin and frappe.get_meta("Customer").has_field("gstin") else ""
+        ex = ex or frappe.db.get_value("Customer", {"customer_name": cname}, "name")
+        if ex:
+            cu = ex
+        else:
+            c = frappe.new_doc("Customer")
+            c.customer_name = cname
+            c.customer_type = "Company"
+            c.customer_group = frappe.db.get_single_value("Selling Settings", "customer_group") or frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
+            c.territory = frappe.db.get_single_value("Selling Settings", "territory") or ("India" if frappe.db.exists("Territory", "India") else frappe.db.get_value("Territory", {"is_group": 0}, "name"))
+            if data.get("lead") and c.meta.has_field("lead_name"):
+                c.lead_name = data.get("lead")
+            if c.meta.has_field("gstin"):
+                c.gstin = gin
+                c.gst_category = (data.get("gst_category") or "Registered Regular") if gin else "Unregistered"
+            if gin and c.meta.has_field("pan"):
+                c.pan = gin[2:12]
+            c.insert(ignore_permissions=True)
+            cu = c.name
+    elif gin and frappe.get_meta("Customer").has_field("gstin") and not frappe.db.get_value("Customer", cu, "gstin"):
+        frappe.db.set_value("Customer", cu, {"gstin": gin, "gst_category": data.get("gst_category") or "Registered Regular"})
+    # addresses: an existing one, or a new one typed / taken from the GST portal
+    made = {}
+    for key, atype, ttl in [["billing", "Billing", "Billing"], ["consignee", "Shipping", "Consignee"], ["site", "Other", "Site"]]:
+        a = data.get(key) or {}
+        if a.get("name") and frappe.db.exists("Address", a.get("name")):
+            made[key] = a.get("name")
+            continue
+        if not (a.get("address_line1") or "").strip():
+            made[key] = ""
+            continue
+        if not (a.get("city") or "").strip():
+            frappe.throw(ttl + " address: give the city.")
+        st = (a.get("state") or "").strip()
+        a_gin = gin if key == "billing" else (a.get("gstin") or "").strip().upper()
+        if a_gin and a_gin[:2] in GST_STATES:
+            st = GST_STATES[a_gin[:2]]
+        ad = frappe.get_doc({"doctype": "Address", "address_title": (cu + " " + ("" if key == "billing" else (ttl + " " + code))).strip()[:140],
+            "address_type": atype, "address_line1": a.get("address_line1").strip()[:140], "address_line2": (a.get("address_line2") or "").strip()[:140],
+            "city": a.get("city").strip(), "state": st, "pincode": (a.get("pincode") or "").strip(), "country": "India",
+            "is_primary_address": 1 if key == "billing" else 0, "is_shipping_address": 1 if key != "billing" else 0,
+            "links": [{"link_doctype": "Customer", "link_name": cu}]})
+        if ad.meta.has_field("gstin"):
+            ad.gstin = a_gin
+            ad.gst_category = (data.get("gst_category") or "Registered Regular") if a_gin else "Unregistered"
+        if ad.meta.has_field("gst_state") and st:
+            ad.gst_state = st
+        ad.flags.ignore_permissions = True
+        ad.insert(ignore_permissions=True)
+        made[key] = ad.name
+    site_txt = (data.get("site_text") or "").strip()
+    if not site_txt and made.get("site"):
+        s = frappe.db.get_value("Address", made["site"], ["address_line1", "address_line2", "city", "pincode"], as_dict=1)
+        site_txt = ", ".join([x for x in [s.address_line1, s.address_line2, s.city, s.pincode] if x])
+    # the project
+    p = frappe.new_doc("Project")
+    if data.get("series"):
+        p.naming_series = data.get("series")
+    p.project_name = pname
+    p.company = pco
+    p.customer = cu
+    p.status = "Open"
+    if data.get("start"):
+        p.expected_start_date = data.get("start")
+    if data.get("end"):
+        p.expected_end_date = data.get("end")
+    so = data.get("sales_order") or ""
+    if so and frappe.db.exists("Sales Order", so):
+        p.sales_order = so
+    sets = {"sbi_project_code": code, "sbi_customer_gstin": gin, "sbi_billing_address": made.get("billing") or None,
+        "sbi_consignee_address": made.get("consignee") or None, "sbi_site_address_name": made.get("site") or None,
+        "sbi_site_address": site_txt or None, "sbi_site_gps_link": (data.get("gps_link") or "").strip() or None,
+        "sbi_site_latitude": data.get("lat") or None, "sbi_site_longitude": data.get("lng") or None,
+        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or None, "sbi_site_incharge": data.get("incharge") or None,
+        "sbi_lead": data.get("lead") or None, "sbi_project_template": data.get("template") or None}
+    for k in sets:
+        if sets[k] is not None and p.meta.has_field(k):
+            p.set(k, sets[k])
+    budget = []
+    total = 0.0
+    for b in data.get("budget") or []:
+        amt = frappe.utils.flt(b.get("amount"))
+        head = (b.get("head") or "").strip()
+        if not head:
+            continue
+        budget.append({"head": head[:140], "sub": (b.get("sub") or head).strip()[:60], "amount": amt, "remarks": (b.get("remarks") or "").strip()[:140]})
+        total += amt
+    if total:
+        p.estimated_costing = total
+    p.flags.ignore_permissions = True
+    p.insert(ignore_permissions=True)
+    # site cost centers: the app makes "<project> - ABBR" with General, Material, Manpower …; add one for every budget head
+    label = (p.project_name or p.name).strip()[:120]
+    group = label + " - " + abbr
+    if not frappe.db.exists("Cost Center", group):
+        sites = frappe.db.get_value("Cost Center", {"company": pco, "cost_center_name": "Sites", "is_group": 1}, "name") or \
+            frappe.db.get_value("Cost Center", {"company": pco, "is_group": 1}, "name", order_by="lft asc")
+        frappe.get_doc({"doctype": "Cost Center", "cost_center_name": label, "company": pco, "parent_cost_center": sites, "is_group": 1}).insert(ignore_permissions=True)
+    if not frappe.db.get_value("Cost Center", group, "is_group"):
+        group = frappe.db.get_value("Cost Center", group, "parent_cost_center") or group
+    rows = []
+    for b in budget:
+        disp = (label + " " + b["sub"])[:125]
+        leaf = disp + " - " + abbr
+        if not frappe.db.exists("Cost Center", leaf):
+            frappe.get_doc({"doctype": "Cost Center", "cost_center_name": disp, "company": pco, "parent_cost_center": group, "is_group": 0}).insert(ignore_permissions=True)
+        rows.append({"head": b["head"], "cost_center": leaf, "amount": b["amount"], "remarks": b["remarks"]})
+    general = label + " General - " + abbr
+    if not frappe.db.exists("Cost Center", general):
+        general = frappe.db.get_value("Project", p.name, "cost_center") or ""
+    if frappe.get_meta("Project").has_field("sbi_budget") and rows:
+        pd = frappe.get_doc("Project", p.name)
+        for r in rows:
+            pd.append("sbi_budget", r)
+        if general and not pd.cost_center:
+            pd.cost_center = general
+        pd.flags.ignore_permissions = True
+        pd.save(ignore_permissions=True)
+    elif general and not frappe.db.get_value("Project", p.name, "cost_center"):
+        frappe.db.set_value("Project", p.name, "cost_center", general)
+    if so and frappe.db.exists("Sales Order", so) and not frappe.db.get_value("Sales Order", so, "project"):
+        frappe.db.set_value("Sales Order", so, "project", p.name, update_modified=False)
+    out = {"name": p.name, "project_name": p.project_name, "cost_center": frappe.db.get_value("Project", p.name, "cost_center") or "", "budget": rows, "customer": cu}
+    done = True
+
 if act == "nonms_bill":
     oname = fd.get("order") or ""
     o = frappe.get_doc(O_DT, oname)
@@ -4763,7 +4990,20 @@ table.fmt th { background: #e8f0fe; }
 .bt-det { font-size: 12.5px; margin: 2px 0 8px; padding: 6px 10px; background: #f3f7ff; border: 1px solid #dbe6fb; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .bt-det.none { background: none; border: 0; padding: 0; }
 .bt-det a { cursor: pointer; }
-.bt-sl { flex: none; min-width: 34px; height: 22px; padding: 0 6px; border-radius: 11px; background: #eef2f7; color: #455a64; font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; margin-right: 8px; }'''
+.bt-sl { flex: none; min-width: 34px; height: 22px; padding: 0 6px; border-radius: 11px; background: #eef2f7; color: #455a64; font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; margin-right: 8px; }
+/* new project */
+.pnew .pn-from { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #f3f7ff; border: 1px solid #dbe6fb; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+.pnew .pn-from select, .pnew .pn-from input { width: auto; min-width: 260px; }
+.pnew .g.g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.pnew .span2 { grid-column: span 2; }
+.pnew .lbl2 { font-size: 12.5px; color: var(--text-muted); margin-bottom: 4px; }
+.pnew .bar0 { display: flex; gap: 6px; align-items: center; }
+.pnew .bar0 select { flex: 1; }
+.pnew .pn-st { align-self: end; padding-bottom: 6px; }
+.pnew .pn-addr { margin-top: 8px; padding: 8px; border: 1px dashed var(--border-color); border-radius: 8px; }
+.pnew .pn-bud input { width: 100%; }
+.pnew .pn-bud td { vertical-align: top; }
+@media (max-width: 860px) { .pnew .g.g2 { grid-template-columns: 1fr; } .pnew .span2 { grid-column: auto; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -4901,7 +5141,7 @@ const MENUS = [
 	] },
 	{ id: "projects", label: "Projects", items: [
 		["projects", "All projects", "Money in and out for each project"],
-		["new:Project", "New project", ""],
+		["project-new", "New project", "ID, customer + GST, addresses, site GPS, budget"],
 		["boq", "Project BOQ", "Project \u2192 stage \u2192 type or upload the BOQ"],
 		["list:Project BOQ", "All BOQ records", ""],
 	] },
@@ -5580,6 +5820,7 @@ function go(key, menuId) {
 		"bank-upload": () => bankGo("upload"),
 		"bank-accounts": () => viewBankAccounts("overview"),
 		"bank-acc-new": () => viewBankAccForm(null),
+		"project-new": () => viewProjectNew(),
 		"bank-noinv": viewBankNoInv,
 		hr: () => viewHr(),
 		projects: viewProjects,
@@ -7237,7 +7478,7 @@ async function summary() {
 async function viewProjects() {
 	S.here = viewProjects;
 	setMenu("projects");
-	crumbs([["Projects", null]], `<a data-act="go" data-go="new:Project">+ New project</a>`);
+	crumbs([["Projects", null]], `<a data-act="go" data-go="project-new">+ New project</a>`);
 	S.current = viewProjects;
 	loading();
 	const list = await summary();
@@ -9612,6 +9853,288 @@ async function viewBankNoInv() {
 	showView(h);
 }
 
+
+// ------------------------------------------------------------------ NEW PROJECT: ID, customer + GST, addresses, site GPS, cost centre and budget
+async function viewProjectNew(from) {
+	S.here = () => viewProjectNew(from);
+	setMenu("projects");
+	crumbs([["Projects", () => go("projects", "projects")], ["New project", null]], `<a data-act="go" data-go="new:Project">Full ERPNext form ↗</a>`);
+	loading();
+	const d = await call("project_new_opts", {});
+	S.pn = { d: d, addrs: [], gst: null, gstFor: "", siteNew: null, lead: "", so: "", budget: (d.heads || []).map((h) => ({ head: h[0], sub: h[1], amount: "", remarks: "" })) };
+	const E = esc;
+	showView(`<h2 class="t">New project</h2>
+		<div class="sub">The project’s cost centers (General, Material, Manpower …) are made by themselves from the project ID. Other details stay in the full project form.</div>
+		<div class="fm pnew">
+			<div class="pn-from"><b>Start from</b>
+				<select id="pn-so"><option value="">— a sales order —</option>${(d.orders || []).map((o) => `<option value="${E(o.name)}">${E(o.name)} · ${E(o.customer_name || o.customer)} · ${money(o.grand_total)}</option>`).join("")}</select>
+				<input id="pn-lead" list="pn-leads" placeholder="— or a CRM lead (type to search) —">
+				<datalist id="pn-leads">${(d.leads || []).map((l) => `<option value="${E(l.n)}">${E(l.nm)}${l.title ? " · " + E(l.title) : ""}${l.city ? " · " + E(l.city) : ""}</option>`).join("")}</datalist>
+				<span class="muted small" id="pn-fromtxt"></span></div>
+			<h3 class="lsec">1 · Project</h3>
+			<div class="g g4">
+				<label>Series<select id="pn-series">${(d.series || []).map((s) => `<option>${E(s)}</option>`).join("")}</select></label>
+				<label>Project ID *<input id="pn-code" value="${E(d.next_id || "")}" style="text-transform:uppercase" placeholder="e.g. CP049"></label>
+				<label class="span2">Project title<input id="pn-title" placeholder="e.g. VODA Enviro – warehouse at Oragadam"></label>
+				<label>Start date<input id="pn-start" type="date" value="${frappe.datetime.get_today()}"></label>
+				<label>Expected end date<input id="pn-end" type="date"></label>
+				<label>Contract value (₹)<input id="pn-contract" type="number" min="0" step="0.01"></label>
+				<label>Site in-charge<select id="pn-inch"><option value="">—</option>${(d.employees || []).map((e) => `<option value="${E(e.n)}">${E(e.nm)}</option>`).join("")}</select></label>
+			</div>
+			<div class="muted small">Project name: <b id="pn-pname"></b></div>
+			<h3 class="lsec">2 · Customer and GST</h3>
+			<div class="g g4">
+				<label class="span2">Customer name *<input id="pn-cust" list="pn-custs" placeholder="Type to search, or a new customer"></label>
+				<datalist id="pn-custs">${(d.customers || []).map((c) => `<option value="${E(c.nm)}">${c.g ? E(c.g) : ""}</option>`).join("")}</datalist>
+				<label>GSTIN<input id="pn-gstin" maxlength="15" style="text-transform:uppercase" placeholder="fetched by itself"></label>
+				<div class="pn-st small" id="pn-gst-st"></div>
+			</div>
+			<div class="g g2">
+				<div><div class="lbl2">Billing address (from GST)</div><select id="pn-bill"></select><div id="pn-bill-new"></div></div>
+				<div><div class="lbl2">Consignee address</div><select id="pn-cons"></select><div id="pn-cons-new"></div></div>
+			</div>
+			<h3 class="lsec">3 · Site</h3>
+			<div class="g g2">
+				<div><div class="lbl2">Site address</div><div class="bar0"><select id="pn-site"></select>
+					<button class="btn sm" data-act="pn-site-new">＋ New site address</button></div><div class="small muted" id="pn-site-txt"></div></div>
+				<div><div class="lbl2">Site GPS</div><div class="bar0"><button class="btn sm pri" data-act="pn-gps">📍 Take GPS from this phone</button>
+					<input id="pn-gpslink" placeholder="or paste a Google Maps link" style="flex:1"></div><div class="small" id="pn-gps-txt"></div></div>
+			</div>
+			<h3 class="lsec">4 · Cost center and budget</h3>
+			<div class="small">Default cost center: <b id="pn-cc"></b></div>
+			<table class="olt pn-bud"><thead><tr><th>Budget head</th><th>Sub cost center</th><th class="r">Budget (₹)</th><th>Remarks</th><th></th></tr></thead><tbody id="pn-bud"></tbody>
+				<tfoot><tr><td colspan="2"><button class="btn sm" data-act="pn-bud-add">＋ Add expense head</button></td><td class="r"><b id="pn-bud-tot"></b></td><td colspan="2" class="muted small">Total goes to the project’s estimated cost</td></tr></tfoot></table>
+			<datalist id="pn-ccs">${(d.cc_cats || []).map((c) => `<option value="${E(c)}">`).join("")}</datalist>
+		</div>
+		<div class="bar"><button class="btn pri big" data-act="pn-create">Create project</button><button class="btn" data-act="go" data-go="projects">Cancel</button></div>
+		<div id="pn-done"></div>`);
+	pnAddrSelects();
+	pnBudRender();
+	pnName();
+	if (from && from.so) { q("#pn-so").value = from.so; pnFrom("Sales Order", from.so); }
+	if (from && from.lead) { q("#pn-lead").value = from.lead; pnFrom("Lead", from.lead); }
+}
+function pnName() {
+	const code = val("#pn-code").toUpperCase(), t = val("#pn-title");
+	const pn = (code + " " + t).trim();
+	q("#pn-pname").textContent = pn || "—";
+	q("#pn-cc").textContent = pn ? pn + " General - " + (S.pn.d.abbr || "") : "—";
+	pnBudRender(true);
+}
+function pnCustomer() {
+	const v = val("#pn-cust"), lo = v.toLowerCase().replace(/\s+/g, " ");
+	return (S.pn.d.customers || []).find((c) => String(c.nm).toLowerCase().replace(/\s+/g, " ") === lo || c.n.toLowerCase() === lo) || null;
+}
+async function pnCustChange() {
+	const c = pnCustomer();
+	if (c && S.pn.custLoaded === c.n) return;
+	S.pn.custLoaded = c ? c.n : "";
+	S.pn.addrs = [];
+	if (c) {
+		const r = await call("project_party", { customer: c.n });
+		S.pn.addrs = r.addresses || [];
+		if (r.gstin) { q("#pn-gstin").value = r.gstin; S.pn.gstFor = r.gstin; q("#pn-gst-st").innerHTML = `<span style="color:#16a34a">✓ ${esc(c.nm)} · ${esc(GST_STATE_NAMES[r.gstin.slice(0, 2)] || "")}</span>`; }
+		else { q("#pn-gst-st").innerHTML = `<span class="muted">No GSTIN saved for this customer — type it to fetch from the GST portal.</span>`; }
+	} else if (val("#pn-cust")) {
+		q("#pn-gst-st").innerHTML = `<span class="muted">New customer — type the GSTIN to fill the name and address from the GST portal.</span>`;
+	}
+	pnAddrSelects();
+}
+async function pnGstin() {
+	const g = val("#pn-gstin").toUpperCase().replace(/\s/g, "");
+	const st = q("#pn-gst-st");
+	if (g.length !== 15 || g === S.pn.gstFor) return;
+	S.pn.gstFor = g;
+	if (!/^[0-9]{2}[A-Z0-9]{13}$/.test(g)) { st.innerHTML = `<span class="warn-t">GSTIN must be 15 letters / numbers starting with the state code.</span>`; return; }
+	const known = (S.pn.d.customers || []).find((c) => c.g === g);
+	if (known) { q("#pn-cust").value = known.nm; st.innerHTML = `<span style="color:#16a34a">✓ ${esc(known.nm)} already has this GSTIN</span>`; return pnCustChange(); }
+	st.innerHTML = `<span class="muted">getting details from the GST portal…</span>`;
+	let info = null, why = "";
+	try {
+		const x = await fetch("/api/method/india_compliance.gst_india.utils.gstin_info.get_gstin_info", { method: "POST",
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token, "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ gstin: g }) });
+		const t = await x.json();
+		if (x.ok) info = t.message;
+		else { try { why = JSON.parse(t._server_messages || "[]").map((m) => { try { return JSON.parse(m).message; } catch (e) { return m; } }).join(" "); } catch (e) { /* ignore */ } why = String(why || "").replace(/<[^>]+>/g, ""); }
+	} catch (e) { why = "no connection"; }
+	if (!info || !(info.business_name || info.permanent_address)) {
+		S.pn.gst = null;
+		st.innerHTML = `${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · <span class="warn-t">could not get the details from the GST portal${why ? ": " + esc(why) : ""}</span> — type the address.`;
+		pnAddrSelects();
+		return;
+	}
+	S.pn.gst = Object.assign({ gstin: g }, info);
+	if (!val("#pn-cust") || !pnCustomer()) q("#pn-cust").value = info.business_name || info.legal_name || val("#pn-cust");
+	const bad = info.status && !/active/i.test(info.status);
+	st.innerHTML = `<b>${esc(info.business_name || "")}</b>${info.trade_name && info.trade_name !== info.business_name ? " (" + esc(info.trade_name) + ")" : ""} · ${esc(GST_STATE_NAMES[g.slice(0, 2)] || "")} · ${esc(info.gst_category || "")} ·
+		${bad ? `<span class="warn-t">GSTIN ${esc(info.status)}</span>` : `<span style="color:#16a34a">${esc(info.status || "Active")}</span>`}`;
+	pnAddrSelects();
+}
+const pnAddrText = (a) => [a.address_line1, a.address_line2, a.city, a.pincode].filter(Boolean).join(", ");
+// the address choices: the customer's saved addresses, the GST portal's addresses, or a new one typed
+function pnAddrSelects() {
+	const A = S.pn.addrs || [], G = (S.pn.gst && (S.pn.gst.all_addresses || (S.pn.gst.permanent_address ? [S.pn.gst.permanent_address] : []))) || [];
+	const saved = A.map((a) => `<option value="a:${esc(a.name)}">${esc(pnAddrText(a))}${a.gstin ? " · " + esc(a.gstin) : ""} (${esc(a.address_type || "")})</option>`).join("");
+	const gst = G.map((a, i) => `<option value="g:${i}">GST: ${esc(pnAddrText(a))}${i === 0 ? " (main)" : ""}</option>`).join("");
+	const keep = (id) => (q(id) || {}).value || "";
+	const fill = (id, html, def) => { const el = q(id); const old = keep(id); el.innerHTML = html; if (old && [...el.options].some((o) => o.value === old)) el.value = old; else if (def && [...el.options].some((o) => o.value === def)) el.value = def; };
+	const billDef = A.find((a) => a.is_primary_address || a.address_type === "Billing") ? "a:" + A.find((a) => a.is_primary_address || a.address_type === "Billing").name : (G.length ? "g:0" : (A[0] ? "a:" + A[0].name : ""));
+	fill("#pn-bill", `<option value="">—</option>${saved}${gst}<option value="new">＋ Type a new billing address</option>`, S.pn.billDef || billDef);
+	const consDef = A.find((a) => a.is_shipping_address && !a.is_primary_address);
+	fill("#pn-cons", `<option value="same">Same as billing address</option>${saved}${gst}<option value="new">＋ Type a new consignee address</option>`, S.pn.consDef || (consDef ? "a:" + consDef.name : "same"));
+	const siteOpt = S.pn.siteNew ? `<option value="n:site">New: ${esc(pnAddrText(S.pn.siteNew))}</option>` : "";
+	fill("#pn-site", `<option value="">— none yet —</option>${siteOpt}${saved}${gst}`, S.pn.siteNew ? "n:site" : "");
+	S.pn.billDef = ""; S.pn.consDef = "";
+	pnNewBox("bill"); pnNewBox("cons"); pnSiteTxt();
+}
+function pnNewBox(k) {
+	const sel = q("#pn-" + k), box = q("#pn-" + k + "-new");
+	if (!sel || !box) return;
+	if (sel.value !== "new") { box.innerHTML = ""; return; }
+	if (box.innerHTML) return;
+	box.innerHTML = `<div class="g g2 pn-addr" data-k="${k}">
+		<label class="span2">Address line 1 *<input class="a-l1"></label><label class="span2">Address line 2<input class="a-l2"></label>
+		<label>City *<input class="a-city"></label><label>Pincode<input class="a-pin" maxlength="6" inputmode="numeric"></label>
+		<label class="span2">State<select class="a-state"><option value="">—</option>${Object.values(GST_STATE_NAMES).map((s) => `<option ${s === "Tamil Nadu" ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+		${k === "cons" ? `<label class="span2">Consignee GSTIN (if any)<input class="a-gstin" maxlength="15" style="text-transform:uppercase"></label>` : ""}</div>`;
+}
+function pnSiteTxt() {
+	const v = (q("#pn-site") || {}).value || "", el = q("#pn-site-txt");
+	if (!el) return;
+	if (v === "n:site") el.textContent = pnAddrText(S.pn.siteNew);
+	else el.textContent = "";
+}
+function pnSiteNew() {
+	const dlg = new frappe.ui.Dialog({ title: __("New site address"), fields: [
+		{ fieldtype: "Data", fieldname: "l1", label: __("Address line 1 (survey no., plot, street)"), reqd: 1 },
+		{ fieldtype: "Data", fieldname: "l2", label: __("Address line 2 (area / village / landmark)") },
+		{ fieldtype: "Data", fieldname: "city", label: __("City / town"), reqd: 1 },
+		{ fieldtype: "Column Break" },
+		{ fieldtype: "Select", fieldname: "state", label: __("State"), options: Object.values(GST_STATE_NAMES), default: "Tamil Nadu" },
+		{ fieldtype: "Data", fieldname: "pin", label: __("Pincode") },
+		{ fieldtype: "Small Text", fieldname: "note", label: __("Directions (optional)") }],
+		primary_action_label: __("Use this address"),
+		primary_action: (v) => {
+			S.pn.siteNew = { address_line1: v.l1, address_line2: v.l2 || "", city: v.city, state: v.state, pincode: v.pin || "", note: v.note || "" };
+			dlg.hide();
+			pnAddrSelects();
+		} });
+	dlg.show();
+}
+function pnGps() {
+	const out = q("#pn-gps-txt");
+	if (!navigator.geolocation) { out.innerHTML = `<span class="warn-t">No GPS in this browser — paste a Google Maps link instead.</span>`; return; }
+	out.textContent = "Getting the location… (allow location when asked)";
+	navigator.geolocation.getCurrentPosition((p) => {
+		const lat = p.coords.latitude.toFixed(6), lng = p.coords.longitude.toFixed(6);
+		q("#pn-gpslink").value = `https://maps.google.com/?q=${lat},${lng}`;
+		pnGpsShow(Math.round(p.coords.accuracy));
+	}, (e) => { out.innerHTML = `<span class="warn-t">Could not get the location: ${esc(e.message || "")}. Turn on location, or paste a Google Maps link.</span>`; },
+	{ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+function pnGpsParse(s) {
+	const t = String(s || "");
+	const m = t.match(/@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/) || t.match(/[?&](?:q|query|ll|destination)=(-?\d{1,2}\.\d+)(?:,|%2C)\s*(-?\d{1,3}\.\d+)/i)
+		|| t.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/) || t.match(/^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/);
+	return m ? { lat: m[1], lng: m[2] } : null;
+}
+function pnGpsShow(acc) {
+	const link = val("#pn-gpslink"), g = pnGpsParse(link), out = q("#pn-gps-txt");
+	if (!link) { out.textContent = ""; return; }
+	out.innerHTML = g ? `<span style="color:#16a34a">✓ ${g.lat}, ${g.lng}</span>${acc ? ` · accurate to about ${acc} m` : ""} · <a href="https://maps.google.com/?q=${g.lat},${g.lng}" target="_blank">open map ↗</a>`
+		: `<span class="muted">Link saved as it is (short links like maps.app.goo.gl don’t show the position here — open it and copy the full link, or take GPS on site).</span>`;
+}
+function pnBudRead() {
+	R.querySelectorAll("#pn-bud tr[data-i]").forEach((tr) => {
+		const b = S.pn.budget[Number(tr.dataset.i)];
+		b.head = tr.querySelector(".b-head").value; b.sub = tr.querySelector(".b-sub").value; b.amount = tr.querySelector(".b-amt").value; b.remarks = tr.querySelector(".b-rem").value;
+	});
+}
+function pnBudRender(keep) {
+	const body = q("#pn-bud");
+	if (!body) return;
+	if (keep) pnBudRead();
+	const pn = (val("#pn-code").toUpperCase() + " " + val("#pn-title")).trim(), ab = S.pn.d.abbr || "";
+	body.innerHTML = S.pn.budget.map((b, i) => `<tr data-i="${i}"><td><input class="b-head" value="${esc(b.head)}" placeholder="e.g. Scaffolding"></td>
+		<td><input class="b-sub" list="pn-ccs" value="${esc(b.sub)}" placeholder="cost center"><div class="muted small">${pn ? esc(pn + " " + (b.sub || b.head) + " - " + ab) : ""}</div></td>
+		<td class="r"><input class="b-amt r" type="number" min="0" step="0.01" value="${esc(b.amount)}" style="width:130px"></td>
+		<td><input class="b-rem" value="${esc(b.remarks)}"></td><td><a class="muted" data-act="pn-bud-del" data-i="${i}" title="Remove">✕</a></td></tr>`).join("");
+	pnBudTot();
+}
+function pnBudTot() {
+	let t = 0;
+	R.querySelectorAll("#pn-bud .b-amt").forEach((x) => { t += Number(x.value || 0); });
+	const el = q("#pn-bud-tot");
+	if (el) el.textContent = money(t);
+}
+async function pnFrom(src, name) {
+	if (!name) return;
+	const r = await call("project_from", { src: src, name: name });
+	if (src === "Sales Order") { S.pn.so = name; S.pn.lead = ""; } else { S.pn.lead = name; S.pn.so = ""; }
+	q("#pn-fromtxt").textContent = src === "Sales Order" ? "From sales order " + name : "From CRM lead " + name;
+	if (r.title && !val("#pn-title")) q("#pn-title").value = r.title;
+	const cu = (S.pn.d.customers || []).find((c) => c.n === r.customer);
+	q("#pn-cust").value = cu ? cu.nm : (r.customer_name || r.customer || "");
+	if (r.start) q("#pn-start").value = r.start;
+	if (r.end) q("#pn-end").value = r.end;
+	if (r.contract) q("#pn-contract").value = r.contract;
+	S.pn.billDef = r.billing ? "a:" + r.billing : "";
+	S.pn.consDef = r.consignee ? "a:" + r.consignee : "";
+	S.pn.custLoaded = "";
+	pnName();
+	await pnCustChange();
+}
+function pnAddrRead(k) {
+	const v = (q("#pn-" + k) || {}).value || "";
+	if (!v) return {};
+	if (v === "same") return pnAddrRead("bill");
+	if (v.indexOf("a:") === 0) return { name: v.slice(2) };
+	if (v.indexOf("g:") === 0) {
+		const G = (S.pn.gst && (S.pn.gst.all_addresses || [S.pn.gst.permanent_address])) || [];
+		const a = G[Number(v.slice(2))] || {};
+		return { address_line1: a.address_line1, address_line2: a.address_line2, city: a.city, state: a.state, pincode: a.pincode, gstin: S.pn.gst.gstin };
+	}
+	if (v === "n:site") return Object.assign({}, S.pn.siteNew);
+	if (v === "new") {
+		const b = q(`.pn-addr[data-k="${k}"]`);
+		const g = (c) => ((b.querySelector(c) || {}).value || "").trim();
+		return { address_line1: g(".a-l1"), address_line2: g(".a-l2"), city: g(".a-city"), pincode: g(".a-pin"), state: g(".a-state"), gstin: g(".a-gstin").toUpperCase() };
+	}
+	return {};
+}
+async function pnCreate(btn) {
+	pnBudRead();
+	const code = val("#pn-code").toUpperCase();
+	if (!code) return frappe.msgprint(__("Give the project ID."));
+	if (!val("#pn-cust")) return frappe.msgprint(__("Choose or type the customer."));
+	const cu = pnCustomer();
+	const g = pnGpsParse(val("#pn-gpslink"));
+	const site = pnAddrRead("site");
+	const data = { company: S.company, series: val("#pn-series"), code: code, title: val("#pn-title"), start: val("#pn-start"), end: val("#pn-end"),
+		contract: val("#pn-contract"), incharge: val("#pn-inch"), customer: cu ? cu.n : "", customer_name: val("#pn-cust"),
+		gstin: val("#pn-gstin").toUpperCase().replace(/\s/g, ""), gst_category: (S.pn.gst && S.pn.gst.gst_category) || "",
+		billing: pnAddrRead("bill"), consignee: pnAddrRead("cons"), site: site,
+		site_text: site && site.address_line1 ? [pnAddrText(site), site.note].filter(Boolean).join(" — ") : "",
+		gps_link: val("#pn-gpslink"), lat: g ? g.lat : "", lng: g ? g.lng : "", lead: S.pn.lead, sales_order: S.pn.so,
+		budget: S.pn.budget.filter((b) => b.head) };
+	btn.disabled = true;
+	frappe.dom.freeze(__("Creating the project and its cost centers…"));
+	try {
+		const r = await call("project_create", { data: JSON.stringify(data) });
+		frappe.dom.unfreeze();
+		frappe.show_alert({ message: __("Project {0} created", [r.project_name]), indicator: "green" }, 6);
+		try { const x = await call("init", {}); if (x.projects) S.projects = x.projects; } catch (e) { /* the list refreshes on reload */ }
+		q("#pn-done").innerHTML = `<div class="okb">✓ <b>${esc(r.name)}</b> · ${esc(r.project_name)} created. Default cost center: <b>${esc(r.cost_center || "")}</b>.
+			${(r.budget || []).length ? ` Budget cost centers: ${r.budget.map((b) => esc(b.cost_center)).join(", ")}.` : ""}</div>
+			<div class="bar"><button class="btn pri" data-act="pn-open" data-n="${esc(r.name)}">Open the full project form (other tabs)</button>
+			<button class="btn" data-act="go" data-go="projects">All projects</button></div>`;
+		q("#pn-done").scrollIntoView({ behavior: "smooth" });
+	} catch (e) {
+		frappe.dom.unfreeze();
+		btn.disabled = false;
+	}
+}
+
 // ------------------------------------------------------------------ PROJECT BOQ (type or upload, per stage)
 const BOQ_TYPES = ["Material", "Manpower", "Equipment", "Transport", "Subcontract", "Other"];
 const BOQ_TONE = { Material: "blue", Manpower: "green", Equipment: "amber", Transport: "teal", Subcontract: "violet", Other: "red" };
@@ -10305,6 +10828,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "pn-site-new") pnSiteNew();
+	else if (a === "pn-gps") pnGps();
+	else if (a === "pn-bud-add") { pnBudRead(); S.pn.budget.push({ head: "", sub: "", amount: "", remarks: "" }); pnBudRender(); }
+	else if (a === "pn-bud-del") { pnBudRead(); S.pn.budget.splice(Number(el.dataset.i), 1); pnBudRender(); }
+	else if (a === "pn-create") pnCreate(el);
+	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];
@@ -10438,6 +10967,11 @@ R.addEventListener("change", (e) => {
 	else if (id === "boq-file") { if (e.target.files && e.target.files[0]) boqFile(e.target.files[0]); e.target.value = ""; }
 	else if (id === "bu-hi") { const v = Math.max(1, Number(e.target.value || 1)) - 1; S.bu.hi = v; S.bu.map = guessMap(S.bu.raw[v] || []); buRender(); }
 	else if (id === "bu-pfrom") S.bu.pfrom = e.target.value;
+	else if (id === "pn-cust") pnCustChange();
+	else if (id === "pn-so") { if (e.target.value) { q("#pn-lead").value = ""; pnFrom("Sales Order", e.target.value); } }
+	else if (id === "pn-lead") { const v = e.target.value.trim(); if ((S.pn.d.leads || []).some((l) => l.n === v)) { q("#pn-so").value = ""; pnFrom("Lead", v); } }
+	else if (id === "pn-bill" || id === "pn-cons") pnNewBox(id.slice(3));
+	else if (id === "pn-site") pnSiteTxt();
 	else if (id === "bu-pto") S.bu.pto = e.target.value;
 	else if (e.target.classList.contains("bu-map")) { S.bu.map[e.target.dataset.f] = Number(e.target.value); buRender(); }
 	else if (id === "bk-acc") viewBankCheck(e.target.value, S.bankShow);
@@ -10460,6 +10994,18 @@ R.addEventListener("input", (e) => {
 	if (e.target.id === "ol-lq" || e.target.id === "ol-lc") { olTotals(); return; }
 	if (e.target.closest && e.target.closest("#ms-bld")) { bldTotals(); }
 	if (S.baf && e.target.id === "baf-name") S.baf.autoName = !e.target.value;
+	if (S.pn && q("#pn-code")) {
+		const id2 = e.target.id;
+		if (id2 === "pn-code" || id2 === "pn-title") pnName();
+		else if (id2 === "pn-gstin") pnGstin();
+		else if (id2 === "pn-gpslink") pnGpsShow();
+		else if (e.target.classList.contains("b-amt")) pnBudTot();
+		else if (e.target.classList.contains("b-sub") || e.target.classList.contains("b-head")) {
+			const tr = e.target.closest("tr"), pn = (val("#pn-code").toUpperCase() + " " + val("#pn-title")).trim();
+			const sub = tr.querySelector(".b-sub").value || tr.querySelector(".b-head").value;
+			tr.querySelector(".b-sub").nextElementSibling.textContent = pn ? pn + " " + sub + " - " + (S.pn.d.abbr || "") : "";
+		}
+	}
 	if (S.baf && (e.target.id === "baf-bank" || e.target.id === "baf-last6")) { if (e.target.id === "baf-last6") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); bafName(); }
 	if (e.target.closest && e.target.closest("#ms-list") && S.ms && S.ms.edit) { emsTotals(); }
 	if (e.target.closest && e.target.closest("#ld-work")) { if (e.target.classList.contains("w-area_sqft")) e.target.dataset.man = e.target.value ? "1" : "0"; leadWorkTotals(); }
@@ -13231,6 +13777,33 @@ for lf in [
     {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# Project made in Lite ERP: project ID, customer GSTIN, addresses, site GPS link, budget per head (with its own cost center)
+PB_DT = "SBI Project Budget Line"
+if not frappe.db.exists("DocType", PB_DT):
+    frappe.get_doc({"doctype": "DocType", "name": PB_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "Projects",
+        "custom": 1, "istable": 1, "editable_grid": 1,
+        "fields": [
+            {"fieldname": "head", "label": "Budget head", "fieldtype": "Data", "in_list_view": 1, "columns": 2, "reqd": 1},
+            {"fieldname": "cost_center", "label": "Cost center", "fieldtype": "Link", "options": "Cost Center", "in_list_view": 1, "columns": 3},
+            {"fieldname": "amount", "label": "Budget amount", "fieldtype": "Currency", "in_list_view": 1, "columns": 2},
+            {"fieldname": "remarks", "label": "Remarks", "fieldtype": "Data", "in_list_view": 1, "columns": 3},
+        ]}).insert(ignore_permissions=True)
+    log("doctype added: " + PB_DT)
+for pf_ in [
+    {"fieldname": "sbi_project_code", "label": "Project ID", "fieldtype": "Data", "insert_after": "project_name", "in_list_view": 1, "in_standard_filter": 1,
+        "description": "e.g. CP049 – also the start of the project's cost centers"},
+    {"fieldname": "sbi_lite_sb", "label": "Customer and addresses", "fieldtype": "Section Break", "insert_after": "sbi_site_address", "collapsible": 1},
+    {"fieldname": "sbi_customer_gstin", "label": "Customer GSTIN", "fieldtype": "Data", "insert_after": "sbi_lite_sb"},
+    {"fieldname": "sbi_billing_address", "label": "Billing address (GST)", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_customer_gstin"},
+    {"fieldname": "sbi_consignee_address", "label": "Consignee address", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_billing_address"},
+    {"fieldname": "sbi_lite_cb", "fieldtype": "Column Break", "insert_after": "sbi_consignee_address"},
+    {"fieldname": "sbi_site_address_name", "label": "Site address", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_lite_cb"},
+    {"fieldname": "sbi_site_gps_link", "label": "Site GPS link", "fieldtype": "Data", "options": "URL", "insert_after": "sbi_site_address_name"},
+    {"fieldname": "sbi_lead", "label": "CRM lead", "fieldtype": "Link", "options": "Lead", "insert_after": "sbi_site_gps_link"},
+    {"fieldname": "sbi_budget_sb", "label": "Budget by head", "fieldtype": "Section Break", "insert_after": "sbi_lead", "collapsible": 1},
+    {"fieldname": "sbi_budget", "label": "Budget", "fieldtype": "Table", "options": PB_DT, "insert_after": "sbi_budget_sb"},
+]:
+    ORDER_FIELDS.append(dict(pf_, dt="Project"))
 # SBI Office app 1.2: a notification is rung on the phone once
 ORDER_FIELDS.append({"dt": "Notification Log", "fieldname": "sbi_pushed", "label": "Sent to the SBI Office app", "fieldtype": "Check", "read_only": 1, "hidden": 1, "no_copy": 1})
 # bank account: what the account is used for (purchase, sales, site expense, salary ...; own words allowed)

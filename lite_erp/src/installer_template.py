@@ -342,6 +342,33 @@ for lf in [
     {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# Project made in Lite ERP: project ID, customer GSTIN, addresses, site GPS link, budget per head (with its own cost center)
+PB_DT = "SBI Project Budget Line"
+if not frappe.db.exists("DocType", PB_DT):
+    frappe.get_doc({"doctype": "DocType", "name": PB_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "Projects",
+        "custom": 1, "istable": 1, "editable_grid": 1,
+        "fields": [
+            {"fieldname": "head", "label": "Budget head", "fieldtype": "Data", "in_list_view": 1, "columns": 2, "reqd": 1},
+            {"fieldname": "cost_center", "label": "Cost center", "fieldtype": "Link", "options": "Cost Center", "in_list_view": 1, "columns": 3},
+            {"fieldname": "amount", "label": "Budget amount", "fieldtype": "Currency", "in_list_view": 1, "columns": 2},
+            {"fieldname": "remarks", "label": "Remarks", "fieldtype": "Data", "in_list_view": 1, "columns": 3},
+        ]}).insert(ignore_permissions=True)
+    log("doctype added: " + PB_DT)
+for pf_ in [
+    {"fieldname": "sbi_project_code", "label": "Project ID", "fieldtype": "Data", "insert_after": "project_name", "in_list_view": 1, "in_standard_filter": 1,
+        "description": "e.g. CP049 – also the start of the project's cost centers"},
+    {"fieldname": "sbi_lite_sb", "label": "Customer and addresses", "fieldtype": "Section Break", "insert_after": "sbi_site_address", "collapsible": 1},
+    {"fieldname": "sbi_customer_gstin", "label": "Customer GSTIN", "fieldtype": "Data", "insert_after": "sbi_lite_sb"},
+    {"fieldname": "sbi_billing_address", "label": "Billing address (GST)", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_customer_gstin"},
+    {"fieldname": "sbi_consignee_address", "label": "Consignee address", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_billing_address"},
+    {"fieldname": "sbi_lite_cb", "fieldtype": "Column Break", "insert_after": "sbi_consignee_address"},
+    {"fieldname": "sbi_site_address_name", "label": "Site address", "fieldtype": "Link", "options": "Address", "insert_after": "sbi_lite_cb"},
+    {"fieldname": "sbi_site_gps_link", "label": "Site GPS link", "fieldtype": "Data", "options": "URL", "insert_after": "sbi_site_address_name"},
+    {"fieldname": "sbi_lead", "label": "CRM lead", "fieldtype": "Link", "options": "Lead", "insert_after": "sbi_site_gps_link"},
+    {"fieldname": "sbi_budget_sb", "label": "Budget by head", "fieldtype": "Section Break", "insert_after": "sbi_lead", "collapsible": 1},
+    {"fieldname": "sbi_budget", "label": "Budget", "fieldtype": "Table", "options": PB_DT, "insert_after": "sbi_budget_sb"},
+]:
+    ORDER_FIELDS.append(dict(pf_, dt="Project"))
 # SBI Office app 1.2: a notification is rung on the phone once
 ORDER_FIELDS.append({"dt": "Notification Log", "fieldname": "sbi_pushed", "label": "Sent to the SBI Office app", "fieldtype": "Check", "read_only": 1, "hidden": 1, "no_copy": 1})
 # bank account: what the account is used for (purchase, sales, site expense, salary ...; own words allowed)
