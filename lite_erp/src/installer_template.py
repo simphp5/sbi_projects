@@ -337,6 +337,8 @@ ORDER_FIELDS.append({"dt": "Notification Log", "fieldname": "sbi_pushed", "label
 # bank account: what the account is used for (purchase, sales, site expense, salary ...; own words allowed)
 ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_stmt_template", "label": "Statement layout (learnt from the bank's file)", "fieldtype": "Long Text",
     "insert_after": "account_type", "hidden": 1, "no_copy": 1, "print_hide": 1})
+ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_stmt_periods", "label": "Statement periods uploaded", "fieldtype": "Long Text",
+    "insert_after": "account_type", "hidden": 1, "no_copy": 1, "print_hide": 1})
 ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_purposes", "label": "Used for (purpose)", "fieldtype": "Small Text", "insert_after": "account_type"})
 # milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)
 ORDER_FIELDS.append({"dt": "Sales Order", "fieldname": "sbi_ms_pending", "label": "Milestones pending (Lite ERP)", "fieldtype": "Long Text",

@@ -3833,7 +3833,10 @@ async function viewBankAccounts(mode) {
 			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
 			${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
 			<div class="c muted">${a.stmt_template ? "✓ Statement format saved" : "Statement format: set on first upload"}</div>
+			<div class="f"><span>Statement from</span><b>${a.first_date ? dt(a.first_date) : "—"}</b></div>
 			<div class="f"><span>Statement up to</span><b>${a.last_date ? dt(a.last_date) : "—"}</b></div>
+			<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
+			${gapText(a)}
 			<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
 			<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}</b></div>
 			<div class="f"><span>Matched / no invoice</span><b>${a.matched || 0} / ${a.no_invoice || 0}</b></div>
@@ -3846,6 +3849,14 @@ async function viewBankAccounts(mode) {
 		<div class="c">Bank, last 6 digits, type (savings / current / loan) and what it is used for</div></div></div>`;
 	if (!list.length) h += `<div class="hint">No company bank accounts yet. Add one first.</div>`;
 	showView(h);
+}
+
+// the date ranges with no statement uploaded, shortest form
+function gapText(a) {
+	const g = a.gaps || [];
+	if (!g.length) return "";
+	const one = (x) => x[0] === x[1] ? dt(x[0]) : dt(x[0]) + " – " + dt(x[1]);
+	return `<div class="gaps">Not uploaded: ${g.slice(-3).map(one).join(", ")}${g.length > 3 ? ` <span class="muted">(+${g.length - 3} more)</span>` : ""}</div>`;
 }
 
 function bankGo(mode) {
@@ -4146,7 +4157,8 @@ async function viewBankUpload(accName) {
 	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, or CSV) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
-		${a.last_date ? " Last statement entry: <b>" + dt(a.last_date) + "</b>." : ""}</div>
+		${a.first_date ? ` Statement uploaded: <b>${dt(a.first_date)} – ${dt(a.last_date)}</b>${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
+		${gapText(a)}
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx) or CSV — or drop it here</span>
 				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt"></label>
@@ -4219,6 +4231,12 @@ function buRender() {
 		<div class="tile"><div class="l">Money in (deposits)</div><div class="v">${money(dep)}</div></div>
 		<div class="tile"><div class="l">Money out (withdrawals)</div><div class="v">${money(wd)}</div></div></div>`;
 	if (b.rows.length) {
+		let pf = b.pfrom || dates[0], pt = b.pto || dates[dates.length - 1];
+		if (pf > dates[0]) pf = dates[0];
+		if (pt < dates[dates.length - 1]) pt = dates[dates.length - 1];
+		b.pfrom = pf; b.pto = pt;
+		h += `<div class="bar"><b>Statement period</b> <input type="date" id="bu-pfrom" value="${esc(pf)}"> to <input type="date" id="bu-pto" value="${esc(pt)}">
+			<span class="muted">from the file — change it if the bank statement covers more days than the entries (days with no entries)</span></div>`;
 		h += `<div class="bar"><button class="btn pri" data-act="bu-save">Save ${b.rows.length} entries to ${esc(b.accLabel)}</button></div>
 			<div class="box"><table><thead><tr><th>Date</th><th>Narration</th><th>Ref</th><th class="r">Withdrawal</th><th class="r">Deposit</th><th class="r">Balance</th></tr></thead><tbody>`;
 		b.rows.slice(0, 25).forEach((r) => {
@@ -4246,7 +4264,14 @@ async function buFile(file) {
 		}
 		S.bu.tplHit = hi >= 0;
 		if (hi < 0) { hi = findHeader(raw); map = guessMap(raw[hi] || []); }
-		Object.assign(S.bu, { raw: raw, hi: hi, map: map, file: file.name, accLabel: a.account_name || S.bu.acc });
+		Object.assign(S.bu, { raw: raw, hi: hi, map: map, file: file.name, accLabel: a.account_name || S.bu.acc, pfrom: "", pto: "" });
+		// "Period 01/12/2026 to 15/12/2026" in the bank's title lines
+		const td = [];
+		raw.slice(0, hi).forEach((r) => r.forEach((c) => {
+			if (typeof c !== "string") return;
+			c.split(/\s+(?:to|-|–)\s+|\s{2,}/i).forEach((part) => { const d = parseDate(part.trim()); if (d) td.push(d); });
+		}));
+		if (td.length >= 2) { td.sort(); S.bu.pfrom = td[0]; S.bu.pto = td[td.length - 1]; }
 		buRender();
 	} catch (e) {
 		q("#bu-out").innerHTML = `<div class="warn">${esc(e.message || e)}</div>`;
@@ -4259,7 +4284,8 @@ async function buSave(el) {
 	frappe.dom.freeze(__("Saving {0} bank entries…", [b.rows.length]));
 	try {
 		const tpl = { head: (b.raw[b.hi] || []).map((c) => String(c || "")), map: b.map, file: b.file || "", saved: frappe.datetime.get_today() };
-		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows), template: JSON.stringify(tpl) });
+		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows), template: JSON.stringify(tpl),
+			period_from: val("#bu-pfrom") || b.pfrom || "", period_to: val("#bu-pto") || b.pto || "" });
 		frappe.dom.unfreeze();
 		frappe.show_alert({ message: __("{0} new entries saved, {1} already there", [r.made, r.skipped]) + (r.template_saved && !b.tplHit ? " · " + __("this layout is saved as the account’s template") : ""), indicator: "green" }, 7);
 		S.bankAccounts = null;
@@ -5195,6 +5221,8 @@ R.addEventListener("change", (e) => {
 	else if (id === "bu-file") { if (e.target.files && e.target.files[0]) buFile(e.target.files[0]); }
 	else if (id === "boq-file") { if (e.target.files && e.target.files[0]) boqFile(e.target.files[0]); e.target.value = ""; }
 	else if (id === "bu-hi") { const v = Math.max(1, Number(e.target.value || 1)) - 1; S.bu.hi = v; S.bu.map = guessMap(S.bu.raw[v] || []); buRender(); }
+	else if (id === "bu-pfrom") S.bu.pfrom = e.target.value;
+	else if (id === "bu-pto") S.bu.pto = e.target.value;
 	else if (e.target.classList.contains("bu-map")) { S.bu.map[e.target.dataset.f] = Number(e.target.value); buRender(); }
 	else if (id === "bk-acc") viewBankCheck(e.target.value, S.bankShow);
 	else if (id === "bk-show") viewBankCheck(S.bankAcc, e.target.value);

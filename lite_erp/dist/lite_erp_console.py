@@ -912,16 +912,45 @@ if act == "bank_accounts":
     cc = " and ba.company=%(c)s" if company else ""
     rows = sql("""select ba.name, ba.account_name, ba.bank, ba.bank_account_no, ba.account, ba.company, ifnull(ba.account_type, '') acc_type,
         """ + ("ifnull(ba.sbi_purposes, '')" if frappe.get_meta("Bank Account").has_field("sbi_purposes") else "''") + """ purposes,
-        """ + ("ifnull(ba.sbi_stmt_template, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_template") else "''") + """ stmt_template
+        """ + ("ifnull(ba.sbi_stmt_template, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_template") else "''") + """ stmt_template,
+        """ + ("ifnull(ba.sbi_stmt_periods, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_periods") else "''") + """ stmt_periods
         from `tabBank Account` ba where ifnull(ba.is_company_account, 0)=1 and ifnull(ba.disabled, 0)=0""" + cc +
         " order by ba.account_name", pf, as_dict=1)
     for r in rows:
-        st = sql("""select max(date) last_date, max(date(creation)) last_upload, count(*) n_lines,
+        st = sql("""select min(date) first_tx, max(date) last_tx, max(date(creation)) last_upload, count(*) n_lines,
             sum(case when ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
             sum(case when sbi_check_status='Matched' then 1 else 0 end) matched,
             sum(case when sbi_check_status='No Invoice' then 1 else 0 end) no_invoice
             from `tabBank Transaction` where docstatus=1 and bank_account=%s""", r.name, as_dict=1)[0]
         r.update(st)
+        # statement periods uploaded (from the files), merged; days not covered up to yesterday are "missing"
+        per = []
+        try:
+            per = json.loads(r.stmt_periods or "[]")
+        except Exception:
+            per = []
+        if not per and st.first_tx:
+            per = [[str(st.first_tx), str(st.last_tx)]]
+        per = sorted([[str(x[0])[:10], str(x[1])[:10]] for x in per if x and x[0] and x[1]])
+        merged = []
+        for x in per:
+            if merged and x[0] <= str(frappe.utils.add_days(merged[-1][1], 1)):
+                if x[1] > merged[-1][1]:
+                    merged[-1][1] = x[1]
+            else:
+                merged.append([x[0], x[1]])
+        upto = str(frappe.utils.add_days(frappe.utils.today(), -1))
+        gaps = []
+        if merged:
+            for i in range(1, len(merged)):
+                gaps.append([str(frappe.utils.add_days(merged[i - 1][1], 1)), str(frappe.utils.add_days(merged[i][0], -1))])
+            if merged[-1][1] < upto:
+                gaps.append([str(frappe.utils.add_days(merged[-1][1], 1)), upto])
+        r.first_date = merged[0][0] if merged else None
+        r.last_date = merged[-1][1] if merged else None
+        r.gaps = gaps
+        r.missing_days = sum([frappe.utils.date_diff(g[1], g[0]) + 1 for g in gaps])
+        r.stmt_periods = None
     out["accounts"] = rows
     out["reasons"] = BANK_REASONS
     done = True
@@ -1033,6 +1062,25 @@ if act == "bank_upload":
     rows = json.loads(fd.get("rows") or "[]")
     made = 0
     skipped = 0
+    # the period this statement covers: given on the upload page, else its first and last entry
+    pfrom = (fd.get("period_from") or "")[:10]
+    pto = (fd.get("period_to") or "")[:10]
+    ds = sorted([(x.get("date") or "")[:10] for x in rows if (x.get("date") or "")[:10]])
+    if ds:
+        pfrom = pfrom or ds[0]
+        pto = pto or ds[-1]
+    if pfrom and pto and pfrom <= pto and frappe.get_meta("Bank Account").has_field("sbi_stmt_periods"):
+        old = []
+        try:
+            old = json.loads(frappe.db.get_value("Bank Account", ba, "sbi_stmt_periods") or "[]")
+        except Exception:
+            old = []
+        if not old:
+            o1 = sql("select min(date), max(date) from `tabBank Transaction` where docstatus=1 and bank_account=%s", ba)[0]
+            if o1[0]:
+                old = [[str(o1[0]), str(o1[1])]]
+        old.append([pfrom, pto])
+        frappe.db.set_value("Bank Account", ba, "sbi_stmt_periods", json.dumps(old[-400:]), update_modified=False)
     first = ""
     last = ""
     for r in rows:
@@ -4534,7 +4582,9 @@ h2.ldh .cid { margin-left: auto; font-size: 13px; padding: 3px 10px; }
 @media (max-width: 700px) { .bankform .g3 { grid-template-columns: 1fr; } }
 table.fmt { font-size: 12px; margin: 6px 0 8px; }
 table.fmt th { background: #e8f0fe; }
-.okb { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 13px; display: flex; gap: 6px; align-items: center; }'''
+.okb { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.gaps { font-size: 11.5px; color: #b71c1c; background: #fff3f3; border-radius: 6px; padding: 4px 8px; margin: 4px 0 2px; }
+.pos { color: #2e7d32; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -8371,7 +8421,10 @@ async function viewBankAccounts(mode) {
 			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
 			${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
 			<div class="c muted">${a.stmt_template ? "✓ Statement format saved" : "Statement format: set on first upload"}</div>
+			<div class="f"><span>Statement from</span><b>${a.first_date ? dt(a.first_date) : "—"}</b></div>
 			<div class="f"><span>Statement up to</span><b>${a.last_date ? dt(a.last_date) : "—"}</b></div>
+			<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
+			${gapText(a)}
 			<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
 			<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}</b></div>
 			<div class="f"><span>Matched / no invoice</span><b>${a.matched || 0} / ${a.no_invoice || 0}</b></div>
@@ -8384,6 +8437,14 @@ async function viewBankAccounts(mode) {
 		<div class="c">Bank, last 6 digits, type (savings / current / loan) and what it is used for</div></div></div>`;
 	if (!list.length) h += `<div class="hint">No company bank accounts yet. Add one first.</div>`;
 	showView(h);
+}
+
+// the date ranges with no statement uploaded, shortest form
+function gapText(a) {
+	const g = a.gaps || [];
+	if (!g.length) return "";
+	const one = (x) => x[0] === x[1] ? dt(x[0]) : dt(x[0]) + " – " + dt(x[1]);
+	return `<div class="gaps">Not uploaded: ${g.slice(-3).map(one).join(", ")}${g.length > 3 ? ` <span class="muted">(+${g.length - 3} more)</span>` : ""}</div>`;
 }
 
 function bankGo(mode) {
@@ -8684,7 +8745,8 @@ async function viewBankUpload(accName) {
 	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, or CSV) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
-		${a.last_date ? " Last statement entry: <b>" + dt(a.last_date) + "</b>." : ""}</div>
+		${a.first_date ? ` Statement uploaded: <b>${dt(a.first_date)} – ${dt(a.last_date)}</b>${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
+		${gapText(a)}
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx) or CSV — or drop it here</span>
 				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt"></label>
@@ -8757,6 +8819,12 @@ function buRender() {
 		<div class="tile"><div class="l">Money in (deposits)</div><div class="v">${money(dep)}</div></div>
 		<div class="tile"><div class="l">Money out (withdrawals)</div><div class="v">${money(wd)}</div></div></div>`;
 	if (b.rows.length) {
+		let pf = b.pfrom || dates[0], pt = b.pto || dates[dates.length - 1];
+		if (pf > dates[0]) pf = dates[0];
+		if (pt < dates[dates.length - 1]) pt = dates[dates.length - 1];
+		b.pfrom = pf; b.pto = pt;
+		h += `<div class="bar"><b>Statement period</b> <input type="date" id="bu-pfrom" value="${esc(pf)}"> to <input type="date" id="bu-pto" value="${esc(pt)}">
+			<span class="muted">from the file — change it if the bank statement covers more days than the entries (days with no entries)</span></div>`;
 		h += `<div class="bar"><button class="btn pri" data-act="bu-save">Save ${b.rows.length} entries to ${esc(b.accLabel)}</button></div>
 			<div class="box"><table><thead><tr><th>Date</th><th>Narration</th><th>Ref</th><th class="r">Withdrawal</th><th class="r">Deposit</th><th class="r">Balance</th></tr></thead><tbody>`;
 		b.rows.slice(0, 25).forEach((r) => {
@@ -8784,7 +8852,14 @@ async function buFile(file) {
 		}
 		S.bu.tplHit = hi >= 0;
 		if (hi < 0) { hi = findHeader(raw); map = guessMap(raw[hi] || []); }
-		Object.assign(S.bu, { raw: raw, hi: hi, map: map, file: file.name, accLabel: a.account_name || S.bu.acc });
+		Object.assign(S.bu, { raw: raw, hi: hi, map: map, file: file.name, accLabel: a.account_name || S.bu.acc, pfrom: "", pto: "" });
+		// "Period 01/12/2026 to 15/12/2026" in the bank's title lines
+		const td = [];
+		raw.slice(0, hi).forEach((r) => r.forEach((c) => {
+			if (typeof c !== "string") return;
+			c.split(/\s+(?:to|-|–)\s+|\s{2,}/i).forEach((part) => { const d = parseDate(part.trim()); if (d) td.push(d); });
+		}));
+		if (td.length >= 2) { td.sort(); S.bu.pfrom = td[0]; S.bu.pto = td[td.length - 1]; }
 		buRender();
 	} catch (e) {
 		q("#bu-out").innerHTML = `<div class="warn">${esc(e.message || e)}</div>`;
@@ -8797,7 +8872,8 @@ async function buSave(el) {
 	frappe.dom.freeze(__("Saving {0} bank entries…", [b.rows.length]));
 	try {
 		const tpl = { head: (b.raw[b.hi] || []).map((c) => String(c || "")), map: b.map, file: b.file || "", saved: frappe.datetime.get_today() };
-		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows), template: JSON.stringify(tpl) });
+		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows), template: JSON.stringify(tpl),
+			period_from: val("#bu-pfrom") || b.pfrom || "", period_to: val("#bu-pto") || b.pto || "" });
 		frappe.dom.unfreeze();
 		frappe.show_alert({ message: __("{0} new entries saved, {1} already there", [r.made, r.skipped]) + (r.template_saved && !b.tplHit ? " · " + __("this layout is saved as the account’s template") : ""), indicator: "green" }, 7);
 		S.bankAccounts = null;
@@ -9733,6 +9809,8 @@ R.addEventListener("change", (e) => {
 	else if (id === "bu-file") { if (e.target.files && e.target.files[0]) buFile(e.target.files[0]); }
 	else if (id === "boq-file") { if (e.target.files && e.target.files[0]) boqFile(e.target.files[0]); e.target.value = ""; }
 	else if (id === "bu-hi") { const v = Math.max(1, Number(e.target.value || 1)) - 1; S.bu.hi = v; S.bu.map = guessMap(S.bu.raw[v] || []); buRender(); }
+	else if (id === "bu-pfrom") S.bu.pfrom = e.target.value;
+	else if (id === "bu-pto") S.bu.pto = e.target.value;
 	else if (e.target.classList.contains("bu-map")) { S.bu.map[e.target.dataset.f] = Number(e.target.value); buRender(); }
 	else if (id === "bk-acc") viewBankCheck(e.target.value, S.bankShow);
 	else if (id === "bk-show") viewBankCheck(S.bankAcc, e.target.value);
@@ -12519,6 +12597,8 @@ for lf in [
 ORDER_FIELDS.append({"dt": "Notification Log", "fieldname": "sbi_pushed", "label": "Sent to the SBI Office app", "fieldtype": "Check", "read_only": 1, "hidden": 1, "no_copy": 1})
 # bank account: what the account is used for (purchase, sales, site expense, salary ...; own words allowed)
 ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_stmt_template", "label": "Statement layout (learnt from the bank's file)", "fieldtype": "Long Text",
+    "insert_after": "account_type", "hidden": 1, "no_copy": 1, "print_hide": 1})
+ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_stmt_periods", "label": "Statement periods uploaded", "fieldtype": "Long Text",
     "insert_after": "account_type", "hidden": 1, "no_copy": 1, "print_hide": 1})
 ORDER_FIELDS.append({"dt": "Bank Account", "fieldname": "sbi_purposes", "label": "Used for (purpose)", "fieldtype": "Small Text", "insert_after": "account_type"})
 # milestones typed in Lite ERP but not finished yet (saved as pending, applied when they add up)

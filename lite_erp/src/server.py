@@ -886,16 +886,45 @@ if act == "bank_accounts":
     cc = " and ba.company=%(c)s" if company else ""
     rows = sql("""select ba.name, ba.account_name, ba.bank, ba.bank_account_no, ba.account, ba.company, ifnull(ba.account_type, '') acc_type,
         """ + ("ifnull(ba.sbi_purposes, '')" if frappe.get_meta("Bank Account").has_field("sbi_purposes") else "''") + """ purposes,
-        """ + ("ifnull(ba.sbi_stmt_template, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_template") else "''") + """ stmt_template
+        """ + ("ifnull(ba.sbi_stmt_template, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_template") else "''") + """ stmt_template,
+        """ + ("ifnull(ba.sbi_stmt_periods, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_periods") else "''") + """ stmt_periods
         from `tabBank Account` ba where ifnull(ba.is_company_account, 0)=1 and ifnull(ba.disabled, 0)=0""" + cc +
         " order by ba.account_name", pf, as_dict=1)
     for r in rows:
-        st = sql("""select max(date) last_date, max(date(creation)) last_upload, count(*) n_lines,
+        st = sql("""select min(date) first_tx, max(date) last_tx, max(date(creation)) last_upload, count(*) n_lines,
             sum(case when ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
             sum(case when sbi_check_status='Matched' then 1 else 0 end) matched,
             sum(case when sbi_check_status='No Invoice' then 1 else 0 end) no_invoice
             from `tabBank Transaction` where docstatus=1 and bank_account=%s""", r.name, as_dict=1)[0]
         r.update(st)
+        # statement periods uploaded (from the files), merged; days not covered up to yesterday are "missing"
+        per = []
+        try:
+            per = json.loads(r.stmt_periods or "[]")
+        except Exception:
+            per = []
+        if not per and st.first_tx:
+            per = [[str(st.first_tx), str(st.last_tx)]]
+        per = sorted([[str(x[0])[:10], str(x[1])[:10]] for x in per if x and x[0] and x[1]])
+        merged = []
+        for x in per:
+            if merged and x[0] <= str(frappe.utils.add_days(merged[-1][1], 1)):
+                if x[1] > merged[-1][1]:
+                    merged[-1][1] = x[1]
+            else:
+                merged.append([x[0], x[1]])
+        upto = str(frappe.utils.add_days(frappe.utils.today(), -1))
+        gaps = []
+        if merged:
+            for i in range(1, len(merged)):
+                gaps.append([str(frappe.utils.add_days(merged[i - 1][1], 1)), str(frappe.utils.add_days(merged[i][0], -1))])
+            if merged[-1][1] < upto:
+                gaps.append([str(frappe.utils.add_days(merged[-1][1], 1)), upto])
+        r.first_date = merged[0][0] if merged else None
+        r.last_date = merged[-1][1] if merged else None
+        r.gaps = gaps
+        r.missing_days = sum([frappe.utils.date_diff(g[1], g[0]) + 1 for g in gaps])
+        r.stmt_periods = None
     out["accounts"] = rows
     out["reasons"] = BANK_REASONS
     done = True
@@ -1007,6 +1036,25 @@ if act == "bank_upload":
     rows = json.loads(fd.get("rows") or "[]")
     made = 0
     skipped = 0
+    # the period this statement covers: given on the upload page, else its first and last entry
+    pfrom = (fd.get("period_from") or "")[:10]
+    pto = (fd.get("period_to") or "")[:10]
+    ds = sorted([(x.get("date") or "")[:10] for x in rows if (x.get("date") or "")[:10]])
+    if ds:
+        pfrom = pfrom or ds[0]
+        pto = pto or ds[-1]
+    if pfrom and pto and pfrom <= pto and frappe.get_meta("Bank Account").has_field("sbi_stmt_periods"):
+        old = []
+        try:
+            old = json.loads(frappe.db.get_value("Bank Account", ba, "sbi_stmt_periods") or "[]")
+        except Exception:
+            old = []
+        if not old:
+            o1 = sql("select min(date), max(date) from `tabBank Transaction` where docstatus=1 and bank_account=%s", ba)[0]
+            if o1[0]:
+                old = [[str(o1[0]), str(o1[1])]]
+        old.append([pfrom, pto])
+        frappe.db.set_value("Bank Account", ba, "sbi_stmt_periods", json.dumps(old[-400:]), update_modified=False)
     first = ""
     last = ""
     for r in rows:
