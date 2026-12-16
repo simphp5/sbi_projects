@@ -4506,7 +4506,7 @@ async function viewBankCheck(accName, show) {
 		const inn = Number(t.deposit || 0) > 0;
 		const amt = inn ? t.deposit : t.withdrawal;
 		h += `<div class="bt ${t.st === "Matched" ? "ok" : t.st ? "nb" : ""}">
-			<div class="bt-h"><div class="bt-sl" title="Serial no. of this entry in the account (date order)">${t.sl || ""}</div><div class="bt-d">${dt(t.date)}</div>
+			<div class="bt-h"><div class="bt-sl" title="Serial no. of this entry in the account for its financial year (date order)">${t.sl || ""}</div><div class="bt-d">${dt(t.date)}</div>
 				<div class="bt-n">${esc(t.description || "(no narration)")}${t.ref ? `<span class="muted"> · ref ${esc(t.ref)}</span>` : ""}</div>
 				<div class="bt-m ${inn ? "in" : "outm"}">${inn ? "+ " : "− "}${money(amt)}<span>${inn ? "money in → sales invoice" : "money out → purchase invoice"}</span></div></div>
 			<div class="bt-a">`;

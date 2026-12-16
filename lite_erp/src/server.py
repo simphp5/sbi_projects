@@ -1152,10 +1152,22 @@ if act == "bank_list":
         sum(case when sbi_check_status='Matched' then 1 else 0 end) matched,
         sum(case when sbi_check_status='No Invoice' then 1 else 0 end) no_invoice, count(*) total
         from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s and date between %(f)s and %(t)s""", pf, as_dict=1)[0]
-    # serial no. of each entry in the account, in date order (stays the same whatever is shown)
+    # serial no. of each entry in the account, in date order, starting again at 1 in every financial year
+    fys = sql("select year_start_date, year_end_date from `tabFiscal Year` order by year_start_date")
     slmap = {}
     k = 0
-    for x in sql("select name from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s order by date, creation, name", pf):
+    cur_fy = None
+    for x in sql("select name, date from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s order by date, creation, name", pf):
+        d = str(x[1])
+        fy = None
+        for f in fys:
+            if str(f[0]) <= d <= str(f[1]):
+                fy = str(f[0])
+        if not fy:
+            fy = (d[:4] if d[5:7] >= "04" else str(int(d[:4]) - 1)) + "-04-01"
+        if fy != cur_fy:
+            cur_fy = fy
+            k = 0
         k += 1
         slmap[x[0]] = k
     for t in txns:
