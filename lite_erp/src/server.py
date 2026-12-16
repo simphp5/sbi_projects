@@ -885,7 +885,8 @@ BANK_REASONS = ("Loan / capital", "Transfer between own accounts", "Advance (inv
 if act == "bank_accounts":
     cc = " and ba.company=%(c)s" if company else ""
     rows = sql("""select ba.name, ba.account_name, ba.bank, ba.bank_account_no, ba.account, ba.company, ifnull(ba.account_type, '') acc_type,
-        """ + ("ifnull(ba.sbi_purposes, '')" if frappe.get_meta("Bank Account").has_field("sbi_purposes") else "''") + """ purposes
+        """ + ("ifnull(ba.sbi_purposes, '')" if frappe.get_meta("Bank Account").has_field("sbi_purposes") else "''") + """ purposes,
+        """ + ("ifnull(ba.sbi_stmt_template, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_template") else "''") + """ stmt_template
         from `tabBank Account` ba where ifnull(ba.is_company_account, 0)=1 and ifnull(ba.disabled, 0)=0""" + cc +
         " order by ba.account_name", pf, as_dict=1)
     for r in rows:
@@ -989,6 +990,13 @@ if act == "bank_acc_save":
     out = {"name": d.name, "ledger": ledger}
     done = True
 
+if act == "bank_tpl_clear":
+    ba = fd.get("bank_account") or ""
+    if ba and frappe.db.exists("Bank Account", ba) and frappe.get_meta("Bank Account").has_field("sbi_stmt_template"):
+        frappe.db.set_value("Bank Account", ba, "sbi_stmt_template", "", update_modified=False)
+    out = {"ok": 1}
+    done = True
+
 # ================================================================== BANK: save an uploaded statement
 if act == "bank_upload":
     ba = fd.get("bank_account") or ""
@@ -1027,7 +1035,15 @@ if act == "bank_upload":
             first = d
         if not last or d > last:
             last = d
-    out = {"made": made, "skipped": skipped, "from_date": first, "to_date": last}
+    # the bank's own layout, learnt from this file, is kept for the next upload of this account
+    tpl = fd.get("template") or ""
+    tpl_saved = 0
+    if tpl and frappe.get_meta("Bank Account").has_field("sbi_stmt_template"):
+        t = json.loads(tpl)
+        if t.get("head") and t.get("map"):
+            frappe.db.set_value("Bank Account", ba, "sbi_stmt_template", json.dumps(t), update_modified=False)
+            tpl_saved = 1
+    out = {"made": made, "skipped": skipped, "from_date": first, "to_date": last, "template_saved": tpl_saved}
     done = True
 
 # ================================================================== BANK: lines with GST invoice suggestions

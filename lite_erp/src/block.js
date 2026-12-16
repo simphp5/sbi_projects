@@ -3832,6 +3832,7 @@ async function viewBankAccounts(mode) {
 		h += `<div class="card" data-act="${mode === "upload" ? "bank-up" : "bank-chk"}" data-acc="${esc(a.name)}">
 			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
 			${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
+			<div class="c muted">${a.stmt_template ? "✓ Statement format saved" : "Statement format: set on first upload"}</div>
 			<div class="f"><span>Statement up to</span><b>${a.last_date ? dt(a.last_date) : "—"}</b></div>
 			<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
 			<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}</b></div>
@@ -4142,23 +4143,60 @@ async function viewBankUpload(accName) {
 	if (!S.bankAccounts) await bankAccounts();
 	const a = (S.bankAccounts || []).find((x) => x.name === accName) || { name: accName };
 	crumbs([["Bank", () => viewBankAccounts("overview")], [a.account_name || accName, () => viewBankCheck(accName)], ["Upload statement", null]]);
-	S.bu = { acc: accName, raw: null };
+	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, or CSV) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
 		${a.last_date ? " Last statement entry: <b>" + dt(a.last_date) + "</b>." : ""}</div>
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx) or CSV — or drop it here</span>
 				<input type="file" id="bu-file" accept=".xls,.xlsx,.csv,.txt"></label>
-			<div class="box howto"><h3>${ICON("info")} Step 2: the Excel format</h3>
-				<table class="fmt"><thead><tr><th>Sl No</th><th>Date</th><th>Details</th><th class="r">Credit</th><th class="r">Debit</th><th>Remarks</th></tr></thead>
-				<tbody><tr><td>1</td><td>16-12-2026</td><td>NEFT from ABC Pvt Ltd</td><td class="r">2,50,000</td><td></td><td>Customer payment</td></tr>
-				<tr><td>2</td><td>16-12-2026</td><td>UPI to Sri Balaji Cement</td><td></td><td class="r">38,500</td><td>Site material</td></tr></tbody></table>
-				<ul><li><b>Credit</b> = money into the account, <b>Debit</b> = money out. One of the two in each row.</li>
-				<li>The bank’s own Excel also works as it is (City Union Bank: Net Banking → Accounts → Account Statement → Format <b>Excel</b>). Not PDF.</li></ul>
-				<div class="bar"><button class="btn pri" data-act="bu-format">${ICON("download")} Download Excel format</button>
-				<button class="btn" data-act="bu-sample" data-acc="${esc(accName)}">${ICON("download")} City Union Bank sample</button></div></div>
+			${buHowto(a)}
 		</div>
 		<div id="bu-out"></div>`);
+}
+
+// the layout of this account's bank file, learnt from the first real statement uploaded
+function bankTpl(a) {
+	try { const t = JSON.parse((a && a.stmt_template) || ""); return t && t.head && t.map ? t : null; } catch (e) { return null; }
+}
+const tplKey = (row) => (row || []).map((c) => String(c || "").toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean).join("|");
+const TPL_FIELDS = [["date", "Date"], ["description", "Details / narration"], ["remarks", "Remarks"], ["reference", "Cheque / ref no"],
+	["deposit", "Credit (money in)"], ["withdrawal", "Debit (money out)"], ["amount", "Amount"], ["drcr", "Dr / Cr"], ["balance", "Balance"]];
+function buHowto(a) {
+	const t = S.bu.tpl;
+	if (t) {
+		const used = TPL_FIELDS.filter((f) => t.map[f[0]] >= 0).map((f) => `<tr><td>${esc(f[1])}</td><td><b>${esc(String(t.head[t.map[f[0]]] || ""))}</b></td></tr>`).join("");
+		return `<div class="box howto"><h3>${ICON("check")} Step 2: this account’s format is saved</h3>
+			<div class="muted">Learnt from ${esc(t.file || "the bank’s statement")}${t.saved ? " on " + dt(t.saved) : ""}. Upload the bank’s file in the same layout — the columns are picked by themselves.</div>
+			<table class="fmt"><thead><tr><th>Lite ERP</th><th>Column in the bank file</th></tr></thead><tbody>${used}</tbody></table>
+			<div class="bar"><button class="btn pri" data-act="bu-tpl-dl">${ICON("download")} Download blank template in this format</button>
+			<button class="btn ghost" data-act="bu-tpl-clear" data-acc="${esc(a.name)}">Forget this format</button></div></div>`;
+	}
+	return `<div class="box howto"><h3>${ICON("info")} Step 2: first upload — use the bank’s own statement</h3>
+		<ol><li>Download the statement from net banking as <b>Excel or CSV</b> (not PDF) and upload it exactly as it is.
+			<span class="muted">City Union Bank: Net Banking → Accounts → Account Statement → Format Excel.</span></li>
+		<li>Check that the columns below are right (Date, Details, Credit, Debit …) and save.</li>
+		<li>That layout is <b>saved as this account’s template</b>. Next time just upload the bank file — no setting needed — or download a blank template in the same layout.</li></ol>
+		<div class="muted">No bank file at hand? Use the simple format: Sl No, Date, Details, Credit, Debit, Remarks.</div>
+		<div class="bar"><button class="btn" data-act="bu-format">${ICON("download")} Simple Excel format</button>
+		<button class="btn ghost" data-act="bu-sample" data-acc="${esc(a.name)}">${ICON("download")} City Union Bank sample</button></div></div>`;
+}
+// a blank sheet with the bank's own heading row, so entries typed by hand read the same way
+async function downloadTplFormat() {
+	const t = S.bu && S.bu.tpl;
+	if (!t) return downloadFormat();
+	const a = (S.bankAccounts || []).find((x) => x.name === S.bu.acc) || {};
+	const aoa = [t.head];
+	try {
+		const X = await loadXlsx();
+		const wb = X.utils.book_new();
+		const ws = X.utils.aoa_to_sheet(aoa);
+		ws["!cols"] = t.head.map((h) => ({ wch: Math.max(10, String(h).length + 2, t.map.description >= 0 && h === t.head[t.map.description] ? 50 : 0) }));
+		X.utils.book_append_sheet(wb, ws, "Statement");
+		X.writeFile(wb, "Statement_template_" + String(a.account_name || "bank").replace(/[^A-Za-z0-9]+/g, "_") + ".xlsx");
+	} catch (e) {
+		frappe.msgprint(__("Could not load the Excel writer."));
+	}
 }
 
 function buRender() {
@@ -4171,7 +4209,10 @@ function buRender() {
 	b.rows = buildRows(b.raw, b.hi, b.map);
 	const dep = b.rows.reduce((s, r) => s + r.deposit, 0), wd = b.rows.reduce((s, r) => s + r.withdrawal, 0);
 	const dates = b.rows.map((r) => r.date).sort();
-	let h = `<div class="box"><h3>Columns <span class="muted">found automatically — change any that are wrong</span></h3>
+	const tnote = b.tpl ? (b.tplHit ? `<div class="okb">${ICON("check")} Same layout as this account’s saved format — columns set by themselves.</div>`
+			: `<div class="warn">This file’s heading row is not the same as the saved format. Check the columns; saving will replace the saved format with this one.</div>`)
+		: `<div class="hint">First upload for this account: once saved, this layout becomes its template for next time.</div>`;
+	let h = tnote + `<div class="box"><h3>Columns <span class="muted">found automatically — change any that are wrong</span></h3>
 		<div class="bar"><label class="muted">Heading row <input type="number" id="bu-hi" min="1" value="${b.hi + 1}" style="width:70px"></label></div>
 		<div class="mapgrid">${fields.map((f) => `<label><span>${f[1]}</span>${sel(f[0])}</label>`).join("")}</div></div>`;
 	h += `<div class="tiles"><div class="tile"><div class="l">Entries</div><div class="v">${b.rows.length}</div><div class="s">${dates.length ? dt(dates[0]) + " – " + dt(dates[dates.length - 1]) : ""}</div></div>
@@ -4195,9 +4236,17 @@ async function buFile(file) {
 	q("#bu-out").innerHTML = `<div class="hint">Reading ${esc(file.name)}…</div>`;
 	try {
 		const raw = (await readStatement(file)).filter((r) => r && r.some((c) => String(c).trim() !== ""));
-		const hi = findHeader(raw);
 		const a = (S.bankAccounts || []).find((x) => x.name === S.bu.acc) || {};
-		Object.assign(S.bu, { raw: raw, hi: hi, map: guessMap(raw[hi] || []), accLabel: a.account_name || S.bu.acc });
+		const t = S.bu.tpl;
+		let hi = -1, map = null;
+		if (t) {
+			const k = tplKey(t.head);
+			for (let i = 0; i < Math.min(raw.length, 60); i++) if (tplKey(raw[i]) === k) { hi = i; break; }
+			if (hi >= 0) map = Object.assign({}, t.map);
+		}
+		S.bu.tplHit = hi >= 0;
+		if (hi < 0) { hi = findHeader(raw); map = guessMap(raw[hi] || []); }
+		Object.assign(S.bu, { raw: raw, hi: hi, map: map, file: file.name, accLabel: a.account_name || S.bu.acc });
 		buRender();
 	} catch (e) {
 		q("#bu-out").innerHTML = `<div class="warn">${esc(e.message || e)}</div>`;
@@ -4209,9 +4258,10 @@ async function buSave(el) {
 	el.disabled = true;
 	frappe.dom.freeze(__("Saving {0} bank entries…", [b.rows.length]));
 	try {
-		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows) });
+		const tpl = { head: (b.raw[b.hi] || []).map((c) => String(c || "")), map: b.map, file: b.file || "", saved: frappe.datetime.get_today() };
+		const r = await call("bank_upload", { bank_account: b.acc, rows: JSON.stringify(b.rows), template: JSON.stringify(tpl) });
 		frappe.dom.unfreeze();
-		frappe.show_alert({ message: __("{0} new entries saved, {1} already there", [r.made, r.skipped]), indicator: "green" }, 6);
+		frappe.show_alert({ message: __("{0} new entries saved, {1} already there", [r.made, r.skipped]) + (r.template_saved && !b.tplHit ? " · " + __("this layout is saved as the account’s template") : ""), indicator: "green" }, 7);
 		S.bankAccounts = null;
 		viewBankCheck(b.acc);
 	} catch (e) {
@@ -5018,6 +5068,15 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "bu-tpl-dl") downloadTplFormat();
+	else if (a === "bu-tpl-clear") {
+		frappe.confirm(__("Forget the saved statement format of this account? The next upload will be set up again."), async () => {
+			await call("bank_tpl_clear", { bank_account: el.dataset.acc });
+			S.bankAccounts = null;
+			await bankAccounts();
+			viewBankUpload(el.dataset.acc);
+		});
+	}
 	else if (a === "baf-edit") { e.stopPropagation(); viewBankAccForm(el.dataset.acc); }
 	else if (a === "baf-save") bafSave(el);
 	else if (a === "baf-type") { R.querySelectorAll(".baf-type a").forEach((x) => x.classList.toggle("on", x === el)); bafName(); }

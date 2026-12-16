@@ -668,3 +668,4 @@ h2.ldh .cid { margin-left: auto; font-size: 13px; padding: 3px 10px; }
 @media (max-width: 700px) { .bankform .g3 { grid-template-columns: 1fr; } }
 table.fmt { font-size: 12px; margin: 6px 0 8px; }
 table.fmt th { background: #e8f0fe; }
+.okb { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 13px; display: flex; gap: 6px; align-items: center; }
