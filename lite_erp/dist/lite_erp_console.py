@@ -951,6 +951,37 @@ if act == "bank_accounts":
         r.gaps = gaps
         r.missing_days = sum([frappe.utils.date_diff(g[1], g[0]) + 1 for g in gaps])
         r.stmt_periods = None
+        # reconciliation: what is left to check, statement balance against the books
+        rc = sql("""select ifnull(sum(case when ifnull(sbi_check_status, '')='' then deposit else 0 end), 0) in_open,
+            ifnull(sum(case when ifnull(sbi_check_status, '')='' then withdrawal else 0 end), 0) out_open,
+            min(case when ifnull(sbi_check_status, '')='' then date end) oldest_open,
+            sum(case when status='Reconciled' then 1 else 0 end) erp_reconciled,
+            ifnull(sum(case when date >= %s then deposit else 0 end), 0) in_month,
+            ifnull(sum(case when date >= %s then withdrawal else 0 end), 0) out_month
+            from `tabBank Transaction` where docstatus=1 and bank_account=%s""",
+            (frappe.utils.get_first_day(frappe.utils.today()), frappe.utils.get_first_day(frappe.utils.today()), r.name), as_dict=1)[0]
+        r.update(rc)
+        r.checked = (r.matched or 0) + (r.no_invoice or 0)
+        r.stmt_balance = None
+        last = sql("""select transaction_id from `tabBank Transaction` where docstatus=1 and bank_account=%s
+            order by date desc, creation desc, name desc limit 1""", r.name)
+        if last and last[0][0]:
+            parts = (last[0][0] or "").split("|")
+            if len(parts) > 4 and parts[4].strip():
+                btxt = parts[4].strip().lower()
+                num = "".join([ch for ch in btxt if ch.isdigit() or ch in ".-"])
+                if num and num not in ("-", "."):
+                    bal = frappe.utils.flt(num)
+                    if "dr" in btxt and bal > 0:
+                        bal = -bal
+                    r.stmt_balance = bal
+        r.book_balance = None
+        if r.account:
+            bb = sql("""select ifnull(sum(debit - credit), 0) from `tabGL Entry` where account=%s and is_cancelled=0
+                and posting_date <= %s""", (r.account, r.last_date or frappe.utils.today()))
+            r.book_balance = frappe.utils.flt(bb[0][0]) if bb else 0
+            r.book_today = frappe.utils.flt(sql("""select ifnull(sum(debit - credit), 0) from `tabGL Entry` where account=%s and is_cancelled=0""", r.account)[0][0])
+        r.difference = round(r.stmt_balance - r.book_balance, 2) if (r.stmt_balance is not None and r.book_balance is not None) else None
     out["accounts"] = rows
     out["reasons"] = BANK_REASONS
     done = True
@@ -4584,7 +4615,12 @@ table.fmt { font-size: 12px; margin: 6px 0 8px; }
 table.fmt th { background: #e8f0fe; }
 .okb { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 13px; display: flex; gap: 6px; align-items: center; }
 .gaps { font-size: 11.5px; color: #b71c1c; background: #fff3f3; border-radius: 6px; padding: 4px 8px; margin: 4px 0 2px; }
-.pos { color: #2e7d32; }'''
+.pos { color: #2e7d32; }
+.bcard .n { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.bcard .n .pill { font-size: 11px; white-space: nowrap; }
+.bcard .bsec { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); margin: 10px 0 4px; padding-top: 6px; border-top: 1px dashed var(--border-color); }
+.bprog { height: 6px; background: #eceff1; border-radius: 4px; overflow: hidden; margin: 2px 0 4px; }
+.bprog i { display: block; height: 100%; background: #2e7d32; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -8415,28 +8451,65 @@ async function viewBankAccounts(mode) {
 	const today = frappe.datetime.get_today();
 	let h = `<h2 class="t">${mode === "upload" ? "Upload bank statement" : mode === "check" ? "Daily bank check" : "Bank accounts"}</h2>
 		<div class="sub">${mode === "upload" ? "<b>Step 1:</b> which account is this statement for? Tap the account." : "Upload each account’s statement every day, then check every entry against a GST sales or purchase invoice."}</div><div class="cards">`;
-	list.forEach((a) => {
-		const stale = !a.last_upload || String(a.last_upload) < today;
-		h += `<div class="card" data-act="${mode === "upload" ? "bank-up" : "bank-chk"}" data-acc="${esc(a.name)}">
-			<div class="n">${esc(a.account_name || a.name)}</div><div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
-			${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
-			<div class="c muted">${a.stmt_template ? "✓ Statement format saved" : "Statement format: set on first upload"}</div>
-			<div class="f"><span>Statement from</span><b>${a.first_date ? dt(a.first_date) : "—"}</b></div>
-			<div class="f"><span>Statement up to</span><b>${a.last_date ? dt(a.last_date) : "—"}</b></div>
-			<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
-			${gapText(a)}
-			<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
-			<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}</b></div>
-			<div class="f"><span>Matched / no invoice</span><b>${a.matched || 0} / ${a.no_invoice || 0}</b></div>
-			<div class="acts"><button class="btn sm pri" data-act="bank-up" data-acc="${esc(a.name)}">Upload statement</button>
-				<button class="btn sm" data-act="bank-chk" data-acc="${esc(a.name)}">Check entries</button>
-				<button class="btn sm ghost" data-act="baf-edit" data-acc="${esc(a.name)}">✎ Edit</button></div>
-		</div>`;
-	});
+	if (list.length && mode === "overview") {
+		const sum = (k) => list.reduce((s, a) => s + (+a[k] || 0), 0);
+		const sb = list.filter((a) => a.stmt_balance !== null && a.stmt_balance !== undefined);
+		h = h.replace('<div class="cards">', `<div class="tiles">
+			<div class="tile"><div class="l">Entries to check</div><div class="v ${sum("to_check") ? "neg" : ""}">${sum("to_check")}</div>
+				<div class="s">${money(sum("in_open"))} in · ${money(sum("out_open"))} out</div></div>
+			<div class="tile"><div class="l">Checked</div><div class="v">${sum("checked")} / ${sum("n_lines")}</div>
+				<div class="s">${sum("matched")} matched · ${sum("no_invoice")} no invoice</div></div>
+			<div class="tile"><div class="l">Statement days missing</div><div class="v ${sum("missing_days") ? "neg" : ""}">${sum("missing_days")}</div>
+				<div class="s">${list.filter((a) => a.missing_days).length} of ${list.length} accounts</div></div>
+			<div class="tile"><div class="l">Bank balance (statements)</div><div class="v">${sb.length ? money(sb.reduce((s, a) => s + a.stmt_balance, 0)) : "—"}</div>
+				<div class="s">${list.filter((a) => a.difference && Math.abs(a.difference) >= 1).length} account(s) not matching the books</div></div>
+		</div><div class="cards">`);
+	}
+	list.forEach((a) => { h += bankCard(a, mode, today); });
 	h += `<div class="card" data-act="go" data-go="bank-acc-new"><div class="n">+ Add bank account</div>
 		<div class="c">Bank, last 6 digits, type (savings / current / loan) and what it is used for</div></div></div>`;
 	if (!list.length) h += `<div class="hint">No company bank accounts yet. Add one first.</div>`;
 	showView(h);
+}
+
+// one account: statement coverage, reconciliation progress, balance against the books
+function bankStatus(a) {
+	if (!a.first_date) return ["Not started", ""];
+	if (a.missing_days) return ["Statement missing", "red"];
+	if (a.to_check) return ["To reconcile", "orange"];
+	if (a.difference !== null && a.difference !== undefined && Math.abs(a.difference) >= 1) return ["Balance differs", "orange"];
+	return ["Reconciled ✓", "green"];
+}
+function bankCard(a, mode, today) {
+	const stale = !a.last_upload || String(a.last_upload) < today;
+	const st = bankStatus(a);
+	const n = +a.n_lines || 0, done = +a.checked || 0, pct = n ? Math.round(done * 100 / n) : 0;
+	const age = a.oldest_open ? frappe.datetime.get_day_diff(today, a.oldest_open) : 0;
+	const diff = a.difference;
+	return `<div class="card bcard" data-act="${mode === "upload" ? "bank-up" : "bank-chk"}" data-acc="${esc(a.name)}">
+		<div class="n">${esc(a.account_name || a.name)} <span class="pill ${st[1]}">${st[0]}</span></div>
+		<div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
+		${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
+		<div class="bsec">Statement <span class="muted">${a.stmt_template ? "· format saved ✓" : "· format set on first upload"}</span></div>
+		<div class="f"><span>From – up to</span><b>${a.first_date ? dt(a.first_date) + " – " + dt(a.last_date) : "—"}</b></div>
+		<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
+		${gapText(a)}
+		<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
+		<div class="bsec">Reconciliation</div>
+		<div class="bprog" title="${done} of ${n} entries checked"><i style="width:${pct}%"></i></div>
+		<div class="f"><span>Checked</span><b>${done} / ${n} <span class="muted">(${pct}%)</span></b></div>
+		<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}${a.to_check ? ` <span class="muted">· oldest ${age} day(s)</span>` : ""}</b></div>
+		${a.to_check ? `<div class="f"><span>Unchecked amount</span><b>${money(a.in_open)} in · ${money(a.out_open)} out</b></div>` : ""}
+		<div class="f"><span>Matched / no invoice</span><b>${a.matched || 0} / ${a.no_invoice || 0}</b></div>
+		<div class="bsec">Balance</div>
+		<div class="f"><span>Bank statement${a.last_date ? " on " + dt(a.last_date) : ""}</span><b>${a.stmt_balance !== null && a.stmt_balance !== undefined ? money(a.stmt_balance) : "—"}</b></div>
+		<div class="f"><span>Books (${esc(String(a.account || "no ledger").replace(/ - [A-Z]+$/, ""))})</span><b>${a.book_balance !== null && a.book_balance !== undefined ? money(a.book_balance) : "—"}</b></div>
+		${diff !== null && diff !== undefined ? `<div class="f"><span>Difference</span><b class="${Math.abs(diff) >= 1 ? "neg" : "pos"}">${Math.abs(diff) >= 1 ? money(diff) : "0 ✓"}</b></div>` : ""}
+		<div class="f"><span>This month</span><b><span class="pos">+${money(a.in_month || 0)}</span> · <span class="neg">−${money(a.out_month || 0)}</span></b></div>
+		<div class="acts"><button class="btn sm pri" data-act="bank-up" data-acc="${esc(a.name)}">Upload statement</button>
+			<button class="btn sm" data-act="bank-chk" data-acc="${esc(a.name)}">Check entries${a.to_check ? " (" + a.to_check + ")" : ""}</button>
+			<button class="btn sm ghost" data-act="baf-edit" data-acc="${esc(a.name)}">✎ Edit</button></div>
+	</div>`;
 }
 
 // the date ranges with no statement uploaded, shortest form

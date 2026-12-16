@@ -925,6 +925,37 @@ if act == "bank_accounts":
         r.gaps = gaps
         r.missing_days = sum([frappe.utils.date_diff(g[1], g[0]) + 1 for g in gaps])
         r.stmt_periods = None
+        # reconciliation: what is left to check, statement balance against the books
+        rc = sql("""select ifnull(sum(case when ifnull(sbi_check_status, '')='' then deposit else 0 end), 0) in_open,
+            ifnull(sum(case when ifnull(sbi_check_status, '')='' then withdrawal else 0 end), 0) out_open,
+            min(case when ifnull(sbi_check_status, '')='' then date end) oldest_open,
+            sum(case when status='Reconciled' then 1 else 0 end) erp_reconciled,
+            ifnull(sum(case when date >= %s then deposit else 0 end), 0) in_month,
+            ifnull(sum(case when date >= %s then withdrawal else 0 end), 0) out_month
+            from `tabBank Transaction` where docstatus=1 and bank_account=%s""",
+            (frappe.utils.get_first_day(frappe.utils.today()), frappe.utils.get_first_day(frappe.utils.today()), r.name), as_dict=1)[0]
+        r.update(rc)
+        r.checked = (r.matched or 0) + (r.no_invoice or 0)
+        r.stmt_balance = None
+        last = sql("""select transaction_id from `tabBank Transaction` where docstatus=1 and bank_account=%s
+            order by date desc, creation desc, name desc limit 1""", r.name)
+        if last and last[0][0]:
+            parts = (last[0][0] or "").split("|")
+            if len(parts) > 4 and parts[4].strip():
+                btxt = parts[4].strip().lower()
+                num = "".join([ch for ch in btxt if ch.isdigit() or ch in ".-"])
+                if num and num not in ("-", "."):
+                    bal = frappe.utils.flt(num)
+                    if "dr" in btxt and bal > 0:
+                        bal = -bal
+                    r.stmt_balance = bal
+        r.book_balance = None
+        if r.account:
+            bb = sql("""select ifnull(sum(debit - credit), 0) from `tabGL Entry` where account=%s and is_cancelled=0
+                and posting_date <= %s""", (r.account, r.last_date or frappe.utils.today()))
+            r.book_balance = frappe.utils.flt(bb[0][0]) if bb else 0
+            r.book_today = frappe.utils.flt(sql("""select ifnull(sum(debit - credit), 0) from `tabGL Entry` where account=%s and is_cancelled=0""", r.account)[0][0])
+        r.difference = round(r.stmt_balance - r.book_balance, 2) if (r.stmt_balance is not None and r.book_balance is not None) else None
     out["accounts"] = rows
     out["reasons"] = BANK_REASONS
     done = True
