@@ -3900,7 +3900,7 @@ function bafName() {
 	const el = q("#baf-name");
 	if (!el || !S.baf.autoName) return;
 	const b = val("#baf-bank"), l = val("#baf-last6"), t = bafType();
-	el.value = [b, t, l].filter(Boolean).join(" ");
+	el.value = [t, l ? "A/c " + l : ""].filter(Boolean).join(" ") || b;
 }
 async function bafSave(btn) {
 	const data = { name: S.baf.name, bank: val("#baf-bank"), last6: val("#baf-last6").replace(/\D/g, ""), type: bafType(), purposes: S.baf.on,

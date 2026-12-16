@@ -943,7 +943,7 @@ if act == "bank_acc_save":
         p = (p or "").replace(",", " ").strip()[:40]
         if p and p not in purposes:
             purposes.append(p)
-    aname = (data.get("account_name") or "").strip() or (bank + " " + atype + " " + last6)
+    aname = (data.get("account_name") or "").strip() or (atype + " A/c " + last6)
     # the ledger the bank posts to: the one picked, or a new one under the company's bank group
     ledger = data.get("account") or ""
     if ledger and not frappe.db.exists("Account", {"name": ledger, "company": bco}):

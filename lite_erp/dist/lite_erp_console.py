@@ -969,7 +969,7 @@ if act == "bank_acc_save":
         p = (p or "").replace(",", " ").strip()[:40]
         if p and p not in purposes:
             purposes.append(p)
-    aname = (data.get("account_name") or "").strip() or (bank + " " + atype + " " + last6)
+    aname = (data.get("account_name") or "").strip() or (atype + " A/c " + last6)
     # the ledger the bank posts to: the one picked, or a new one under the company's bank group
     ledger = data.get("account") or ""
     if ledger and not frappe.db.exists("Account", {"name": ledger, "company": bco}):
@@ -4513,7 +4513,7 @@ h2.ldh .cid { margin-left: auto; font-size: 13px; padding: 3px 10px; }
 .bankform .lbl { font-size: 12.5px; color: var(--text-muted); margin: 8px 0 6px; }
 .bankform .seg { margin-right: 0; margin-bottom: 6px; }
 .bankform .seg a { font-size: 13px; padding: 7px 16px; }
-.baf-pur .chip { cursor: pointer; font-size: 13px; padding: 5px 12px; border: 1px solid var(--border-color); background: #fff; }
+.baf-pur .chip { cursor: pointer; color: var(--text-color, #222); font-size: 13px; padding: 5px 12px; border: 1px solid var(--border-color); background: #fff; }
 .baf-pur .chip.on { background: #1565c0; border-color: #1565c0; color: #fff; }
 @media (max-width: 700px) { .bankform .g3 { grid-template-columns: 1fr; } }
 table.fmt { font-size: 12px; margin: 6px 0 8px; }
@@ -8421,7 +8421,7 @@ function bafName() {
 	const el = q("#baf-name");
 	if (!el || !S.baf.autoName) return;
 	const b = val("#baf-bank"), l = val("#baf-last6"), t = bafType();
-	el.value = [b, t, l].filter(Boolean).join(" ");
+	el.value = [t, l ? "A/c " + l : ""].filter(Boolean).join(" ") || b;
 }
 async function bafSave(btn) {
 	const data = { name: S.baf.name, bank: val("#baf-bank"), last6: val("#baf-last6").replace(/\D/g, ""), type: bafType(), purposes: S.baf.on,
