@@ -61,7 +61,7 @@ if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
@@ -3541,6 +3541,66 @@ if act == "tally_list":
 DEFAULT_PW = "SBI@2026"
 MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "crm": ["SBI CRM", "Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
     "accounts": ["Accounts User"], "attendance": []}
+# staff with no login: suggest a user id each, then give them an "Attendance only" login (SBI Office punch app) in one go
+if act == "hr_login_suggest":
+    taken = [(x[0] or "").lower() for x in sql("select username from `tabUser` where ifnull(username, '')!=''")]
+    rows = []
+    for e in sql("""select name, employee_name, first_name, ifnull(cell_number, '') mobile, ifnull(designation, '') designation from `tabEmployee`
+            where status='Active' and ifnull(user_id, '')='' and company=%s order by employee_name""", company, as_dict=1):
+        base = "".join([ch for ch in (e.first_name or e.employee_name or e.name).strip().lower().split(" ")[0] if ch.isalnum()]) or "staff"
+        if len(base) < 3:
+            base = "".join([ch for ch in (e.employee_name or "").lower() if ch.isalnum()])[:12] or "staff"
+        u = base
+        k = 1
+        while u in taken:
+            k += 1
+            u = base + str(k)
+        taken.append(u)
+        e.username = u
+        rows.append(e)
+    out = {"rows": rows, "default_pw": DEFAULT_PW}
+    done = True
+
+if act == "hr_bulk_login":
+    made = []
+    for r in json.loads(fd.get("rows") or "[]"):
+        en = r.get("employee") or ""
+        uname = (r.get("username") or "").strip().lower()
+        if not en or not uname or not frappe.db.exists("Employee", en):
+            continue
+        for ch in uname:
+            if not (ch.isalnum() or ch in "._-"):
+                frappe.throw("User id " + uname + ": only letters, numbers, dot, dash and underscore.")
+        emp = frappe.get_doc("Employee", en)
+        if emp.user_id:
+            continue
+        if frappe.db.get_value("User", {"username": uname}, "name") or frappe.db.exists("User", uname + "@staff.shiv-bharat.com"):
+            frappe.throw("User id " + uname + " is already taken – change it.")
+        u = frappe.new_doc("User")
+        u.email = uname + "@staff.shiv-bharat.com"
+        u.first_name = emp.first_name or emp.employee_name
+        u.last_name = emp.last_name or ""
+        u.username = uname
+        u.enabled = 1
+        u.user_type = "System User"
+        u.send_welcome_email = 0
+        if emp.get("cell_number") and u.meta.has_field("mobile_no") and not frappe.db.exists("User", {"mobile_no": emp.cell_number}):
+            u.mobile_no = emp.cell_number
+        if frappe.db.exists("Workspace", "Lite ERP") and u.meta.has_field("default_workspace"):
+            u.default_workspace = "Lite ERP"
+        u.new_password = DEFAULT_PW
+        if u.meta.has_field("sbi_must_change_password"):
+            u.sbi_must_change_password = 1
+        for rl in ["Employee", "SBI Staff"]:
+            if frappe.db.exists("Role", rl):
+                u.append("roles", {"role": rl})
+        u.flags.ignore_password_policy = True
+        u.insert(ignore_permissions=True)
+        frappe.db.set_value("Employee", emp.name, "user_id", u.name)
+        made.append({"employee": emp.name, "name": emp.employee_name, "username": uname})
+    out = {"made": made, "default_pw": DEFAULT_PW}
+    done = True
+
 SELF_FIELDS = ["cell_number", "personal_email", "current_address", "permanent_address", "date_of_birth", "blood_group", "marital_status",
     "person_to_be_contacted", "emergency_phone_number", "relation", "bank_name", "bank_ac_no", "ifsc_code"]
 HR_FIELDS = ["employee_number", "first_name", "middle_name", "last_name", "gender", "date_of_birth", "date_of_joining", "company", "designation",
@@ -5050,7 +5110,10 @@ table.fmt th { background: #e8f0fe; }
 @media (max-width: 860px) { .pnew .g.g2 { grid-template-columns: 1fr; } .pnew .span2 { grid-column: auto; } }
 .pnew .pn-msopt { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .pnew .pn-msopt label, .pnew .chk { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-.pnew .pn-msopt input, .pnew .chk input { width: auto; }'''
+.pnew .pn-msopt input, .pnew .chk input { width: auto; }
+.warn.nolog { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.pill.click { cursor: pointer; }
+.pill.click:hover { filter: brightness(.95); text-decoration: underline; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -7901,10 +7964,13 @@ async function viewHr(day) {
 	if (!d.office_ready) h += `<div class="warn">Run the latest Lite ERP installer once to add the office punch fields.</div>`;
 	if (!office.length) h += `<div class="hint">No active employees for this company.</div>`;
 	else {
+		const noLogin = office.filter((o) => o.no_login).length;
+		if (noLogin) h += `<div class="warn nolog">${noLogin} staff have no login, so they cannot put attendance from the SBI Office mobile app.
+			<button class="btn sm pri" data-act="hr-logins">Give attendance login to all ${noLogin}</button></div>`;
 		h += `<table><thead><tr><th>Employee</th>${one ? "<th>In</th><th>Out</th><th>Status</th>" : `<th class="r">Days</th><th class="r">Full</th><th class="r">Half</th><th class="r">Late</th><th class="r">No OUT</th>`}
 			<th class="r">Hours</th><th>Location</th></tr></thead><tbody>`;
 		office.forEach((o) => {
-			const status = !o.punches ? (o.no_login ? `<span class="pill orange">no login</span>` : `<span class="pill">not punched</span>`)
+			const status = !o.punches ? (o.no_login ? `<span class="pill orange click" data-act="hr-logins" data-e="${esc(o.employee)}" title="Give this person a login for the SBI Office app">no login · give login</span>` : `<span class="pill">not punched</span>`)
 				: o.last_type === "IN" ? `<span class="pill green">in office</span>` : `<span class="pill">left</span>`;
 			h += `<tr class="click" data-act="hr-emp" data-e="${esc(o.employee)}"><td><b>${esc(o.employee_name || o.employee)}</b><div class="muted">${esc(o.designation || o.employee)}</div></td>
 				${one ? `<td>${esc(o.first_in || "–")}${o.late ? ` <span class="pill orange">late</span>` : ""}</td><td>${esc(o.last_out || "–")}</td><td>${status}</td>`
@@ -9861,6 +9927,52 @@ function bdLine(t, unchecked) {
 		<a class="muted" data-act="bk-det" data-txn="${esc(t.name)}">✎ edit</a></div>`;
 }
 
+// staff with no login: one "Attendance only" login each (user id + the default password, changed at first login)
+async function hrLogins(onlyEmp) {
+	const d = await call("hr_login_suggest", {});
+	let rows = d.rows || [];
+	if (onlyEmp) rows = rows.filter((r) => r.name === onlyEmp);
+	if (!rows.length) { frappe.msgprint(__("Everyone already has a login.")); return; }
+	const E = frappe.utils.escape_html;
+	const dlg = new frappe.ui.Dialog({ title: rows.length > 1 ? __("Attendance login for {0} staff", [rows.length]) : __("Attendance login"), size: "large",
+		fields: [{ fieldtype: "HTML", fieldname: "b" }],
+		primary_action_label: __("Create logins"),
+		primary_action: async () => {
+			const pick = [];
+			dlg.$wrapper.find("tr[data-e]").each((i, tr) => {
+				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase() });
+			});
+			if (!pick.length) return;
+			dlg.get_primary_btn().prop("disabled", true);
+			try {
+				const r = await call("hr_bulk_login", { rows: JSON.stringify(pick) });
+				dlg.hide();
+				hrLoginsDone(r);
+			} catch (e) { dlg.get_primary_btn().prop("disabled", false); }
+		} });
+	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Each person gets an <b>Attendance only</b> login for the SBI Office app (punch IN / OUT with GPS and selfie, own attendance, leave).
+		First password: <b>${E(d.default_pw)}</b> — the app asks them to change it at the first login. Change any user id below if you like.</div>
+		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>User id</th></tr></thead><tbody>
+		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.designation || r.name)}</div></td>
+			<td>${E(r.mobile || "")}</td><td><input class="form-control input-sm hl-u" value="${E(r.username)}"></td></tr>`).join("")}</tbody></table>`);
+	dlg.show();
+}
+function hrLoginsDone(r) {
+	const E = frappe.utils.escape_html, app = location.origin + "/sbi_office";
+	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${r.default_pw} (change it at the first login)`;
+	const dlg = new frappe.ui.Dialog({ title: __("Logins created: {0}", [(r.made || []).length]), size: "large", fields: [{ fieldtype: "HTML", fieldname: "b" }],
+		primary_action_label: __("Done"), primary_action: () => { dlg.hide(); if (S.here) S.here(); } });
+	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Send each person their user id. They open <b>${E(app)}</b> on the phone (or install the Android app from there), sign in and change the password.</div>
+		<table class="table table-sm"><thead><tr><th>Employee</th><th>User id</th><th>Password</th><th></th></tr></thead><tbody>
+		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${E(r.default_pw)}</td>
+			<td><button class="btn btn-xs btn-default" data-copy="${i}">Copy message</button></td></tr>`).join("")}</tbody></table>`);
+	dlg.$wrapper.on("click", "[data-copy]", (e) => {
+		const m = r.made[Number(e.currentTarget.dataset.copy)];
+		frappe.utils.copy_to_clipboard(msg(m));
+	});
+	dlg.show();
+}
+
 async function bankSet(args) {
 	await call("bank_set", args);
 	S.bankKeep = true;
@@ -10902,6 +11014,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "hr-logins") { e.stopPropagation(); hrLogins(el.dataset.e || ""); return; }
 	else if (a === "pn-site-new") pnSiteNew();
 	else if (a === "pn-gps") pnGps();
 	else if (a === "pn-bud-add") { pnBudRead(); S.pn.budget.push({ head: "", sub: "", amount: "", remarks: "" }); pnBudRender(); }

@@ -702,3 +702,6 @@ table.fmt th { background: #e8f0fe; }
 .pnew .pn-msopt { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .pnew .pn-msopt label, .pnew .chk { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .pnew .pn-msopt input, .pnew .chk input { width: auto; }
+.warn.nolog { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.pill.click { cursor: pointer; }
+.pill.click:hover { filter: brightness(.95); text-decoration: underline; }

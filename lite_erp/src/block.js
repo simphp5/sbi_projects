@@ -2847,10 +2847,13 @@ async function viewHr(day) {
 	if (!d.office_ready) h += `<div class="warn">Run the latest Lite ERP installer once to add the office punch fields.</div>`;
 	if (!office.length) h += `<div class="hint">No active employees for this company.</div>`;
 	else {
+		const noLogin = office.filter((o) => o.no_login).length;
+		if (noLogin) h += `<div class="warn nolog">${noLogin} staff have no login, so they cannot put attendance from the SBI Office mobile app.
+			<button class="btn sm pri" data-act="hr-logins">Give attendance login to all ${noLogin}</button></div>`;
 		h += `<table><thead><tr><th>Employee</th>${one ? "<th>In</th><th>Out</th><th>Status</th>" : `<th class="r">Days</th><th class="r">Full</th><th class="r">Half</th><th class="r">Late</th><th class="r">No OUT</th>`}
 			<th class="r">Hours</th><th>Location</th></tr></thead><tbody>`;
 		office.forEach((o) => {
-			const status = !o.punches ? (o.no_login ? `<span class="pill orange">no login</span>` : `<span class="pill">not punched</span>`)
+			const status = !o.punches ? (o.no_login ? `<span class="pill orange click" data-act="hr-logins" data-e="${esc(o.employee)}" title="Give this person a login for the SBI Office app">no login · give login</span>` : `<span class="pill">not punched</span>`)
 				: o.last_type === "IN" ? `<span class="pill green">in office</span>` : `<span class="pill">left</span>`;
 			h += `<tr class="click" data-act="hr-emp" data-e="${esc(o.employee)}"><td><b>${esc(o.employee_name || o.employee)}</b><div class="muted">${esc(o.designation || o.employee)}</div></td>
 				${one ? `<td>${esc(o.first_in || "–")}${o.late ? ` <span class="pill orange">late</span>` : ""}</td><td>${esc(o.last_out || "–")}</td><td>${status}</td>`
@@ -4807,6 +4810,52 @@ function bdLine(t, unchecked) {
 		<a class="muted" data-act="bk-det" data-txn="${esc(t.name)}">✎ edit</a></div>`;
 }
 
+// staff with no login: one "Attendance only" login each (user id + the default password, changed at first login)
+async function hrLogins(onlyEmp) {
+	const d = await call("hr_login_suggest", {});
+	let rows = d.rows || [];
+	if (onlyEmp) rows = rows.filter((r) => r.name === onlyEmp);
+	if (!rows.length) { frappe.msgprint(__("Everyone already has a login.")); return; }
+	const E = frappe.utils.escape_html;
+	const dlg = new frappe.ui.Dialog({ title: rows.length > 1 ? __("Attendance login for {0} staff", [rows.length]) : __("Attendance login"), size: "large",
+		fields: [{ fieldtype: "HTML", fieldname: "b" }],
+		primary_action_label: __("Create logins"),
+		primary_action: async () => {
+			const pick = [];
+			dlg.$wrapper.find("tr[data-e]").each((i, tr) => {
+				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase() });
+			});
+			if (!pick.length) return;
+			dlg.get_primary_btn().prop("disabled", true);
+			try {
+				const r = await call("hr_bulk_login", { rows: JSON.stringify(pick) });
+				dlg.hide();
+				hrLoginsDone(r);
+			} catch (e) { dlg.get_primary_btn().prop("disabled", false); }
+		} });
+	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Each person gets an <b>Attendance only</b> login for the SBI Office app (punch IN / OUT with GPS and selfie, own attendance, leave).
+		First password: <b>${E(d.default_pw)}</b> — the app asks them to change it at the first login. Change any user id below if you like.</div>
+		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>User id</th></tr></thead><tbody>
+		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.designation || r.name)}</div></td>
+			<td>${E(r.mobile || "")}</td><td><input class="form-control input-sm hl-u" value="${E(r.username)}"></td></tr>`).join("")}</tbody></table>`);
+	dlg.show();
+}
+function hrLoginsDone(r) {
+	const E = frappe.utils.escape_html, app = location.origin + "/sbi_office";
+	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${r.default_pw} (change it at the first login)`;
+	const dlg = new frappe.ui.Dialog({ title: __("Logins created: {0}", [(r.made || []).length]), size: "large", fields: [{ fieldtype: "HTML", fieldname: "b" }],
+		primary_action_label: __("Done"), primary_action: () => { dlg.hide(); if (S.here) S.here(); } });
+	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Send each person their user id. They open <b>${E(app)}</b> on the phone (or install the Android app from there), sign in and change the password.</div>
+		<table class="table table-sm"><thead><tr><th>Employee</th><th>User id</th><th>Password</th><th></th></tr></thead><tbody>
+		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${E(r.default_pw)}</td>
+			<td><button class="btn btn-xs btn-default" data-copy="${i}">Copy message</button></td></tr>`).join("")}</tbody></table>`);
+	dlg.$wrapper.on("click", "[data-copy]", (e) => {
+		const m = r.made[Number(e.currentTarget.dataset.copy)];
+		frappe.utils.copy_to_clipboard(msg(m));
+	});
+	dlg.show();
+}
+
 async function bankSet(args) {
 	await call("bank_set", args);
 	S.bankKeep = true;
@@ -5848,6 +5897,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "hr-logins") { e.stopPropagation(); hrLogins(el.dataset.e || ""); return; }
 	else if (a === "pn-site-new") pnSiteNew();
 	else if (a === "pn-gps") pnGps();
 	else if (a === "pn-bud-add") { pnBudRead(); S.pn.budget.push({ head: "", sub: "", amount: "", remarks: "" }); pnBudRender(); }

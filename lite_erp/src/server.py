@@ -35,7 +35,7 @@ if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
@@ -3515,6 +3515,66 @@ if act == "tally_list":
 DEFAULT_PW = "SBI@2026"
 MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "crm": ["SBI CRM", "Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
     "accounts": ["Accounts User"], "attendance": []}
+# staff with no login: suggest a user id each, then give them an "Attendance only" login (SBI Office punch app) in one go
+if act == "hr_login_suggest":
+    taken = [(x[0] or "").lower() for x in sql("select username from `tabUser` where ifnull(username, '')!=''")]
+    rows = []
+    for e in sql("""select name, employee_name, first_name, ifnull(cell_number, '') mobile, ifnull(designation, '') designation from `tabEmployee`
+            where status='Active' and ifnull(user_id, '')='' and company=%s order by employee_name""", company, as_dict=1):
+        base = "".join([ch for ch in (e.first_name or e.employee_name or e.name).strip().lower().split(" ")[0] if ch.isalnum()]) or "staff"
+        if len(base) < 3:
+            base = "".join([ch for ch in (e.employee_name or "").lower() if ch.isalnum()])[:12] or "staff"
+        u = base
+        k = 1
+        while u in taken:
+            k += 1
+            u = base + str(k)
+        taken.append(u)
+        e.username = u
+        rows.append(e)
+    out = {"rows": rows, "default_pw": DEFAULT_PW}
+    done = True
+
+if act == "hr_bulk_login":
+    made = []
+    for r in json.loads(fd.get("rows") or "[]"):
+        en = r.get("employee") or ""
+        uname = (r.get("username") or "").strip().lower()
+        if not en or not uname or not frappe.db.exists("Employee", en):
+            continue
+        for ch in uname:
+            if not (ch.isalnum() or ch in "._-"):
+                frappe.throw("User id " + uname + ": only letters, numbers, dot, dash and underscore.")
+        emp = frappe.get_doc("Employee", en)
+        if emp.user_id:
+            continue
+        if frappe.db.get_value("User", {"username": uname}, "name") or frappe.db.exists("User", uname + "@staff.shiv-bharat.com"):
+            frappe.throw("User id " + uname + " is already taken – change it.")
+        u = frappe.new_doc("User")
+        u.email = uname + "@staff.shiv-bharat.com"
+        u.first_name = emp.first_name or emp.employee_name
+        u.last_name = emp.last_name or ""
+        u.username = uname
+        u.enabled = 1
+        u.user_type = "System User"
+        u.send_welcome_email = 0
+        if emp.get("cell_number") and u.meta.has_field("mobile_no") and not frappe.db.exists("User", {"mobile_no": emp.cell_number}):
+            u.mobile_no = emp.cell_number
+        if frappe.db.exists("Workspace", "Lite ERP") and u.meta.has_field("default_workspace"):
+            u.default_workspace = "Lite ERP"
+        u.new_password = DEFAULT_PW
+        if u.meta.has_field("sbi_must_change_password"):
+            u.sbi_must_change_password = 1
+        for rl in ["Employee", "SBI Staff"]:
+            if frappe.db.exists("Role", rl):
+                u.append("roles", {"role": rl})
+        u.flags.ignore_password_policy = True
+        u.insert(ignore_permissions=True)
+        frappe.db.set_value("Employee", emp.name, "user_id", u.name)
+        made.append({"employee": emp.name, "name": emp.employee_name, "username": uname})
+    out = {"made": made, "default_pw": DEFAULT_PW}
+    done = True
+
 SELF_FIELDS = ["cell_number", "personal_email", "current_address", "permanent_address", "date_of_birth", "blood_group", "marital_status",
     "person_to_be_contacted", "emergency_phone_number", "relation", "bank_name", "bank_ac_no", "ifsc_code"]
 HR_FIELDS = ["employee_number", "first_name", "middle_name", "last_name", "gender", "date_of_birth", "date_of_joining", "company", "designation",
