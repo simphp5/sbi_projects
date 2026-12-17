@@ -103,6 +103,8 @@ if emp:
     emp["face_check"] = 1 if FACEDESC else 0
 today = frappe.utils.nowdate()
 logo = frappe.db.get_single_value("Navbar Settings", "app_logo") or frappe.db.get_single_value("Website Settings", "app_logo") or ""
+# the admin's test employee: only Administrator sees it (team, staff lists, reports)
+NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (frappe.get_meta("Employee").has_field("sbi_test_employee") and user != "Administrator") else ""
 # Lite ERP on a phone: only Administrator and the owner (everyone else uses it on a computer)
 LITE_OK = 1 if (user == "Administrator" or "Business Owner" in my_roles) else 0
 out = {"user": user, "lite_ok": LITE_OK, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
@@ -520,7 +522,7 @@ if act == "report":
     emps = frappe.db.sql("""select name, employee_name, ifnull(employee_number, '') employee_number, ifnull(designation, '') designation,
         ifnull(user_id, '') user_id, company, ifnull(holiday_list, '') holiday_list, date_of_joining, relieving_date, status
         from `tabEmployee` where (status = 'Active' or (relieving_date is not null and relieving_date >= %s))
-        and (date_of_joining is null or date_of_joining <= %s) order by employee_name""", (rf, rt), as_dict=1)
+        and (date_of_joining is null or date_of_joining <= %s)""" + NO_TEST + """ order by employee_name""", (rf, rt), as_dict=1)
     # punches per employee per day
     pk = {}
     for r in frappe.db.sql("""select employee, date(time) d, min(case when log_type='IN' then time end) first_in,
@@ -660,14 +662,14 @@ if is_mgr:
     out["own_employee"] = own or ""
     sdv = frappe.db.get_single_value("HR Settings", "sbi_salary_start_day") if hm.has_field("sbi_salary_start_day") else 1
     out["start_day"] = frappe.utils.cint(sdv) or 1
-    out["staff"] = frappe.db.sql("select name, employee_name, designation from `tabEmployee` where status='Active' order by employee_name", as_dict=1)
+    out["staff"] = frappe.db.sql("select name, employee_name, designation from `tabEmployee` where status='Active'" + NO_TEST + " order by employee_name", as_dict=1)
 if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
     team = frappe.db.sql("""select e.name employee, e.employee_name, e.designation, ifnull(e.user_id, '') user_id,
         min(case when c.log_type='IN' then c.time end) first_in, max(case when c.log_type='OUT' then c.time end) last_out,
         substring_index(group_concat(c.log_type order by c.time desc separator '|'), '|', 1) last_type, count(c.name) punches
         """ + (", sum(case when ifnull(c.sbi_within, 1)=0 then 1 else 0 end) outside, max(ifnull(c.sbi_distance, 0)) max_dist" if PLUS else ", 0 outside, 0 max_dist") + """
         from `tabEmployee` e left join `tabEmployee Checkin` c on c.employee = e.name and date(c.time)=%s
-        where e.status='Active' group by e.name order by (count(c.name)=0), e.employee_name""", today, as_dict=1)
+        where e.status='Active'""" + NO_TEST.replace("ifnull(sbi", "ifnull(e.sbi") + """ group by e.name order by (count(c.name)=0), e.employee_name""", today, as_dict=1)
     for t in team:
         t["first_in"] = str(t.first_in or "")[11:16]
         t["last_out"] = str(t.last_out or "")[11:16]

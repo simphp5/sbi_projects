@@ -95,7 +95,8 @@ for sj in sum_jobs:
         (select c.log_type from `tabEmployee Checkin` c where c.employee = e.name and date(c.time) = %s order by c.time desc limit 1) last_type,
         (select count(*) from `tabEmployee Checkin` c where c.employee = e.name and date(c.time) = %s) punches
         from `tabEmployee` e join `tabUser` u on u.name = e.user_id and u.enabled = 1
-        where e.status = 'Active' and ifnull(e.user_id, '') != '' order by e.employee_name""", (today, today), as_dict=1)
+        where e.status = 'Active' and ifnull(e.user_id, '') != ''""" + (" and ifnull(e.sbi_test_employee, 0)=0" if frappe.get_meta("Employee").has_field("sbi_test_employee") else "") +
+        """ order by e.employee_name""", (today, today), as_dict=1)
     work = []
     for e in staff:
         hl = e.holiday_list or frappe.db.get_value("Company", e.company, "default_holiday_list")

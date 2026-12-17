@@ -342,6 +342,13 @@ for lf in [
     {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# the admin's test employee (for checking SBI Office / Lite ERP): hidden from everyone except Administrator, never counted
+ORDER_FIELDS.append({"dt": "Employee", "fieldname": "sbi_test_employee", "label": "Test employee (Administrator only – not counted)", "fieldtype": "Check",
+    "insert_after": "status", "read_only": 1, "no_copy": 1, "print_hide": 1})
+TEST_HIDE = [["Employee", "ifnull(`tabEmployee`.`sbi_test_employee`, 0) = 0"]]
+for dt_ in ["Employee Checkin", "Attendance", "Leave Application", "Attendance Request", "Employee Advance", "Expense Claim", "Salary Slip",
+        "Shift Assignment", "Leave Allocation", "Compensatory Leave Request", "Salary Structure Assignment", "Appointment Letter"]:
+    TEST_HIDE.append([dt_, "ifnull(`tab" + dt_ + "`.`employee`, '') not in (select name from `tabEmployee` where sbi_test_employee = 1)"])
 # SBI Office: a phone stays signed in until "Log out" (only a hash of the phone's key is kept)
 DL_DT = "SBI Device Login"
 if not frappe.db.exists("DocType", DL_DT):
@@ -403,6 +410,51 @@ for f in ORDER_FIELDS:
     row.update(f)
     frappe.get_doc(row).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+
+# list views: HR and others do not see the test employee or anything of it (Administrator sees everything)
+for th in TEST_HIDE:
+    if not frappe.db.exists("DocType", th[0]):
+        continue
+    if th[0] != "Employee" and not frappe.get_meta(th[0]).has_field("employee"):
+        continue
+    sname = "SBI Hide Test Employee - " + th[0]
+    body = "conditions = \"\" if user == \"Administrator\" else \"" + th[1].replace("\"", "\\\"") + "\""
+    if frappe.db.exists("Server Script", sname):
+        if frappe.db.get_value("Server Script", sname, "script") != body:
+            frappe.db.set_value("Server Script", sname, "script", body)
+    elif not frappe.db.get_value("Server Script", {"script_type": "Permission Query", "reference_doctype": th[0], "disabled": 0}, "name"):
+        pq = frappe.new_doc("Server Script")
+        pq.name = sname
+        pq.script_type = "Permission Query"
+        pq.reference_doctype = th[0]
+        pq.script = body
+        pq.disabled = 0
+        pq.insert(ignore_permissions=True)
+        log("hidden from lists (except Administrator): test employee in " + th[0])
+    else:
+        log("NOTE: " + th[0] + " already has another list rule – test employee not hidden there")
+if frappe.get_meta("Employee").has_field("sbi_test_employee") and not frappe.db.get_value("Employee", {"sbi_test_employee": 1}, "name"):
+    if frappe.db.get_value("Employee", {"user_id": "Administrator"}, "name"):
+        log("test employee: Administrator is already linked to an employee – not made")
+    else:
+        tco = frappe.db.get_single_value("Global Defaults", "default_company") or frappe.db.get_value("Company", {}, "name")
+        te = frappe.new_doc("Employee")
+        te.first_name = "Test"
+        te.last_name = "Employee (Admin)"
+        te.gender = "Male" if frappe.db.exists("Gender", "Male") else frappe.db.get_value("Gender", {}, "name")
+        te.date_of_birth = "1990-01-01"
+        te.date_of_joining = "2026-01-01"
+        te.company = tco
+        te.status = "Active"
+        te.user_id = "Administrator"
+        te.sbi_test_employee = 1
+        if te.meta.has_field("sbi_punch_anywhere"):
+            te.sbi_punch_anywhere = 1
+        te.name = "HR-EMP-TEST"
+        te.flags.name_set = True
+        te.flags.ignore_permissions = True
+        te.insert(ignore_permissions=True)
+        log("test employee made: " + te.name + " (login Administrator; only Administrator sees it)")
 
 # HR: salary month + office location (HR Settings) and office punch details (Employee Checkin)
 HR_FIELDS = [

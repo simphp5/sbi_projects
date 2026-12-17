@@ -27,6 +27,11 @@ if "SBI CRM" in MY_ROLES and "Sales Manager" not in MY_ROLES and "sales" in AREA
     AREAS.remove("sales")  # CRM-only login: Sales User gives the rights, but Lite ERP shows only the CRM menu
 if ok:
     AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
+# the admin's test employee: seen only by Administrator, never counted for anyone else
+HAS_TESTEMP = frappe.get_meta("Employee").has_field("sbi_test_employee")
+NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (HAS_TESTEMP and user != "Administrator") else ""
+NO_TEST_E = " and ifnull(e.sbi_test_employee, 0)=0" if NO_TEST else ""
+NO_TEST_EMP = " and employee not in (select name from `tabEmployee` where sbi_test_employee=1)" if NO_TEST else ""
 ME = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"},
     ["name", "employee_name", "company", "image", "designation", "department"], as_dict=1) if user != "Guest" else None
 if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
@@ -100,7 +105,7 @@ if act == "init":
     # open the punch page by itself around office start / end time (30 minutes before or after)
     out["punch_window"] = ""
     hsm = frappe.get_meta("HR Settings")
-    if ME and hsm.has_field("sbi_office_in_time"):
+    if ME and hsm.has_field("sbi_office_in_time") and not (HAS_TESTEMP and frappe.db.get_value("Employee", ME.name, "sbi_test_employee")):
         nowdt = frappe.utils.now_datetime()
         today = frappe.utils.nowdate()
         lastp = sql("select log_type from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time desc limit 1", (ME.name, today))
@@ -676,7 +681,7 @@ OFFICE_SQL = """select c.employee, max(e.employee_name) employee_name, max(e.com
     """ + ("sum(case when ifnull(c.sbi_within, 1)=0 then 1 else 0 end) outside, max(ifnull(c.sbi_distance, 0)) max_dist," if CK_PLUS else "0 outside, 0 max_dist,") + """
     max(e.designation) designation
     from `tabEmployee Checkin` c join `tabEmployee` e on e.name = c.employee
-    where date(c.time) between %(f)s and %(t)s""" + (" and e.company=%(c)s" if company else "") + """
+    where date(c.time) between %(f)s and %(t)s""" + (" and e.company=%(c)s" if company else "") + NO_TEST_E + """
     group by c.employee, date(c.time) order by c.employee, d"""
 
 if act == "hr":
@@ -695,10 +700,10 @@ if act == "hr":
     emp = {"active": 0, "status": []}
     staff = []
     if frappe.db.exists("DocType", "Employee"):
-        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id from `tabEmployee` where status='Active'" + ec + " order by employee_name", pf, as_dict=1)
+        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id from `tabEmployee` where status='Active'" + ec + NO_TEST + " order by employee_name", pf, as_dict=1)
         emp["active"] = len(staff)
     if frappe.db.exists("DocType", "Attendance"):
-        emp["status"] = sql("select status, count(*) n from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1" + ec +
+        emp["status"] = sql("select status, count(*) n from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1" + ec + NO_TEST_EMP +
             " group by status", pf, as_dict=1)
     office = {}
     days = []
@@ -1323,7 +1328,7 @@ if act == "bank_det_opts":
         """ g from `tabCustomer` where ifnull(disabled, 0)=0 order by customer_name limit 5000""", as_dict=1)
     out["leads"] = sql("""select name n, coalesce(nullif(company_name, ''), lead_name, name) nm from `tabLead`
         where ifnull(status, '') not in ('Converted', 'Do Not Contact') order by modified desc limit 3000""", as_dict=1)
-    out["employees"] = sql("""select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name""", as_dict=1) \
+    out["employees"] = sql("""select name n, employee_name nm from `tabEmployee` where status='Active'""" + NO_TEST + """ order by employee_name""", as_dict=1) \
         if frappe.db.exists("DocType", "Employee") else []
     out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
         if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
@@ -2850,7 +2855,7 @@ if act == "project_new_opts":
         where so.docstatus=1 and so.company=%s and (ifnull(so.project, '')='' or not exists (select 1 from `tabProject` p where p.name=so.project))
         and not exists (select 1 from `tabProject` p2 where p2.sales_order=so.name)
         order by so.transaction_date desc limit 200""", company, as_dict=1)
-    out["employees"] = sql("select name n, employee_name nm from `tabEmployee` where status='Active' order by employee_name", as_dict=1)
+    out["employees"] = sql("select name n, employee_name nm from `tabEmployee` where status='Active'" + NO_TEST + " order by employee_name", as_dict=1)
     out["abbr"] = frappe.db.get_value("Company", company, "abbr") or ""
     out["heads"] = PROJ_BUDGET_HEADS
     out["cc_cats"] = PROJ_CC_CATS
@@ -3562,7 +3567,7 @@ if act == "hr_login_suggest":
     taken = [(x[0] or "").lower() for x in sql("select username from `tabUser` where ifnull(username, '')!=''")]
     rows = []
     for e in sql("""select name, employee_name, first_name, ifnull(cell_number, '') mobile, ifnull(designation, '') designation from `tabEmployee`
-            where status='Active' and ifnull(user_id, '')='' and company=%s order by employee_name""", company, as_dict=1):
+            where status='Active' and ifnull(user_id, '')='' and company=%s""" + NO_TEST + """ order by employee_name""", company, as_dict=1):
         base = "".join([ch for ch in (e.first_name or e.employee_name or e.name).strip().lower().split(" ")[0] if ch.isalnum()]) or "staff"
         if len(base) < 3:
             base = "".join([ch for ch in (e.employee_name or "").lower() if ch.isalnum()])[:12] or "staff"
@@ -3963,7 +3968,7 @@ if act == "emp_list":
     out["employees"] = sql("""select name, employee_name, ifnull(employee_number, '') employee_number, ifnull(designation, '') designation,
         ifnull(department, '') department, status, ifnull(user_id, '') user_id, ifnull(image, '') image, ifnull(cell_number, '') cell_number,
         date_of_joining, company from `tabEmployee` where (employee_name like %s or name like %s or ifnull(employee_number, '') like %s
-        or ifnull(cell_number, '') like %s) order by status='Active' desc, employee_name limit 500""", (qq, qq, qq, qq), as_dict=1)
+        or ifnull(cell_number, '') like %s)""" + NO_TEST + """ order by status='Active' desc, employee_name limit 500""", (qq, qq, qq, qq), as_dict=1)
     today = frappe.utils.nowdate()
     tk = {}
     for t in sql("""select employee, min(case when log_type='IN' then time end) first_in, max(case when log_type='OUT' then time end) last_out,
@@ -4147,12 +4152,12 @@ if act == "req_list":
     arm = frappe.get_meta("Attendance Request")
     xs = ", ifnull(r.sbi_status, '') sbi_status, ifnull(r.sbi_hr_remarks, '') hr_remarks" if arm.has_field("sbi_status") else ", '' sbi_status, '' hr_remarks"
     out["att"] = sql("""select r.name, r.employee, r.employee_name, r.from_date, r.to_date, r.reason, ifnull(r.explanation, '') explanation, r.half_day,
-        r.docstatus, r.creation""" + xs + """ from `tabAttendance Request` r where r.docstatus < 2 order by r.docstatus asc, r.creation desc limit 60""", as_dict=1)
+        r.docstatus, r.creation""" + xs + """ from `tabAttendance Request` r where r.docstatus < 2""" + NO_TEST_EMP.replace(" employee ", " r.employee ") + """ order by r.docstatus asc, r.creation desc limit 60""", as_dict=1)
     out["leave"] = sql("""select name, employee, employee_name, leave_type, from_date, to_date, total_leave_days, status, docstatus,
-        ifnull(description, '') description, creation from `tabLeave Application` where docstatus < 2 order by docstatus asc, (status='Open') desc,
+        ifnull(description, '') description, creation from `tabLeave Application` where docstatus < 2""" + NO_TEST_EMP + """ order by docstatus asc, (status='Open') desc,
         creation desc limit 60""", as_dict=1)
     out["change"] = sql("select name, employee, employee_name, status, summary, changes, ifnull(new_photo, '') new_photo, creation, ifnull(hr_remarks, '') hr_remarks from `tab" + CR_DT +
-        "` order by (status='Pending') desc, creation desc limit 40", as_dict=1) if frappe.db.exists("DocType", CR_DT) else []
+        "` where 1=1" + NO_TEST_EMP + " order by (status='Pending') desc, creation desc limit 40", as_dict=1) if frappe.db.exists("DocType", CR_DT) else []
     for c in out["change"]:
         lab = []
         ch = json.loads(c.changes or "{}")
