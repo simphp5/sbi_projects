@@ -11650,6 +11650,78 @@ NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (frappe.get_meta("Employee").
 LITE_OK = 1 if (user == "Administrator" or "Business Owner" in my_roles) else 0
 out = {"user": user, "lite_ok": LITE_OK, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
 
+# ---- face check and time window, used by "verify" (after the selfie, before recording) and by "punch"
+def time_state(lt, now_dt, today_s, off):
+    """ok | early | late | early_out | late_out, with a message for the person"""
+    if lt == "IN" and off.get("in_time"):
+        st_ = frappe.utils.get_datetime(today_s + " " + off["in_time"] + ":00")
+        mins = int(frappe.utils.time_diff_in_seconds(now_dt, st_) / 60)
+        if mins < -60:
+            return ["early", "It is too early to punch IN – office starts at " + off["in_time"] + " (" + str(-mins) + " min from now)."]
+        if mins > frappe.utils.cint(off.get("grace") or 0):
+            return ["late", "You are " + str(mins) + " min late – office started at " + off["in_time"] + ". This punch will be marked late."]
+        return ["ok", "On time"]
+    if lt == "OUT" and off.get("out_time"):
+        en_ = frappe.utils.get_datetime(today_s + " " + off["out_time"] + ":00")
+        mins = int(frappe.utils.time_diff_in_seconds(now_dt, en_) / 60)
+        if mins < 0:
+            return ["early_out", "Office ends at " + off["out_time"] + ". You are leaving " + str(-mins) + " min early."]
+        if mins > 180:
+            return ["late_out", "Office ended at " + off["out_time"] + " (" + str(mins // 60) + " h ago). Punch OUT only if you are leaving now."]
+        return ["ok", "On time"]
+    return ["ok", ""]
+
+if act in ("verify", "punch"):
+    if not emp:
+        frappe.throw("Your login is not linked to an active Employee. Ask HR to put your login (User ID) on your Employee record.")
+    if by_hr:
+        frappe.throw("Punching for another employee is not available. Mark their attendance in Lite ERP → HR → Attendance.")
+    day_logs = frappe.db.sql("select log_type, time from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time", (emp.name, today), as_dict=1)
+    has_in = len([x for x in day_logs if x.log_type == "IN"]) > 0
+    has_out = len([x for x in day_logs if x.log_type == "OUT"]) > 0
+    if has_in and has_out:
+        frappe.throw("DONE: Today's attendance is already recorded – IN and OUT. See you tomorrow!")
+    next_lt = "OUT" if has_in else "IN"
+    if (fd.get("log_type") or next_lt) != next_lt:
+        frappe.throw("Your next punch is " + next_lt + ". Reload the app.")
+    TS = time_state(next_lt, frappe.utils.now_datetime(), today, OFF)
+    out["time_state"] = TS[0]
+    out["time_msg"] = TS[1]
+    out["log_type"] = next_lt
+    out["server_time"] = str(frappe.utils.now_datetime())[:19]
+
+if act == "verify":
+    # the face check alone (nothing is saved yet) – same rules as the punch
+    if FACEDESC and emp.face_ready:
+        saved_v = json.loads(frappe.db.get_value("Employee", emp.name, "sbi_face_desc") or "{}")
+        cur_v = []
+        try:
+            cur_v = [frappe.utils.flt(x) for x in json.loads(fd.get("face_desc") or "[]")]
+        except Exception:
+            cur_v = []
+        best_v = 9.0
+        if len(cur_v) == 128:
+            for k in saved_v:
+                ref = saved_v[k] or []
+                if len(ref) != 128:
+                    continue
+                sq = 0.0
+                for i in range(128):
+                    dd = cur_v[i] - frappe.utils.flt(ref[i])
+                    sq += dd * dd
+                if sq ** 0.5 < best_v:
+                    best_v = sq ** 0.5
+        if best_v <= FACE_LIMIT:
+            out["face"] = "Matched"
+        elif frappe.utils.cint(fd.get("face_tries")) >= 3:
+            out["face"] = "Not matched – allowed after 3 tries"
+        elif len(cur_v) != 128:
+            frappe.throw("FACE_NOFACE: No face found in the photo. Look straight at the camera in good light and try again.")
+        else:
+            frappe.throw("FACE_MISMATCH: The face does not match your saved face photos. Remove glasses / cap, look at the camera and try again.")
+    else:
+        out["face"] = ""
+
 if act == "punch":
     if not emp:
         frappe.throw("Your login is not linked to an active Employee. Ask HR to put your login (User ID) on your Employee record.")
@@ -11659,7 +11731,7 @@ if act == "punch":
     if lt not in ("IN", "OUT"):
         frappe.throw("Choose IN or OUT.")
     last = frappe.db.sql("select log_type, time from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time desc limit 1", (emp.name, today), as_dict=1)
-    expect = "OUT" if (last and last[0].log_type == "IN") else "IN"
+    expect = next_lt
     if lt != expect:
         frappe.throw("You are already punched " + lt + ". Your next punch is " + expect + ". Reload the page.")
     if last and frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), last[0].time) < 60:
@@ -11888,7 +11960,9 @@ if emp:
     for l in logs:
         l["t"] = str(l.time)[11:16]
     out["logs"] = logs
-    out["next"] = "OUT" if (logs and logs[-1].log_type == "IN") else "IN"
+    _in = len([x for x in logs if x.log_type == "IN"]) > 0
+    _out = len([x for x in logs if x.log_type == "OUT"]) > 0
+    out["next"] = "DONE" if (_in and _out) else ("OUT" if _in else "IN")
     first_in = ""
     last_out = ""
     for l in logs:
@@ -12662,13 +12736,36 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-cashl li:last-child { border-bottom: 0; }
 .sbo-cashl li div { display: grid; min-width: 0; } .sbo-cashl li b { font-size: 13px; } .sbo-cashl .sbo-mut { color: #6b7280; font-size: 11.5px; }
 .sbo-cashl em { font-style: normal; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.sbo-cashl li.in em { color: #15803d; } .sbo-cashl li.out em { color: #b91c1c; }'''
+.sbo-cashl li.in em { color: #15803d; } .sbo-cashl li.out em { color: #b91c1c; }
+
+/* ---- punch confirmation (outside the normal time) + day complete */
+.sbo-pc { position: fixed; inset: 0; z-index: 70; background: rgba(15,23,42,.72); display: flex; align-items: flex-end; justify-content: center;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; animation: sboFade .18s ease; }
+.sbo-pc-box { background: #fff; color: #111827; width: min(100%, 520px); border-radius: 20px 20px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  display: grid; gap: 12px; max-height: 94vh; overflow: auto; box-shadow: 0 -10px 40px rgba(0,0,0,.35); }
+.sbo-pc-warn { display: flex; gap: 10px; align-items: flex-start; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.4; }
+.sbo-pc-warn > span { font-size: 22px; line-height: 1; }
+.sbo-pc-warn b { display: block; font-size: 15px; margin-bottom: 2px; }
+.sbo-pc img { width: 100%; max-height: 42vh; object-fit: contain; background: #000; border-radius: 12px; }
+.sbo-pc-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.sbo-pc-row > div { background: #f3f4f6; border-radius: 10px; padding: 8px 4px; }
+.sbo-pc-row span { display: block; font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; }
+.sbo-pc-row b { font-size: 16px; }
+.sbo-pc-row b.g { color: #15803d; } .sbo-pc-row b.r { color: #c8102e; }
+.sbo-pc-btns { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 8px; }
+.sbo-pc-btns .sbo-btn { min-height: 46px; justify-content: center; font-size: 15px; }
+.sbo-ring.done { background: linear-gradient(145deg, #e5e7eb, #f9fafb); color: #374151; cursor: default; box-shadow: inset 0 0 0 3px #d1d5db; }
+.sbo-ring.done .sbo-ring-tick { font-size: 40px; font-weight: 900; color: #15803d; line-height: 1; }
+.sbo-done-sub { font-size: 16px; opacity: .95; font-weight: 600; }
+.sbo-done-tap { font-size: 12px; opacity: .75; margin-top: 4px; }
+@keyframes sboFade { from { opacity: 0; } to { opacity: 1; } }
+.sbo-done img { max-height: 36vh; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.0", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.1", WEB_DATE = "17-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -13116,7 +13213,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const hr = new Date().getHours();
 		const hello = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
 		const status = !logs.length ? (d.on_leave ? ["On leave today", "a"] : d.is_holiday ? ["Holiday today", "a"] : ["Not punched in yet", "r"])
-			: next === "OUT" ? ["In office since " + (firstIn ? firstIn.t : ""), "g"] : ["Punched out at " + (lastOut ? lastOut.t : ""), "n"];
+			: next === "OUT" ? ["In office since " + (firstIn ? firstIn.t : ""), "g"] : next === "DONE" ? ["Today's attendance is complete · IN " + (firstIn ? firstIn.t : "") + " · OUT " + (lastOut ? lastOut.t : ""), "n"] : ["Punched out at " + (lastOut ? lastOut.t : ""), "n"];
 		let h = picker();
 		h += appBanner().replace(/<div class="sbo-row"[^]*?<\/div>/, "");
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
@@ -13129,7 +13226,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 				<div style="min-width:0"><div class="sbo-mut">${hello},</div><div class="sbo-name">${esc(e.employee_name)}</div>
 				<div class="sbo-mut">${esc([e.designation, e.department].filter(Boolean).join(" · ") || e.name)}</div></div></div>
 			<div class="sbo-status ${status[1]}"><i></i>${esc(status[0])}${d.hours ? ` · ${d.hours.toFixed(1)} h` : ""}</div>
-			<div class="sbo-punch"><button class="sbo-ring ${next === "OUT" ? "out" : ""}" data-a="open">${ICON.finger}<b>PUNCH ${next}</b><span>tap · selfie + location</span></button></div>
+			<div class="sbo-punch">${next === "DONE" ? `<div class="sbo-ring done"><span class="sbo-ring-tick">✓</span><b>DAY COMPLETE</b><span>IN and OUT recorded</span></div>`
+				: `<button class="sbo-ring ${next === "OUT" ? "out" : ""}" data-a="open">${ICON.finger}<b>PUNCH ${next}</b><span>tap · selfie + location</span></button>`}</div>
 			<div class="sbo-gps" data-gps></div>
 			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
 				<div><b>${d.month || 0}</b><span>days this month</span></div></div>
@@ -13776,68 +13874,135 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		const g = gpsState();
 		if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }
-		if (!S.shot) {
-			if (FACE_ON()) {
-				S.busy = true;
-				camMsg("Checking your face…");
-				S.shotDesc = await faceDesc();
-				S.busy = false;
-				if (!S.shotDesc && S.faceTries < 2) {
-					S.faceTries++;
-					camMsg(`<b>No face found</b> (try ${S.faceTries} of 3). Look straight at the camera in good light and tap again.`);
-					return;
-				}
+		if ((S.d.next || "IN") === "DONE") { closeCam(); toast("Today's attendance is already recorded – IN and OUT.", "ok"); return; }
+		// 1) one tap: read the face and take the selfie
+		if (FACE_ON()) {
+			S.busy = true;
+			camMsg("Checking your face…");
+			S.shotDesc = await faceDesc();
+			S.busy = false;
+			if (!S.shotDesc && S.faceTries < 2) {
+				S.faceTries++;
+				camMsg(`<b>No face found</b> (try ${S.faceTries} of 3). Look straight at the camera in good light and tap again.`);
+				try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) { /* ignore */ }
+				return;
 			}
-			S.shot = snapPhoto();
-			if (!S.shot) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
-			$("#sbo-shot").src = S.shot; $("#sbo-shot").classList.remove("hide"); $("#sbo-video").classList.add("hide"); $("#sbo-oval").classList.add("hide");
-			$("#sbo-retake").classList.remove("hide"); $("#sbo-spacer").classList.add("hide");
-			$("#sbo-zoombar").classList.add("hide");
-			camMsg("Looks good? Tap the button again to punch.");
+		}
+		S.shot = snapPhoto();
+		if (!S.shot) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
+		$("#sbo-shot").src = S.shot; $("#sbo-shot").classList.remove("hide"); $("#sbo-video").classList.add("hide"); $("#sbo-oval").classList.add("hide");
+		$("#sbo-zoombar").classList.add("hide");
+		const sh = $("#sbo-shutter");
+		if (sh) sh.disabled = true;
+		S.busy = true;
+		camMsg("Verifying your photo…");
+		// 2) verify the face and the time on the server (nothing is saved yet)
+		let v;
+		try {
+			v = await call("verify", { log_type: S.d.next || "IN", face_desc: S.shotDesc ? JSON.stringify(S.shotDesc) : "", face_tries: S.faceTries || 0 });
+		} catch (e) {
+			S.busy = false;
+			if (sh) sh.disabled = false;
+			punchFail(String(e.message || ""));
 			return;
 		}
-		if (!S.pos && !window.confirm("Your location is not found yet. Punch without location?")) return;
+		S.busy = false;
+		S.verified = v;
+		// 3) on time → record straight away; otherwise ask first
+		if (v.time_state === "ok") { recordPunch(); return; }
+		punchConfirm(v);
+	}
+	function punchFail(m) {
+		if (/FACE_(MISMATCH|NOFACE)/.test(m)) {
+			S.faceTries = (S.faceTries || 0) + 1;
+			showLive();
+			gpsPaint();
+			try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (x) { /* ignore */ }
+			camMsg(`<b>${esc(m.replace(/^.*FACE_(MISMATCH|NOFACE):\s*/, ""))}</b><br>Try ${Math.min(S.faceTries, 3)} of 3.` +
+				(S.faceTries >= 3 ? " The next photo will be accepted and <b>marked for HR to check</b>." : ""));
+			return;
+		}
+		if (/DONE:/.test(m)) {
+			closeCam();
+			S.d.next = "DONE";
+			render();
+			toast(m.replace(/^.*DONE:\s*/, ""), "ok");
+			return;
+		}
+		showLive();
+		camMsg(esc(m || "Could not check. Check the internet and try again."));
+	}
+	// out of the normal time: show the photo, the time and the warning; the employee presses Done to record
+	function punchConfirm(v) {
+		const old = $("#sbo-pc");
+		if (old) old.remove();
+		const lt = v.log_type || S.d.next || "IN";
+		const t = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+		const head = { early: "Too early to punch IN", late: "Late punch IN", early_out: "Early punch OUT", late_out: "Late punch OUT" }[v.time_state] || "Please confirm";
+		const el = document.createElement("div");
+		el.className = "sbo-pc";
+		el.id = "sbo-pc";
+		el.innerHTML = `<div class="sbo-pc-box">
+			<div class="sbo-pc-warn"><span>⚠️</span><div><b>${esc(head)}</b><div>${esc(v.time_msg || "")}</div></div></div>
+			<img src="${S.shot}" alt="">
+			<div class="sbo-pc-row"><div><span>Punch</span><b class="${lt === "OUT" ? "r" : "g"}">${esc(lt)}</b></div><div><span>Time</span><b>${esc(t)}</b></div>
+				<div><span>Face</span><b>${v.face === "Matched" ? "✅ Matched" : /allowed/.test(v.face || "") ? "⚠️ For HR check" : "–"}</b></div></div>
+			<div class="sbo-mut" style="text-align:center">This can be recorded <b>only once</b> today. Press <b>Done</b> to record it.</div>
+			<div class="sbo-pc-btns"><button class="sbo-btn" data-a="pc-cancel">Cancel</button><button class="sbo-btn" data-a="pc-retake">Retake</button>
+				<button class="sbo-btn pri" data-a="pc-done">Done</button></div></div>`;
+		document.body.appendChild(el);
+		try { navigator.vibrate && navigator.vibrate([120, 80, 120]); } catch (e) { /* ignore */ }
+		el.addEventListener("click", (ev) => {
+			const b = ev.target.closest("button[data-a]");
+			if (!b) return;
+			const a = b.dataset.a;
+			if (a === "pc-done") { b.disabled = true; b.textContent = "Recording…"; recordPunch(); }
+			else if (a === "pc-retake") { el.remove(); showLive(); gpsPaint(); const sh = $("#sbo-shutter"); if (sh) sh.disabled = false; camMsg("Keep your face inside the circle and tap the button."); }
+			else if (a === "pc-cancel") { el.remove(); closeCam(); }
+		});
+	}
+	async function recordPunch() {
+		if (S.busy) return;
 		S.busy = true;
 		const sh = $("#sbo-shutter");
 		if (sh) sh.disabled = true;
-		camMsg("Saving your punch…");
+		camMsg("Recording your attendance…");
 		try {
-			const next = S.d.next || "IN";
+			const next = (S.verified && S.verified.log_type) || S.d.next || "IN";
 			const r = await call("punch", { log_type: next, latitude: S.pos ? S.pos.lat : "", longitude: S.pos ? S.pos.lng : "", accuracy: S.pos ? S.pos.acc : "",
 				photo: S.shot, address: addrText(S.addr), remarks: ($("#sbo-reason-in") || {}).value || "", device: (navigator.userAgent || "").slice(0, 80),
 				face_desc: S.shotDesc ? JSON.stringify(S.shotDesc) : "", face_tries: S.faceTries || 0 });
 			const p = r.punched || {};
 			const shot = S.shot;
+			const pc = $("#sbo-pc");
+			if (pc) pc.remove();
 			closeCam();
 			S.d = Object.assign(S.d, r);
 			S.busy = false;
+			S.verified = null;
 			render();
 			nativeSchedule();
 			const ok = document.createElement("div");
 			ok.className = "sbo-done " + (p.log_type === "OUT" ? "out" : "");
-			ok.innerHTML = `${shot ? `<img src="${shot}" alt="">` : `<div class="tick">✓</div>`}<b>Punched ${esc(p.log_type)} at ${esc(p.time)}</b>
-				${p.face === "Matched" ? `<div>✅ Face matched</div>` : /allowed/.test(p.face || "") ? `<div>⚠️ Face not matched – marked for HR</div>` : ""}
-				<div>${p.late ? "Late by " + p.late + " min" : p.early ? "Leaving " + p.early + " min early" : p.log_type === "IN" ? "Have a good day!" : "Thank you – see you tomorrow!"}</div>
+			const note = p.late ? "Recorded as late by " + p.late + " min" : p.early ? "Recorded as leaving " + p.early + " min early" : p.log_type === "IN" ? "You are on time. Have a productive day!" : "Thank you for today. See you tomorrow!";
+			ok.innerHTML = `<div class="tick">✓</div><b>Attendance recorded successfully</b>
+				<div class="sbo-done-sub">Punch ${esc(p.log_type)} · ${esc(p.time)} · ${new Date().toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" })}</div>
+				${shot ? `<img src="${shot}" alt="">` : ""}
+				${p.face === "Matched" ? `<div>✅ Face verified</div>` : /allowed/.test(p.face || "") ? `<div>⚠️ Face not matched – sent to HR for checking</div>` : ""}
+				<div>${esc(note)}</div>
 				${S.addr ? `<div>📍 ${esc(addrText(S.addr))}</div>` : ""}
-				${p.within === 0 ? `<div>Marked outside the office (${km(p.distance)} away)</div>` : p.distance ? `<div>${km(p.distance)} from office</div>` : ""}`;
+				${p.within === 0 ? `<div>Marked outside the office (${km(p.distance)} away)</div>` : p.distance ? `<div>${km(p.distance)} from office</div>` : ""}
+				<div class="sbo-done-tap">Tap anywhere to close</div>`;
 			document.body.appendChild(ok);
 			try { navigator.vibrate && navigator.vibrate(120); } catch (e) { /* ignore */ }
-			setTimeout(() => ok.remove(), 3200);
+			setTimeout(() => ok.remove(), 4500);
 			ok.addEventListener("click", () => ok.remove());
 		} catch (e) {
 			S.busy = false;
 			if (sh) sh.disabled = false;
-			const m = String(e.message || "");
-			if (/FACE_(MISMATCH|NOFACE)/.test(m)) {
-				S.faceTries = (S.faceTries || 0) + 1;
-				showLive();
-				gpsPaint();
-				try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (x) { /* ignore */ }
-				camMsg(`<b>${esc(m.replace(/^.*FACE_(MISMATCH|NOFACE):\s*/, ""))}</b><br>Try ${Math.min(S.faceTries, 3)} of 3.` +
-					(S.faceTries >= 3 ? " The next punch will be saved and <b>marked for HR to check</b>." : ""));
-				return;
-			}
-			camMsg(esc(m || "Could not save. Check the internet and try again."));
+			const pc = $("#sbo-pc");
+			if (pc) pc.remove();
+			punchFail(String(e.message || ""));
 		}
 	}
 	// ---------------------------------------------------------------- SITE: one app for the site in-charge (labour, expenses, material, requests)
@@ -14237,6 +14402,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		else if (a === "mr-pick") { mrRead(); const r = S.mr.rows[Number(el.dataset.i)]; r.item_code = el.dataset.c; r.item_name = el.dataset.n; r.uom = el.dataset.u; mrRows(); const qn = document.querySelector('.mr-qty[data-i="' + el.dataset.i + '"]'); if (qn) qn.focus(); }
 		else if (a === "mr-send") { mrRead(); mrSend(el); }
 		else if (a === "open") {
+			if ((S.d || {}).next === "DONE") { toast("Today's attendance is already recorded – IN and OUT.", "ok"); return; }
 			const g = gpsState();
 			if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }
 			openCam();

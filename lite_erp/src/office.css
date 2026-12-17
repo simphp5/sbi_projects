@@ -296,3 +296,26 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-cashl li div { display: grid; min-width: 0; } .sbo-cashl li b { font-size: 13px; } .sbo-cashl .sbo-mut { color: #6b7280; font-size: 11.5px; }
 .sbo-cashl em { font-style: normal; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sbo-cashl li.in em { color: #15803d; } .sbo-cashl li.out em { color: #b91c1c; }
+
+/* ---- punch confirmation (outside the normal time) + day complete */
+.sbo-pc { position: fixed; inset: 0; z-index: 70; background: rgba(15,23,42,.72); display: flex; align-items: flex-end; justify-content: center;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; animation: sboFade .18s ease; }
+.sbo-pc-box { background: #fff; color: #111827; width: min(100%, 520px); border-radius: 20px 20px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  display: grid; gap: 12px; max-height: 94vh; overflow: auto; box-shadow: 0 -10px 40px rgba(0,0,0,.35); }
+.sbo-pc-warn { display: flex; gap: 10px; align-items: flex-start; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.4; }
+.sbo-pc-warn > span { font-size: 22px; line-height: 1; }
+.sbo-pc-warn b { display: block; font-size: 15px; margin-bottom: 2px; }
+.sbo-pc img { width: 100%; max-height: 42vh; object-fit: contain; background: #000; border-radius: 12px; }
+.sbo-pc-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.sbo-pc-row > div { background: #f3f4f6; border-radius: 10px; padding: 8px 4px; }
+.sbo-pc-row span { display: block; font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; }
+.sbo-pc-row b { font-size: 16px; }
+.sbo-pc-row b.g { color: #15803d; } .sbo-pc-row b.r { color: #c8102e; }
+.sbo-pc-btns { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 8px; }
+.sbo-pc-btns .sbo-btn { min-height: 46px; justify-content: center; font-size: 15px; }
+.sbo-ring.done { background: linear-gradient(145deg, #e5e7eb, #f9fafb); color: #374151; cursor: default; box-shadow: inset 0 0 0 3px #d1d5db; }
+.sbo-ring.done .sbo-ring-tick { font-size: 40px; font-weight: 900; color: #15803d; line-height: 1; }
+.sbo-done-sub { font-size: 16px; opacity: .95; font-weight: 600; }
+.sbo-done-tap { font-size: 12px; opacity: .75; margin-top: 4px; }
+@keyframes sboFade { from { opacity: 0; } to { opacity: 1; } }
+.sbo-done img { max-height: 36vh; }

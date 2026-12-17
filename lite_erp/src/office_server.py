@@ -109,6 +109,78 @@ NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (frappe.get_meta("Employee").
 LITE_OK = 1 if (user == "Administrator" or "Business Owner" in my_roles) else 0
 out = {"user": user, "lite_ok": LITE_OK, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
 
+# ---- face check and time window, used by "verify" (after the selfie, before recording) and by "punch"
+def time_state(lt, now_dt, today_s, off):
+    """ok | early | late | early_out | late_out, with a message for the person"""
+    if lt == "IN" and off.get("in_time"):
+        st_ = frappe.utils.get_datetime(today_s + " " + off["in_time"] + ":00")
+        mins = int(frappe.utils.time_diff_in_seconds(now_dt, st_) / 60)
+        if mins < -60:
+            return ["early", "It is too early to punch IN – office starts at " + off["in_time"] + " (" + str(-mins) + " min from now)."]
+        if mins > frappe.utils.cint(off.get("grace") or 0):
+            return ["late", "You are " + str(mins) + " min late – office started at " + off["in_time"] + ". This punch will be marked late."]
+        return ["ok", "On time"]
+    if lt == "OUT" and off.get("out_time"):
+        en_ = frappe.utils.get_datetime(today_s + " " + off["out_time"] + ":00")
+        mins = int(frappe.utils.time_diff_in_seconds(now_dt, en_) / 60)
+        if mins < 0:
+            return ["early_out", "Office ends at " + off["out_time"] + ". You are leaving " + str(-mins) + " min early."]
+        if mins > 180:
+            return ["late_out", "Office ended at " + off["out_time"] + " (" + str(mins // 60) + " h ago). Punch OUT only if you are leaving now."]
+        return ["ok", "On time"]
+    return ["ok", ""]
+
+if act in ("verify", "punch"):
+    if not emp:
+        frappe.throw("Your login is not linked to an active Employee. Ask HR to put your login (User ID) on your Employee record.")
+    if by_hr:
+        frappe.throw("Punching for another employee is not available. Mark their attendance in Lite ERP → HR → Attendance.")
+    day_logs = frappe.db.sql("select log_type, time from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time", (emp.name, today), as_dict=1)
+    has_in = len([x for x in day_logs if x.log_type == "IN"]) > 0
+    has_out = len([x for x in day_logs if x.log_type == "OUT"]) > 0
+    if has_in and has_out:
+        frappe.throw("DONE: Today's attendance is already recorded – IN and OUT. See you tomorrow!")
+    next_lt = "OUT" if has_in else "IN"
+    if (fd.get("log_type") or next_lt) != next_lt:
+        frappe.throw("Your next punch is " + next_lt + ". Reload the app.")
+    TS = time_state(next_lt, frappe.utils.now_datetime(), today, OFF)
+    out["time_state"] = TS[0]
+    out["time_msg"] = TS[1]
+    out["log_type"] = next_lt
+    out["server_time"] = str(frappe.utils.now_datetime())[:19]
+
+if act == "verify":
+    # the face check alone (nothing is saved yet) – same rules as the punch
+    if FACEDESC and emp.face_ready:
+        saved_v = json.loads(frappe.db.get_value("Employee", emp.name, "sbi_face_desc") or "{}")
+        cur_v = []
+        try:
+            cur_v = [frappe.utils.flt(x) for x in json.loads(fd.get("face_desc") or "[]")]
+        except Exception:
+            cur_v = []
+        best_v = 9.0
+        if len(cur_v) == 128:
+            for k in saved_v:
+                ref = saved_v[k] or []
+                if len(ref) != 128:
+                    continue
+                sq = 0.0
+                for i in range(128):
+                    dd = cur_v[i] - frappe.utils.flt(ref[i])
+                    sq += dd * dd
+                if sq ** 0.5 < best_v:
+                    best_v = sq ** 0.5
+        if best_v <= FACE_LIMIT:
+            out["face"] = "Matched"
+        elif frappe.utils.cint(fd.get("face_tries")) >= 3:
+            out["face"] = "Not matched – allowed after 3 tries"
+        elif len(cur_v) != 128:
+            frappe.throw("FACE_NOFACE: No face found in the photo. Look straight at the camera in good light and try again.")
+        else:
+            frappe.throw("FACE_MISMATCH: The face does not match your saved face photos. Remove glasses / cap, look at the camera and try again.")
+    else:
+        out["face"] = ""
+
 if act == "punch":
     if not emp:
         frappe.throw("Your login is not linked to an active Employee. Ask HR to put your login (User ID) on your Employee record.")
@@ -118,7 +190,7 @@ if act == "punch":
     if lt not in ("IN", "OUT"):
         frappe.throw("Choose IN or OUT.")
     last = frappe.db.sql("select log_type, time from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time desc limit 1", (emp.name, today), as_dict=1)
-    expect = "OUT" if (last and last[0].log_type == "IN") else "IN"
+    expect = next_lt
     if lt != expect:
         frappe.throw("You are already punched " + lt + ". Your next punch is " + expect + ". Reload the page.")
     if last and frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), last[0].time) < 60:
@@ -347,7 +419,9 @@ if emp:
     for l in logs:
         l["t"] = str(l.time)[11:16]
     out["logs"] = logs
-    out["next"] = "OUT" if (logs and logs[-1].log_type == "IN") else "IN"
+    _in = len([x for x in logs if x.log_type == "IN"]) > 0
+    _out = len([x for x in logs if x.log_type == "OUT"]) > 0
+    out["next"] = "DONE" if (_in and _out) else ("OUT" if _in else "IN")
     first_in = ""
     last_out = ""
     for l in logs:
