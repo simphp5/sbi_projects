@@ -4367,6 +4367,12 @@ BLOCK_CSS = r'''.lx, .lx * { box-sizing: border-box; }
 .m-sub { display: none; position: absolute; top: 100%; left: 0; min-width: 220px; background: var(--card-bg, #fff); color: var(--text-color);
   border: 1px solid var(--border-color); border-top: 3px solid var(--sb-red); border-radius: 0 0 8px 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px 0; }
 .m:hover .m-sub, .m.open .m-sub { display: block; }
+/* long menus scroll inside the dropdown instead of running off the screen */
+.m-sub { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(200,16,46,.45) transparent; }
+.m-sub::-webkit-scrollbar { width: 8px; }
+.m-sub::-webkit-scrollbar-thumb { background: rgba(200,16,46,.35); border-radius: 8px; }
+.m-sub::-webkit-scrollbar-thumb:hover { background: rgba(200,16,46,.6); }
+.m-sub.more { box-shadow: 0 8px 24px rgba(0,0,0,.18), inset 0 -18px 14px -14px rgba(0,0,0,.25); }
 .m-sub a { display: block; padding: 8px 16px; color: var(--text-color); text-decoration: none; cursor: pointer; white-space: nowrap; }
 .m-sub a:hover { background: var(--sb-red-soft); color: var(--sb-red-dark); }
 .m-sub a .d { display: block; font-size: 11px; color: var(--text-muted); }
@@ -5273,8 +5279,23 @@ const MENUS = [
 
 const NO_COMPANY = ["Project BOQ", "e-Waybill Log", "Labour", "Labour Attendance Log"];
 
+// a dropdown fits the window: exact height when it opens, and a shadow at the bottom while there is more to scroll
+function fitMenu(sub) {
+	if (!sub) return;
+	const top = sub.getBoundingClientRect().top;
+	if (top <= 0) return;
+	sub.style.maxHeight = Math.max(180, window.innerHeight - top - 12) + "px";
+	sub.classList.toggle("more", sub.scrollHeight - sub.scrollTop - sub.clientHeight > 4);
+}
 function drawMenu() {
-	q("#menu").innerHTML = MENUS.map((m) => `
+	const menu = q("#menu");
+	if (!menu.dataset.fit) {
+		menu.dataset.fit = "1";
+		menu.addEventListener("mouseover", (e) => { const m = e.target.closest(".m"); if (m) requestAnimationFrame(() => fitMenu(m.querySelector(".m-sub"))); });
+		menu.addEventListener("click", (e) => { const m = e.target.closest(".m"); if (m) setTimeout(() => fitMenu(m.querySelector(".m-sub")), 30); });
+		menu.addEventListener("scroll", (e) => { if (e.target.classList && e.target.classList.contains("m-sub")) fitMenu(e.target); }, true);
+	}
+	menu.innerHTML = MENUS.map((m) => `
 		<div class="m ${S.menu === m.id ? "active" : ""}" data-menu="${m.id}">
 			<button class="m-btn" data-go="${m.items[0][0]}" data-m="${m.id}">${ICON(MENU_ICON[m.id] || "info", "mi")}<span>${esc(m.label)}</span>${m.items.length > 1 ? ` <span class="car">\u25bc</span>` : ""}</button>
 			${m.items.length > 1 ? `<div class="m-sub">${m.items.map((i) => `<a data-go="${esc(i[0])}" data-m="${m.id}">${esc(i[1])}${i[2] ? `<span class="d">${esc(i[2])}</span>` : ""}</a>`).join("")}

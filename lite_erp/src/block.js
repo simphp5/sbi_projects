@@ -225,8 +225,23 @@ const MENUS = [
 
 const NO_COMPANY = ["Project BOQ", "e-Waybill Log", "Labour", "Labour Attendance Log"];
 
+// a dropdown fits the window: exact height when it opens, and a shadow at the bottom while there is more to scroll
+function fitMenu(sub) {
+	if (!sub) return;
+	const top = sub.getBoundingClientRect().top;
+	if (top <= 0) return;
+	sub.style.maxHeight = Math.max(180, window.innerHeight - top - 12) + "px";
+	sub.classList.toggle("more", sub.scrollHeight - sub.scrollTop - sub.clientHeight > 4);
+}
 function drawMenu() {
-	q("#menu").innerHTML = MENUS.map((m) => `
+	const menu = q("#menu");
+	if (!menu.dataset.fit) {
+		menu.dataset.fit = "1";
+		menu.addEventListener("mouseover", (e) => { const m = e.target.closest(".m"); if (m) requestAnimationFrame(() => fitMenu(m.querySelector(".m-sub"))); });
+		menu.addEventListener("click", (e) => { const m = e.target.closest(".m"); if (m) setTimeout(() => fitMenu(m.querySelector(".m-sub")), 30); });
+		menu.addEventListener("scroll", (e) => { if (e.target.classList && e.target.classList.contains("m-sub")) fitMenu(e.target); }, true);
+	}
+	menu.innerHTML = MENUS.map((m) => `
 		<div class="m ${S.menu === m.id ? "active" : ""}" data-menu="${m.id}">
 			<button class="m-btn" data-go="${m.items[0][0]}" data-m="${m.id}">${ICON(MENU_ICON[m.id] || "info", "mi")}<span>${esc(m.label)}</span>${m.items.length > 1 ? ` <span class="car">\u25bc</span>` : ""}</button>
 			${m.items.length > 1 ? `<div class="m-sub">${m.items.map((i) => `<a data-go="${esc(i[0])}" data-m="${m.id}">${esc(i[1])}${i[2] ? `<span class="d">${esc(i[2])}</span>` : ""}</a>`).join("")}
