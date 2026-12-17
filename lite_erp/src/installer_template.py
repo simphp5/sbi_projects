@@ -342,6 +342,20 @@ for lf in [
     {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# SBI Office: a phone stays signed in until "Log out" (only a hash of the phone's key is kept)
+DL_DT = "SBI Device Login"
+if not frappe.db.exists("DocType", DL_DT):
+    frappe.get_doc({"doctype": "DocType", "name": DL_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "Core",
+        "custom": 1, "autoname": "hash", "track_changes": 0,
+        "fields": [
+            {"fieldname": "user", "label": "User", "fieldtype": "Link", "options": "User", "in_list_view": 1, "reqd": 1, "in_standard_filter": 1},
+            {"fieldname": "device", "label": "Phone / browser", "fieldtype": "Data", "in_list_view": 1},
+            {"fieldname": "last_used", "label": "Last used", "fieldtype": "Datetime", "in_list_view": 1},
+            {"fieldname": "token_hash", "label": "Key (hash)", "fieldtype": "Data", "unique": 1, "hidden": 1},
+            {"fieldname": "password_changed", "label": "Password stamp", "fieldtype": "Data", "hidden": 1},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "delete": 1, "report": 1, "export": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: " + DL_DT + " (delete a row to sign that phone out)")
 # Project made in Lite ERP: project ID, customer GSTIN, addresses, site GPS link, budget per head (with its own cost center)
 PB_DT = "SBI Project Budget Line"
 if not frappe.db.exists("DocType", PB_DT):
@@ -407,7 +421,7 @@ HR_FIELDS = [
     {"dt": "HR Settings", "fieldname": "sbi_office_in_time", "label": "Office starts at", "fieldtype": "Time", "default": "09:30:00", "insert_after": "sbi_block_outside"},
     {"dt": "HR Settings", "fieldname": "sbi_office_out_time", "label": "Office ends at", "fieldtype": "Time", "default": "18:30:00", "insert_after": "sbi_office_in_time"},
     {"dt": "HR Settings", "fieldname": "sbi_late_grace", "label": "Late after (minutes of grace)", "fieldtype": "Int", "default": "10", "insert_after": "sbi_office_out_time"},
-    {"dt": "HR Settings", "fieldname": "sbi_reminder_minutes", "label": "Punch reminder (minutes before)", "fieldtype": "Int", "default": "15", "insert_after": "sbi_late_grace",
+    {"dt": "HR Settings", "fieldname": "sbi_reminder_minutes", "label": "Punch reminder (minutes before)", "fieldtype": "Int", "default": "10", "insert_after": "sbi_late_grace",
         "description": "SBI Office reminds staff this many minutes before the office start and end time. 0 = no reminders."},
     {"dt": "Employee", "fieldname": "sbi_punch_anywhere", "label": "Can punch anywhere (SBI Office)", "fieldtype": "Check", "default": "0", "insert_after": "user_id",
         "description": "Tick for field staff who punch outside the office area."},
@@ -425,6 +439,13 @@ HR_FIELDS = [
     {"dt": "Employee Checkin", "fieldname": "sbi_within", "label": "Inside office area", "fieldtype": "Check", "default": "1", "insert_after": "sbi_distance", "read_only": 1, "in_list_view": 1},
     {"dt": "Employee Checkin", "fieldname": "sbi_accuracy", "label": "GPS accuracy (m)", "fieldtype": "Float", "insert_after": "sbi_within", "read_only": 1},
     {"dt": "Employee Checkin", "fieldname": "sbi_remarks", "label": "Reason (if outside)", "fieldtype": "Small Text", "insert_after": "sbi_accuracy", "read_only": 1},
+    # face check: the face "fingerprint" (128 numbers per photo) kept with the employee, and how well each punch selfie matched it
+    {"dt": "Employee", "fieldname": "sbi_face_desc", "label": "Face check data (SBI Office)", "fieldtype": "Long Text", "insert_after": "sbi_face_on",
+        "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1},
+    {"dt": "Employee Checkin", "fieldname": "sbi_face_match", "label": "Face check", "fieldtype": "Data", "insert_after": "sbi_remarks", "read_only": 1, "in_list_view": 1,
+        "in_standard_filter": 1},
+    {"dt": "Employee Checkin", "fieldname": "sbi_face_distance", "label": "Face difference (0 = same, above 0.55 = not the same)", "fieldtype": "Float",
+        "insert_after": "sbi_face_match", "read_only": 1, "precision": "3"},
 ]
 for f in HR_FIELDS:
     if not frappe.db.exists("DocType", f["dt"]):

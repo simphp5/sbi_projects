@@ -160,6 +160,10 @@ const MENUS = [
 		["receive", "Receive payment", ""],
 	] },
 	{ id: "purchase", label: "Purchase", items: [
+		["site-req", "Site requests → RFQ → PO", "Material / equipment asked from sites in SBI Office"],
+		["list:Request for Quotation", "All RFQs", "Quotation requests sent to suppliers"],
+		["list:Supplier Quotation", "Supplier quotations", "Rates received from suppliers"],
+		["report:Supplier Quotation Comparison", "Compare quotations", "Supplier rates side by side"],
 		["po-bill", "Purchase orders \u2192 invoice", "Order \u2192 supplier invoice \u2192 pay / journal \u2192 Tally"],
 		["po-new", "New purchase order", "Sl, description, area, unit, cost"],
 		["list:Purchase Order", "All purchase orders", ""],
@@ -829,6 +833,7 @@ function go(key, menuId) {
 		"bank-accounts": () => viewBankAccounts("overview"),
 		"bank-acc-new": () => viewBankAccForm(null),
 		"project-new": () => viewProjectNew(),
+		"site-req": () => viewSiteRequests(),
 		"bank-noinv": viewBankNoInv,
 		hr: () => viewHr(),
 		projects: viewProjects,
@@ -2859,7 +2864,8 @@ async function viewHr(day) {
 				${one ? `<td>${esc(o.first_in || "–")}${o.late ? ` <span class="pill orange">late</span>` : ""}</td><td>${esc(o.last_out || "–")}</td><td>${status}</td>`
 					: `<td class="r"><b>${o.days || 0}</b></td><td class="r">${o.full || 0}</td><td class="r">${o.half || 0}</td><td class="r ${o.late ? "neg" : ""}">${o.late || 0}</td><td class="r ${o.no_out ? "neg" : ""}">${o.no_out || 0}</td>`}
 				<td class="r">${o.hours ? Number(o.hours).toFixed(2) : "–"}</td>
-				<td>${o.outside ? `<span class="pill red">${o.outside} outside</span>` : o.punches ? `<span class="pill green">inside</span>` : ""} <span class="muted">${kmTxt(o.max_dist)}</span></td></tr>`;
+				<td>${o.outside ? `<span class="pill red">${o.outside} outside</span>` : o.punches ? `<span class="pill green">inside</span>` : ""} <span class="muted">${kmTxt(o.max_dist)}</span>
+					${o.face_bad ? ` <span class="pill red" title="Punch selfie did not match the saved face photos – allowed after 3 tries. Click the name to see the photos.">face not matched ×${o.face_bad}</span>` : ""}</td></tr>`;
 		});
 		h += `</tbody></table>`;
 	}
@@ -4894,6 +4900,45 @@ async function viewBankNoInv() {
 }
 
 
+// ------------------------------------------------------------------ PURCHASE: site requests → RFQ → supplier quotations → PO
+async function viewSiteRequests(show) {
+	show = show || S.srShow || "open";
+	S.srShow = show;
+	S.here = () => viewSiteRequests(show);
+	setMenu("purchase");
+	crumbs([["Purchase", null], ["Site requests", null]], `<a data-act="go" data-go="list:Material Request">All material requests ↗</a>`);
+	loading();
+	const d = await call("site_requests", { show: show });
+	const rows = d.rows || [];
+	const today = frappe.datetime.get_today();
+	const back = [["Purchase", null], ["Site requests", () => viewSiteRequests()]];
+	S.srBack = back;
+	let h = `<h2 class="t">Site requests <span class="muted small">material and equipment asked from sites</span></h2>
+		<div class="sub">Site in-charges ask in the SBI Office app. Send an <b>RFQ</b> to suppliers, enter their <b>quotations</b>, compare, then make the <b>PO</b> — or make the PO straight away.</div>
+		<div class="bar"><div class="seg">${[["open", "To buy"], ["all", "All"]].map((x) => `<a class="${show === x[0] ? "on" : ""}" data-act="sr-show" data-s="${x[0]}">${x[1]}</a>`).join("")}</div></div>`;
+	if (!rows.length) h += `<div class="hint">${show === "open" ? "No open requests from sites." : "No requests yet."}</div>`;
+	rows.forEach((r) => {
+		const late = r.schedule_date < today && /Pending|Partially/.test(r.status);
+		const step = r.pos.length ? "PO made" : r.sqs.length ? "Quotations in" : r.rfqs.length ? "RFQ sent" : "New";
+		h += `<div class="card srq"><div class="srq-h"><div><b>${esc(r.name)}</b> <span class="pill ${step === "New" ? "orange" : step === "PO made" ? "green" : ""}">${step}</span>
+				<span class="pill">${esc(r.status)}${Number(r.per_ordered) > 0 && Number(r.per_ordered) < 100 ? " " + Math.round(r.per_ordered) + "%" : ""}</span></div>
+			<div class="muted small">${esc(r.project_name || r.project || "")}${r.project ? " · " + esc(r.project) : ""} · by ${esc(r.by_name || r.owner)} on ${dt(r.transaction_date)} ·
+				needed by <b class="${late ? "neg" : ""}">${dt(r.schedule_date)}</b>${late ? " (late)" : ""}</div></div>
+			<table class="olt"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Ordered</th></tr></thead><tbody>
+			${r.items.map((i) => `<tr><td>${esc(i.item_name || i.item_code)}${i.description && i.description !== i.item_name ? `<div class="muted small">${esc(String(i.description).replace(/<[^>]+>/g, "").slice(0, 160))}</div>` : ""}</td>
+				<td class="r">${Number(i.qty)} ${esc(i.uom || "")}</td><td class="r">${Number(i.ordered_qty || 0)}</td></tr>`).join("")}</tbody></table>
+			<div class="srq-docs">${r.rfqs.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Request for Quotation" data-name="${esc(x.name)}">RFQ ${esc(x.name)}${x.docstatus ? "" : " (draft)"}</a>`).join("")}
+				${r.sqs.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Supplier Quotation" data-name="${esc(x.name)}">${esc(x.supplier)} · ${money(x.total)}${x.docstatus ? "" : " (draft)"}</a>`).join("")}
+				${r.pos.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Purchase Order" data-name="${esc(x.name)}">PO ${esc(x.name)} · ${esc(x.supplier)} · ${money(x.total)}</a>`).join("")}</div>
+			${/Pending|Partially/.test(r.status) ? `<div class="bar">
+				<button class="btn sm ${r.rfqs.length ? "" : "pri"}" data-act="sr-make" data-k="rfq" data-n="${esc(r.name)}">${r.rfqs.length ? "Another RFQ" : "Make RFQ to suppliers"}</button>
+				<button class="btn sm" data-act="sr-make" data-k="sq" data-n="${esc(r.name)}">Enter a supplier quotation</button>
+				${r.sqs.length > 1 ? `<button class="btn sm" data-act="go" data-go="report:Supplier Quotation Comparison">Compare quotations</button>` : ""}
+				<button class="btn sm ${r.sqs.length ? "pri" : ""}" data-act="sr-make" data-k="po" data-n="${esc(r.name)}">Make PO</button></div>` : ""}</div>`;
+	});
+	showView(h);
+}
+
 // ------------------------------------------------------------------ NEW PROJECT: ID, customer + GST, addresses, site GPS, cost centre and budget
 async function viewProjectNew(from) {
 	S.here = () => viewProjectNew(from);
@@ -5901,6 +5946,14 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "sr-show") viewSiteRequests(el.dataset.s);
+	else if (a === "sr-open") frameForm(el.dataset.dt, el.dataset.name, S.srBack || []);
+	else if (a === "sr-make") {
+		const m = { rfq: ["erpnext.stock.doctype.material_request.material_request.make_request_for_quotation", "RFQ"],
+			sq: ["erpnext.stock.doctype.material_request.material_request.make_supplier_quotation", "Supplier Quotation"],
+			po: ["erpnext.stock.doctype.material_request.material_request.make_purchase_order", "Purchase Order"] }[el.dataset.k];
+		frameMapped(m[0], el.dataset.n, {}, S.srBack || [], "New " + m[1] + " from " + el.dataset.n);
+	}
 	else if (a === "hr-logins") { e.stopPropagation(); hrLogins(el.dataset.e || ""); return; }
 	else if (a === "pn-site-new") pnSiteNew();
 	else if (a === "pn-gps") pnGps();

@@ -17,7 +17,7 @@ if user == "Administrator":
     is_mgr = True
 
 # office location and day rules live in HR Settings (set from Lite ERP -> HR -> Salary month & office settings)
-OFF = {"name": "", "lat": 0.0, "lng": 0.0, "radius": 200, "block": 1, "in_time": "", "out_time": "", "grace": 10, "reminder": 15}
+OFF = {"name": "", "lat": 0.0, "lng": 0.0, "radius": 200, "block": 1, "in_time": "", "out_time": "", "grace": 30, "reminder": 10}
 hm = frappe.get_meta("HR Settings")
 for pair in [["name", "sbi_office_name"], ["lat", "sbi_office_latitude"], ["lng", "sbi_office_longitude"], ["radius", "sbi_office_radius"],
         ["block", "sbi_block_outside"], ["in_time", "sbi_office_in_time"], ["out_time", "sbi_office_out_time"], ["grace", "sbi_late_grace"],
@@ -32,7 +32,7 @@ OFF["radius"] = frappe.utils.cint(OFF["radius"]) or 200
 OFF["set"] = 1 if (OFF["lat"] and OFF["lng"]) else 0
 OFF["block"] = frappe.utils.cint(OFF["block"])
 OFF["grace"] = frappe.utils.cint(OFF["grace"])
-OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 15
+OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 10
 for k in ("in_time", "out_time"):
     tp = str(OFF[k] or "").split(":")
     OFF[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
@@ -79,6 +79,8 @@ ecols = ["name", "employee_name", "designation", "department", "company", "image
 if frappe.get_meta("Employee").has_field("sbi_punch_anywhere"):
     ecols.append("sbi_punch_anywhere")
 FACE = frappe.get_meta("Employee").has_field("sbi_face_front")
+FACEDESC = frappe.get_meta("Employee").has_field("sbi_face_desc")
+FACE_LIMIT = 0.55
 if FACE:
     ecols = ecols + ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"]
 ADDR = frappe.get_meta("Employee Checkin").has_field("sbi_address")
@@ -96,6 +98,9 @@ if emp:
     emp["by_hr"] = by_hr
     emp["enrolled"] = 1 if (not FACE or (emp.get("sbi_face_front") and emp.get("sbi_face_left") and emp.get("sbi_face_right"))) else 0
     emp["sbi_face_on"] = str(emp.get("sbi_face_on") or "")[:16]
+    # face check ready = the face data (from the 3 photos) is saved; the data itself never goes to the phone
+    emp["face_ready"] = 1 if (FACEDESC and frappe.db.get_value("Employee", emp.name, "sbi_face_desc")) else 0
+    emp["face_check"] = 1 if FACEDESC else 0
 today = frappe.utils.nowdate()
 logo = frappe.db.get_single_value("Navbar Settings", "app_logo") or frappe.db.get_single_value("Website Settings", "app_logo") or ""
 out = {"user": user, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
@@ -133,6 +138,41 @@ if act == "punch":
             frappe.throw("You are " + str(int(dist)) + " m from " + (OFF["name"] or "the office") + ". Punch is allowed only within " + str(OFF["radius"]) + " m. Come inside the office and try again.")
     if FACE and not emp.enrolled:
         frappe.throw("Take the face photos (front, left and right) once before the first punch.")
+    # face check: the punch selfie must be the same face as the 3 saved photos
+    face_res = ""
+    face_dist = 0.0
+    if FACEDESC and emp.face_ready and not by_hr:
+        saved_d = json.loads(frappe.db.get_value("Employee", emp.name, "sbi_face_desc") or "{}")
+        cur = []
+        try:
+            cur = [frappe.utils.flt(x) for x in json.loads(fd.get("face_desc") or "[]")]
+        except Exception:
+            cur = []
+        tries = frappe.utils.cint(fd.get("face_tries"))
+        best = 9.0
+        if len(cur) == 128:
+            for k in saved_d:
+                ref = saved_d[k] or []
+                if len(ref) != 128:
+                    continue
+                sq = 0.0
+                for i in range(128):
+                    dd = cur[i] - frappe.utils.flt(ref[i])
+                    sq += dd * dd
+                dist_k = sq ** 0.5
+                if dist_k < best:
+                    best = dist_k
+        face_dist = round(best, 3) if best < 9 else 0.0
+        if best <= FACE_LIMIT:
+            face_res = "Matched"
+        elif tries >= 3:
+            face_res = "Not matched – allowed after 3 tries" if len(cur) == 128 else "No face found – allowed after 3 tries"
+        elif len(cur) != 128:
+            frappe.throw("FACE_NOFACE: No face found in the photo. Look straight at the camera in good light and try again.")
+        else:
+            frappe.throw("FACE_MISMATCH: The face does not match your saved face photos. Remove glasses / cap, look at the camera and try again.")
+    elif by_hr:
+        face_res = "Punched by HR"
     doc = {"doctype": "Employee Checkin", "employee": emp.name, "log_type": lt, "time": frappe.utils.now_datetime(),
         "device_id": ("Office Punch " + (fd.get("device") or "web"))[:120]}
     if lat and lng:
@@ -146,6 +186,9 @@ if act == "punch":
         doc["sbi_source"] = "SBI Office (by HR)" if by_hr else "SBI Office"
     if ADDR:
         doc["sbi_address"] = (fd.get("address") or "")[:500]
+    if FACEDESC and face_res and frappe.get_meta("Employee Checkin").has_field("sbi_face_match"):
+        doc["sbi_face_match"] = face_res
+        doc["sbi_face_distance"] = face_dist
     ck = frappe.get_doc(doc)
     ck.flags.ignore_permissions = True
     ck.insert(ignore_permissions=True)
@@ -169,7 +212,8 @@ if act == "punch":
         endt = frappe.utils.get_datetime(today + " " + OFF["out_time"] + ":00")
         if ck.time < endt:
             early = int(frappe.utils.time_diff_in_seconds(endt, ck.time) / 60)
-    out["punched"] = {"name": ck.name, "log_type": lt, "time": str(ck.time)[11:16], "distance": dist, "within": within, "photo": url, "late": late, "early": early}
+    out["punched"] = {"name": ck.name, "log_type": lt, "time": str(ck.time)[11:16], "distance": dist, "within": within, "photo": url, "late": late, "early": early,
+        "face": face_res}
 
 if act == "set_office":
     if not is_mgr:
@@ -200,8 +244,19 @@ if act == "enroll":
         frappe.throw("Your login is not linked to an employee.")
     if not FACE:
         frappe.throw("Run the Lite ERP installer again: Employee has no face photo fields yet.")
-    if emp.enrolled and not is_mgr:
+    if emp.enrolled and not is_mgr and (emp.face_ready or not FACEDESC):
         frappe.throw("Your face photos are already saved. Ask HR if they must be taken again.")
+    descs = {}
+    if FACEDESC:
+        try:
+            raw_d = json.loads(fd.get("face_desc") or "{}")
+        except Exception:
+            raw_d = {}
+        for side in ["front", "left", "right"]:
+            v = raw_d.get(side) or []
+            if len(v) != 128:
+                frappe.throw("The " + side + " photo has no clear face. Take it again in good light.")
+            descs[side] = [round(frappe.utils.flt(x), 5) for x in v]
     saved = {}
     stamp = str(frappe.utils.now_datetime())[:19].replace(" ", "_").replace(":", "")
     for side in ["front", "left", "right"]:
@@ -216,6 +271,9 @@ if act == "enroll":
     for k in saved:
         frappe.db.set_value("Employee", emp.name, k, saved[k])
     frappe.db.set_value("Employee", emp.name, "sbi_face_on", frappe.utils.now_datetime())
+    if FACEDESC:
+        frappe.db.set_value("Employee", emp.name, "sbi_face_desc", json.dumps(descs))
+        emp["face_ready"] = 1
     emp["enrolled"] = 1
     emp["sbi_face_front"] = saved["sbi_face_front"]
     emp["sbi_face_left"] = saved["sbi_face_left"]
@@ -228,10 +286,11 @@ if act == "reset_face":
     if not is_mgr:
         frappe.throw("Only HR, the owner or Administrator can reset face photos.")
     if emp and FACE:
-        for k in ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"]:
+        for k in ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"] + (["sbi_face_desc"] if FACEDESC else []):
             frappe.db.set_value("Employee", emp.name, k, None)
             emp[k] = ""
         emp["enrolled"] = 0
+        emp["face_ready"] = 0
         out["employee"] = emp
 
 if act == "save_settings":
@@ -609,5 +668,103 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
         t["first_in"] = str(t.first_in or "")[11:16]
         t["last_out"] = str(t.last_out or "")[11:16]
     out["team"] = team
+
+# ---------------------------------------------------------------- SITE (one app): site in-charge / storekeeper / assigned staff see their sites
+SITE_ALL_ROLES = ["System Manager", "Projects Manager", "Site Cost Approver"]
+if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
+    roles_s = frappe.get_roles(user)
+    own_emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
+    pm = frappe.get_meta("Project")
+    if user == "Administrator" or [r for r in SITE_ALL_ROLES if r in roles_s]:
+        site_names = [x[0] for x in frappe.db.sql("select name from `tabProject` where status='Open'")]
+        out["site_all"] = 1
+    else:
+        site_names = []
+        if own_emp:
+            if frappe.db.exists("DocType", "Site Assignment"):
+                site_names = site_names + [x[0] for x in frappe.db.sql("select project from `tabSite Assignment` where employee=%s", own_emp)]
+            for f_ in ["sbi_site_incharge", "sbi_storekeeper"]:
+                if pm.has_field(f_):
+                    site_names = site_names + [x[0] for x in frappe.db.sql("select name from `tabProject` where " + f_ + "=%s", own_emp)]
+    site_names = list(set([n for n in site_names if n]))
+    SITES = []
+    if site_names:
+        wh_col = "ifnull(sbi_site_warehouse, '')" if pm.has_field("sbi_site_warehouse") else ("ifnull(sbi_warehouse, '')" if pm.has_field("sbi_warehouse") else "''")
+        inc_col = "ifnull(sbi_site_incharge, '')" if pm.has_field("sbi_site_incharge") else "''"
+        SITES = frappe.db.sql("select name, project_name, company, " + wh_col + " warehouse, " + inc_col + """ incharge from `tabProject`
+            where status='Open' and name in %s order by project_name""", (tuple(site_names),), as_dict=1)
+        for x in SITES:
+            x["mine"] = 1 if (own_emp and x.incharge == own_emp) else 0
+    out["sites"] = SITES
+
+def site_ok(prj, sites=None):
+    return prj in [x.name for x in (sites or [])]
+
+if act == "mr_items":
+    qq = "%" + (fd.get("q") or "").strip() + "%"
+    out["items"] = frappe.db.sql("""select name, item_name, stock_uom uom, is_stock_item from `tabItem` where disabled=0 and is_purchase_item=1 and has_variants=0
+        and (name like %s or item_name like %s) order by (item_name like %s) desc, item_name limit 30""", (qq, qq, (fd.get("q") or "").strip() + "%"), as_dict=1)
+
+if act == "mr_create":
+    prj = fd.get("project") or ""
+    if not site_ok(prj, SITES):
+        frappe.throw("Choose one of your sites.")
+    rows_in = json.loads(fd.get("items") or "[]")
+    if not rows_in:
+        frappe.throw("Add at least one item.")
+    need_by = fd.get("schedule_date") or frappe.utils.add_days(frappe.utils.nowdate(), 3)
+    if need_by < frappe.utils.nowdate():
+        frappe.throw("The 'needed by' date cannot be in the past.")
+    pinfo = [x for x in SITES if x.name == prj][0]
+    pco = pinfo.company or frappe.db.get_single_value("Global Defaults", "default_company")
+    wh = pinfo.warehouse or ""
+    if not wh or not frappe.db.exists("Warehouse", wh):
+        wh = frappe.db.get_value("Stock Settings", None, "default_warehouse") or frappe.db.get_value("Warehouse", {"company": pco, "is_group": 0}, "name")
+    kind = fd.get("kind") or "Material"
+    mr = frappe.new_doc("Material Request")
+    mr.material_request_type = "Purchase"
+    mr.company = pco
+    mr.transaction_date = frappe.utils.nowdate()
+    mr.schedule_date = need_by
+    mr.set_warehouse = wh
+    if mr.meta.has_field("project"):
+        mr.project = prj
+    note = (kind + " request from site " + (pinfo.project_name or prj) + " by " + (frappe.db.get_value("User", user, "full_name") or user) + ". " + (fd.get("remarks") or "")).strip()
+    if mr.meta.has_field("sbi_remarks"):
+        mr.sbi_remarks = note[:500]
+    for r in rows_in:
+        ic = r.get("item_code") or ""
+        qy = frappe.utils.flt(r.get("qty"))
+        if not ic or not frappe.db.exists("Item", ic) or qy <= 0:
+            frappe.throw("Each line needs an item and a quantity.")
+        iu = frappe.db.get_value("Item", ic, ["stock_uom", "item_name", "description"], as_dict=1)
+        mr.append("items", {"item_code": ic, "qty": qy, "uom": iu.stock_uom, "stock_uom": iu.stock_uom, "conversion_factor": 1, "schedule_date": need_by,
+            "warehouse": wh, "project": prj, "item_name": iu.item_name,
+            "description": ((iu.description or iu.item_name or ic) + ((" – " + r.get("remarks")) if r.get("remarks") else ""))[:1000]})
+    mr.flags.ignore_permissions = True
+    mr.insert(ignore_permissions=True)
+    try:
+        mr.add_comment("Comment", note)
+    except Exception:
+        pass
+    mr.submit()
+    # the purchase team hears about it at once
+    buyers = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent=u.name and r.parenttype='User'
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest') and r.role in ('Purchase Manager', 'Purchase User')""")
+    for b in buyers:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": b[0], "from_user": user if user != "Guest" else "Administrator", "type": "Alert",
+            "document_type": "Material Request", "document_name": mr.name,
+            "subject": "Site request " + mr.name + " from " + (pinfo.project_name or prj) + ": " + str(len(rows_in)) + " item(s), needed by " + frappe.utils.formatdate(need_by) + ". Make the RFQ / PO in Lite ERP → Purchase → Site requests.",
+            "email_content": note}).insert(ignore_permissions=True)
+    out["mr"] = mr.name
+
+if act in ("mr_list", "mr_create"):
+    names_s = [x.name for x in SITES]
+    out["requests"] = frappe.db.sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.project, mr.owner,
+        (select count(*) from `tabMaterial Request Item` i where i.parent=mr.name) n_items,
+        (select group_concat(concat(i.item_name, ' × ', round(i.qty, 2), ' ', i.uom) separator ', ') from `tabMaterial Request Item` i where i.parent=mr.name) items
+        from `tabMaterial Request` mr where mr.docstatus < 2 and mr.material_request_type='Purchase'
+        and (mr.owner=%s""" + (" or mr.project in %s" if names_s else "") + """) order by mr.creation desc limit 30""",
+        ((user, tuple(names_s)) if names_s else (user,)), as_dict=1)
 
 frappe.response["message"] = PUSH_OUT if PUSH_OUT is not None else out

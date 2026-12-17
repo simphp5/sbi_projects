@@ -705,3 +705,7 @@ table.fmt th { background: #e8f0fe; }
 .warn.nolog { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
 .pill.click { cursor: pointer; }
 .pill.click:hover { filter: brightness(.95); text-decoration: underline; }
+/* purchase: site requests */
+.card.srq { cursor: default; margin-bottom: 12px; }
+.srq-h { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }

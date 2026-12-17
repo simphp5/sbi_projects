@@ -16,13 +16,28 @@
 		finger: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 11v3a8 8 0 0 1-1.5 4.7"/><path d="M8.5 9.5A4 4 0 0 1 16 11v2c0 2.4-.6 4.6-1.6 6.5"/><path d="M5.6 7.5A7 7 0 0 1 19 11v1.5"/><path d="M5 12v1a11 11 0 0 0 .9 4.4"/><path d="M8 12.5v.5a12 12 0 0 1-1 4.8"/></svg>`,
 		home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
 		cal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>`,
+		site: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V11l7-5 7 5v10"/><path d="M9 21v-5h6v5"/><path d="M12 3v3"/></svg>`,
 		team: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>`,
 	};
 
 	// ---------------------------------------------------------------- login + page setup
 	function cookie(n) { const m = document.cookie.match("(^|;)\\s*" + n + "=([^;]*)"); return m ? decodeURIComponent(m[2]) : ""; }
 	const who = cookie("user_id");
-	if (!who || who === "Guest") { window.location.href = "/login?redirect-to=" + encodeURIComponent(APP); return; }
+	if (!who || who === "Guest") {
+		// signed out by the server (long time unused): this phone's saved sign-in logs in again by itself
+		let dev = "";
+		try { dev = localStorage.getItem("sbo-dev-token") || ""; } catch (e) { /* ignore */ }
+		const toLogin = () => { window.location.href = "/login?redirect-to=" + encodeURIComponent(APP); };
+		if (!dev || sessionStorage.getItem("sbo-dev-tried")) { toLogin(); return; }
+		try { sessionStorage.setItem("sbo-dev-tried", "1"); } catch (e) { /* ignore */ }
+		fetch("/api/method/sbi_projects.api.office_auth.login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
+			body: JSON.stringify({ token: dev }) }).then((r) => r.json()).then((j) => {
+			if (j && j.message && j.message.ok) location.reload();
+			else { try { localStorage.removeItem("sbo-dev-token"); } catch (e) { /* ignore */ } toLogin(); }
+		}).catch(toLogin);
+		return;
+	}
+	try { sessionStorage.removeItem("sbo-dev-tried"); } catch (e) { /* ignore */ }
 	document.body.classList.add("sbo-body");
 	document.title = "SBI Office";
 	[["manifest", MANIFEST], ["apple-touch-icon", APPICON], ["icon", APPICON]].forEach((x) => {
@@ -231,29 +246,23 @@
 	// ---------------------------------------------------------------- reminders (notifications)
 	function remTargets() {
 		const d = S.d || {}, o = d.office || {};
-		const rem = Number(o.reminder || 0) || 15;
+		const rem = Number(o.reminder || 0) || 10;
 		if (!d.employee || d.is_holiday || S.asEmp || new Date().getDay() === 0) return [];
 		const today = ymd(new Date()), out = [];
 		const at = (hhmm, plus) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m + (plus === undefined ? -rem : plus), 0, 0); return x; };
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) lateTimes(o, new Date()).forEach((w, i) => out.push({ key: today + "-LATE" + (i + 1), when: w, late: 1,
-			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." }));
+			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Kindly apply leave for today, or punch IN now if you are at work." }));
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
 		if (o.out_time && d.next === "OUT") out.push({ key: today + "-OUT", when: at(o.out_time), title: "Punch OUT in " + rem + " min", body: "Office ends at " + o.out_time + ". Punch OUT before you leave." });
 		return out;
 	}
 	const NATIVE = window.SBIApp && typeof window.SBIApp.schedule === "function" ? window.SBIApp : null;
 	const LATE_AFTER = 60, LATE_EVERY = 30, LATE_MAX = 16;
-	// "not punched yet – apply leave" reminders: one hour after start, then every 30 minutes until office end
+	// "not punched yet – kindly apply leave" reminder: once, when the late grace ends (e.g. 09:30)
 	function lateTimes(o, day) {
 		const [h, m] = o.in_time.split(":").map(Number);
-		const end = new Date(day); const [eh, em] = (o.out_time || "18:00").split(":").map(Number); end.setHours(eh, em, 0, 0);
-		const outL = [];
-		for (let n = 0; n < LATE_MAX; n++) {
-			const t = new Date(day); t.setHours(h, m + LATE_AFTER + LATE_EVERY * n, 0, 0);
-			if (t >= end) break;
-			outL.push(t);
-		}
-		return outL;
+		const t = new Date(day); t.setHours(h, m + (Number(o.grace) || 30), 0, 0);
+		return [t];
 	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	// app 1.2+: the phone asks the office server every few minutes and rings new reminders / attendance news itself
@@ -289,7 +298,7 @@
 				try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
 			}
 			lateTimes(o, x).forEach((w, i) => {
-				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Kindly apply leave for today, or punch IN now if you are at work."); } catch (e) { /* ignore */ }
 			});
 		}
 	}
@@ -395,12 +404,16 @@
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
 		const d = S.d || {};
-		const tabs = [["punch", "Punch", ICON.home], ["month", "My month", ICON.cal]];
+		const tabs = [["punch", "Today", ICON.home], ["month", "My month", ICON.cal]];
+		if ((d.sites || []).length) tabs.push(["site", "Site", ICON.site]);
 		if (d.is_manager) tabs.push(["team", "Team", ICON.team]);
 		return `<div class="sbo-top"><div class="sbo-logo">${d.logo ? `<img src="${esc(d.logo)}" alt="">` : "⏱"}</div>
 			<div class="sbo-brand"><b>SBI Office</b><span>Staff attendance</span></div>
 			<div class="sbo-clock"><b id="sbo-time"></b><span id="sbo-date"></span></div>
-			<a class="sbo-lite" href="/desk/lite-erp" title="Open Lite ERP">Lite ERP ›</a></div>
+			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
+			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
+				<a href="/desk/lite-erp">Open Lite ERP ›</a><a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
+				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}</div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
@@ -416,7 +429,7 @@
 	function isLateNoPunch() {
 		const d = S.d || {}, o = d.office || {};
 		if (!d.employee || d.is_holiday || d.on_leave || (d.logs || []).length || !o.in_time || S.asEmp) return false;
-		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + LATE_AFTER, 0, 0);
+		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + (Number(o.grace) || 30), 0, 0);
 		return Date.now() >= x.getTime();
 	}
 	function viewPunch() {
@@ -642,7 +655,7 @@
 	}
 	function render() {
 		if (!S.d) return;
-		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : viewPunch();
+		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : viewPunch();
 		$("#sbo").innerHTML = shell(body);
 		clock();
 		gpsPaint();
@@ -854,6 +867,33 @@
 		});
 		return faceLib;
 	}
+	// face check: tiny face landmarks + the face-recognition model (about 6 MB, downloaded once and kept by the phone)
+	let recLib = null;
+	function loadFaceRec() {
+		if (recLib) return recLib;
+		recLib = (async () => {
+			const base = await loadFaceApi();
+			if (!base) return null;
+			try {
+				await Promise.all([window.faceapi.nets.faceLandmark68TinyNet.loadFromUri(FACEMODEL), window.faceapi.nets.faceRecognitionNet.loadFromUri(FACEMODEL)]);
+				return true;
+			} catch (e) { recLib = null; return null; }
+		})();
+		return recLib;
+	}
+	// the face "fingerprint" (128 numbers) of the face in front of the camera, or null when no clear face is seen
+	async function faceDesc() {
+		const v = $("#sbo-video");
+		if (!v || !v.videoWidth || !(await loadFaceRec())) return null;
+		for (const size of [320, 416]) {
+			try {
+				const r = await window.faceapi.detectSingleFace(v, new window.faceapi.TinyFaceDetectorOptions({ inputSize: size, scoreThreshold: 0.35 })).withFaceLandmarks(true).withFaceDescriptor();
+				if (r && r.descriptor) return Array.prototype.map.call(r.descriptor, (x) => Math.round(x * 100000) / 100000);
+			} catch (e) { /* try the next size */ }
+		}
+		return null;
+	}
+	const FACE_ON = () => { const e = (S.d || {}).employee || {}; return !!e.face_check && !S.asEmp; };
 	async function faceLibrary() {
 		if (window.FaceDetector) {
 			try { return { kind: "native", fd: new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 }) }; } catch (e) { /* not on this device */ }
@@ -980,7 +1020,10 @@
 					<button class="sbo-btn" data-a="noop" id="sbo-spacer" style="visibility:hidden">.</button></div></div>`;
 		document.body.appendChild(ov);
 		$("#sbo-cam-clock").textContent = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-		setMode(e.enrolled === 0 ? "enroll" : "punch");
+		S.faceDescs = {};
+		S.faceTries = 0;
+		setMode(e.enrolled === 0 || (e.face_check && !e.face_ready && !S.asEmp) ? "enroll" : "punch");
+		if (FACE_ON()) { camMsg((e.enrolled && !e.face_ready ? "<b>Face check is new.</b> Record your face once more (3 photos). " : "") + "Preparing face check…"); loadFaceRec().then(() => { if ($("#sbo-cam")) setMode(S.mode); }); }
 		try {
 			S.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
 			$("#sbo-video").srcObject = S.stream;
@@ -1009,7 +1052,7 @@
 		$("#sbo-save-face").disabled = true;
 		camMsg("Saving your face photos…");
 		try {
-			const r = await call("enroll", { photo_front: S.faces.front, photo_left: S.faces.left, photo_right: S.faces.right });
+			const r = await call("enroll", { photo_front: S.faces.front, photo_left: S.faces.left, photo_right: S.faces.right, face_desc: JSON.stringify(S.faceDescs || {}) });
 			S.d.employee = Object.assign(S.d.employee || {}, r.employee || {}, { enrolled: 1 });
 			S.busy = false;
 			toast("Face photos saved. Now take your punch selfie.", "ok");
@@ -1025,9 +1068,18 @@
 		if (S.mode === "enroll") {
 			const step = FACE_STEPS.find((s) => !S.faces[s.k]);
 			if (!step) return;
+			let dsc = null;
+			if (FACE_ON()) {
+				S.busy = true;
+				camMsg("Reading your face…");
+				dsc = await faceDesc();
+				S.busy = false;
+				if (!dsc) { camMsg("<b>No clear face found.</b> Keep your whole face inside the circle, in good light, and tap again."); try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) { /* ignore */ } return; }
+			}
 			const ph = snapFace(step.k);
 			if (!ph) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
 			S.faces[step.k] = ph;
+			if (dsc) S.faceDescs[step.k] = dsc;
 			try { navigator.vibrate && navigator.vibrate(60); } catch (e) { /* ignore */ }
 			setMode("enroll");
 			return;
@@ -1035,6 +1087,17 @@
 		const g = gpsState();
 		if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }
 		if (!S.shot) {
+			if (FACE_ON()) {
+				S.busy = true;
+				camMsg("Checking your face…");
+				S.shotDesc = await faceDesc();
+				S.busy = false;
+				if (!S.shotDesc && S.faceTries < 2) {
+					S.faceTries++;
+					camMsg(`<b>No face found</b> (try ${S.faceTries} of 3). Look straight at the camera in good light and tap again.`);
+					return;
+				}
+			}
 			S.shot = snapPhoto();
 			if (!S.shot) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
 			$("#sbo-shot").src = S.shot; $("#sbo-shot").classList.remove("hide"); $("#sbo-video").classList.add("hide"); $("#sbo-oval").classList.add("hide");
@@ -1051,7 +1114,8 @@
 		try {
 			const next = S.d.next || "IN";
 			const r = await call("punch", { log_type: next, latitude: S.pos ? S.pos.lat : "", longitude: S.pos ? S.pos.lng : "", accuracy: S.pos ? S.pos.acc : "",
-				photo: S.shot, address: addrText(S.addr), remarks: ($("#sbo-reason-in") || {}).value || "", device: (navigator.userAgent || "").slice(0, 80) });
+				photo: S.shot, address: addrText(S.addr), remarks: ($("#sbo-reason-in") || {}).value || "", device: (navigator.userAgent || "").slice(0, 80),
+				face_desc: S.shotDesc ? JSON.stringify(S.shotDesc) : "", face_tries: S.faceTries || 0 });
 			const p = r.punched || {};
 			const shot = S.shot;
 			closeCam();
@@ -1062,6 +1126,7 @@
 			const ok = document.createElement("div");
 			ok.className = "sbo-done " + (p.log_type === "OUT" ? "out" : "");
 			ok.innerHTML = `${shot ? `<img src="${shot}" alt="">` : `<div class="tick">✓</div>`}<b>Punched ${esc(p.log_type)} at ${esc(p.time)}</b>
+				${p.face === "Matched" ? `<div>✅ Face matched</div>` : /allowed/.test(p.face || "") ? `<div>⚠️ Face not matched – marked for HR</div>` : ""}
 				<div>${p.late ? "Late by " + p.late + " min" : p.early ? "Leaving " + p.early + " min early" : p.log_type === "IN" ? "Have a good day!" : "Thank you – see you tomorrow!"}</div>
 				${S.addr ? `<div>📍 ${esc(addrText(S.addr))}</div>` : ""}
 				${p.within === 0 ? `<div>Marked outside the office (${km(p.distance)} away)</div>` : p.distance ? `<div>${km(p.distance)} from office</div>` : ""}`;
@@ -1072,9 +1137,169 @@
 		} catch (e) {
 			S.busy = false;
 			if (sh) sh.disabled = false;
-			camMsg(esc(e.message || "Could not save. Check the internet and try again."));
+			const m = String(e.message || "");
+			if (/FACE_(MISMATCH|NOFACE)/.test(m)) {
+				S.faceTries = (S.faceTries || 0) + 1;
+				showLive();
+				gpsPaint();
+				try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (x) { /* ignore */ }
+				camMsg(`<b>${esc(m.replace(/^.*FACE_(MISMATCH|NOFACE):\s*/, ""))}</b><br>Try ${Math.min(S.faceTries, 3)} of 3.` +
+					(S.faceTries >= 3 ? " The next punch will be saved and <b>marked for HR to check</b>." : ""));
+				return;
+			}
+			camMsg(esc(m || "Could not save. Check the internet and try again."));
 		}
 	}
+	// ---------------------------------------------------------------- SITE: one app for the site in-charge (labour, expenses, material, requests)
+	const SITE_TOOLS = [
+		{ k: "labour", ic: "👷", t: "Labour attendance", d: "Face punch for labour, enrol new labour, roster", url: (p) => "/sbi_site?project=" + encodeURIComponent(p) },
+		{ k: "exp", ic: "🚜", t: "Expenses & equipment", d: "Equipment rent / hire, diesel, subcontract, transport", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "exp" },
+		{ k: "prg", ic: "📈", t: "Work progress", d: "Today's work done against the stage", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "prg" },
+		{ k: "mat", ic: "📦", t: "Material issue", d: "Issue material from the site store", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "mat" },
+		{ k: "rcv", ic: "🚚", t: "Receive material", d: "Goods that came against a purchase order", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "rcv" },
+		{ k: "ver", ic: "✍️", t: "Customer sign-off", d: "Work verified and signed by the customer", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "ver" },
+		{ k: "day", ic: "🧾", t: "Today at site", d: "Site cash, expenses and entries of today", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "day" },
+	];
+	function curSite() {
+		const sites = (S.d || {}).sites || [];
+		if (!sites.length) return null;
+		let k = S.site;
+		if (!k) { try { k = localStorage.getItem("sbo-site") || ""; } catch (e) { /* ignore */ } }
+		return sites.find((x) => x.name === k) || sites.find((x) => x.mine) || sites[0];
+	}
+	function viewSite() {
+		const sites = (S.d || {}).sites || [];
+		if (!sites.length) return `<div class="sbo-card"><h3>Site</h3><div class="sbo-mut">No site is assigned to you. When you are made site in-charge of a project, the site tools appear here.</div></div>`;
+		const s = curSite();
+		let h = `<div class="sbo-card sbo-site-head"><div class="sbo-site-ic">🏗</div><div style="flex:1;min-width:0"><div class="sbo-mut">Site</div>
+			${sites.length > 1 ? `<select id="sbo-site" data-a="site">${sites.map((x) => `<option value="${esc(x.name)}" ${x.name === s.name ? "selected" : ""}>${esc(x.project_name || x.name)}${x.mine ? " · you are in-charge" : ""}</option>`).join("")}</select>`
+				: `<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>`}
+			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div></div>`;
+		h += `<div class="sbo-tools">${SITE_TOOLS.map((t) => `<a class="sbo-tool" data-a="site-open" data-k="${t.k}"><span class="ic">${t.ic}</span><b>${esc(t.t)}</b><span class="sbo-mut">${esc(t.d)}</span></a>`).join("")}
+			<a class="sbo-tool hot" data-a="mr-new"><span class="ic">📝</span><b>Request material / equipment</b><span class="sbo-mut">Goes to purchase for RFQ and PO</span></a></div>`;
+		const R = S.reqs;
+		h += `<div class="sbo-card"><h3>📝 My requests <span class="sbo-mut"><a data-a="mr-reload">refresh</a></span></h3>`;
+		if (!R) { if (!S.reqBusy) { S.reqBusy = 1; call("mr_list").then((r) => { S.reqs = r.requests || []; S.reqBusy = 0; if (S.tab === "site") render(); }).catch(() => { S.reqBusy = 0; }); } h += `<div class="sbo-mut">Loading…</div>`; }
+		else if (!R.length) h += `<div class="sbo-mut">No requests yet. Tap <b>Request material / equipment</b> above.</div>`;
+		else h += `<ul class="sbo-req">${R.map((r) => `<li><div><b>${esc(r.name)}</b> <span class="sbo-pill ${/Ordered|Received/.test(r.status) ? "g" : /Cancel|Stopped/.test(r.status) ? "r" : "a"}">${esc(mrStatus(r))}</span></div>
+			<div class="sbo-mut">${esc(r.items || "")}</div><div class="sbo-mut">Asked ${esc(dmy(String(r.transaction_date)))} · needed by ${esc(dmy(String(r.schedule_date)))}</div></li>`).join("")}</ul>`;
+		return h + `</div>`;
+	}
+	function mrStatus(r) {
+		const p = Number(r.per_ordered || 0);
+		if (r.status === "Pending" && p > 0) return "Partly ordered";
+		if (r.status === "Pending") return "With purchase";
+		return r.status || "";
+	}
+	// a site page (labour app / site ops) opened inside SBI Office, with our own top bar
+	function siteOpen(k) {
+		const s = curSite(), t = SITE_TOOLS.find((x) => x.k === k);
+		if (!s || !t) return;
+		const ov = document.createElement("div");
+		ov.className = "sbo-frame";
+		ov.innerHTML = `<div class="sbo-frame-top"><button data-a="frame-close" aria-label="Back">‹</button><div><b>${esc(t.t)}</b><span>${esc(s.project_name || s.name)}</span></div></div>
+			<div class="sbo-frame-load"><div class="sbo-spin"></div></div>
+			<iframe src="${t.url(s.name)}" allow="camera; geolocation; microphone" title="${esc(t.t)}"></iframe>`;
+		document.body.appendChild(ov);
+		document.body.classList.add("sbo-noscroll");
+		const fr = ov.querySelector("iframe");
+		fr.addEventListener("load", () => {
+			ov.querySelector(".sbo-frame-load").remove();
+			try {
+				const doc = fr.contentDocument;
+				// the site page's own header is replaced by ours; open the asked tab
+				const st = doc.createElement("style");
+				st.textContent = "header,.topbar,.hdr,.app-header{display:none!important} body{padding-top:0!important}";
+				doc.head.appendChild(st);
+				if (t.tab) { const b = doc.querySelector('[data-t="' + t.tab + '"]'); if (b) b.click(); else setTimeout(() => { const b2 = doc.querySelector('[data-t="' + t.tab + '"]'); if (b2) b2.click(); }, 800); }
+			} catch (e) { /* different page: leave it as it is */ }
+		});
+	}
+	function frameClose() {
+		const f = document.querySelector(".sbo-frame");
+		if (f) f.remove();
+		document.body.classList.remove("sbo-noscroll");
+		if (S.tab === "site") { S.reqs = null; render(); }
+	}
+	// ---- request material / equipment from the site: becomes a Material Request; purchase makes the RFQ / PO
+	function mrForm() {
+		const s = curSite();
+		if (!s) return;
+		S.mr = { rows: [{ item_code: "", item_name: "", uom: "", qty: "", remarks: "" }], kind: "Material" };
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-mr";
+		const d3 = new Date(); d3.setDate(d3.getDate() + 3);
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Request for ${esc(s.project_name || s.name)}</b><button data-a="mr-close" aria-label="Close">✕</button></div>
+			<div class="sbo-seg" id="sbo-mr-kind">${["Material", "Equipment hire", "Service / labour"].map((k, i) => `<a data-a="mr-kind" data-k="${k}" class="${i ? "" : "on"}">${k}</a>`).join("")}</div>
+			<label class="sbo-lbl">Needed by<input type="date" id="sbo-mr-date" value="${ymd(d3)}" min="${ymd(new Date())}"></label>
+			<div id="sbo-mr-rows"></div>
+			<button class="sbo-btn sm" data-a="mr-add">＋ Add another item</button>
+			<label class="sbo-lbl">Note for purchase (optional)<textarea id="sbo-mr-note" rows="2" placeholder="e.g. JCB for 2 days for excavation, 20 bags OPC 53"></textarea></label>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="mr-send">Send to purchase</button></div></div>`;
+		document.body.appendChild(ov);
+		mrRows();
+	}
+	function mrRows() {
+		const box = $("#sbo-mr-rows");
+		if (!box) return;
+		box.innerHTML = S.mr.rows.map((r, i) => `<div class="sbo-mrrow" data-i="${i}">
+			<div class="sbo-mr-item"><input class="mr-q" data-i="${i}" placeholder="Search item (cement, steel, JCB…)" value="${esc(r.item_name || "")}" autocomplete="off">
+				<div class="sbo-sug hide" id="sbo-sug-${i}"></div></div>
+			<div class="sbo-mr-qty"><input class="mr-qty" data-i="${i}" type="number" min="0" step="any" placeholder="Qty" value="${esc(r.qty)}"><span>${esc(r.uom || "")}</span></div>
+			<input class="mr-rem" data-i="${i}" placeholder="Size / spec / note" value="${esc(r.remarks)}">
+			${S.mr.rows.length > 1 ? `<a class="sbo-x" data-a="mr-del" data-i="${i}">✕</a>` : ""}</div>`).join("");
+	}
+	async function mrSearch(i, q) {
+		const box = $("#sbo-sug-" + i);
+		if (!box) return;
+		if (!q || q.length < 2) { box.classList.add("hide"); return; }
+		S.mrQ = q;
+		const r = await call("mr_items", { q: q }).catch(() => ({ items: [] }));
+		if (S.mrQ !== q) return;
+		const it = r.items || [];
+		box.innerHTML = it.length ? it.map((x) => `<a data-a="mr-pick" data-i="${i}" data-c="${esc(x.name)}" data-n="${esc(x.item_name)}" data-u="${esc(x.uom)}"><b>${esc(x.item_name)}</b><span>${esc(x.name)} · ${esc(x.uom)}</span></a>`).join("")
+			: `<div class="sbo-mut" style="padding:8px">No item found. Type another word, or ask purchase to add the item.</div>`;
+		box.classList.remove("hide");
+	}
+	async function mrSend(btn) {
+		const rows = S.mr.rows.filter((r) => r.item_code && Number(r.qty) > 0);
+		if (!rows.length) { toast("Pick an item from the list and give the quantity.", "warn"); return; }
+		if (rows.length < S.mr.rows.filter((r) => r.item_name || r.qty).length) { toast("Each line needs an item picked from the list and a quantity.", "warn"); return; }
+		btn.disabled = true;
+		try {
+			const r = await call("mr_create", { project: curSite().name, schedule_date: $("#sbo-mr-date").value, kind: S.mr.kind, remarks: $("#sbo-mr-note").value,
+				items: JSON.stringify(rows.map((x) => ({ item_code: x.item_code, qty: x.qty, remarks: x.remarks }))) });
+			S.reqs = r.requests || null;
+			const o = $("#sbo-mr"); if (o) o.remove();
+			toast("Request " + r.mr + " sent to purchase.", "ok");
+			render();
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
+	}
+
+	// ---------------------------------------------------------------- stay signed in on this phone until Logout
+	const DEV_KEY = "sbo-dev-token";
+	async function deviceRegister() {
+		try {
+			if (localStorage.getItem(DEV_KEY)) return;
+			const r = await fetch("/api/method/sbi_projects.api.office_auth.register", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", Accept: "application/json", "X-Frappe-CSRF-Token": await token() },
+				body: JSON.stringify({ device: (NATIVE ? "SBI Office app " + APP_VER : "") + " " + (navigator.userAgent || "").slice(0, 100) }) }).then((x) => x.json()).catch(() => ({}));
+			if (r && r.message && r.message.token) localStorage.setItem(DEV_KEY, r.message.token);
+		} catch (e) { /* the server update is not there yet: the normal login still works */ }
+	}
+	async function logout() {
+		if (!window.confirm("Log out of SBI Office on this phone? You will need your user id and password again.")) return;
+		try {
+			const tk = localStorage.getItem(DEV_KEY);
+			if (tk) await fetch("/api/method/sbi_projects.api.office_auth.forget", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", Accept: "application/json", "X-Frappe-CSRF-Token": await token() }, body: JSON.stringify({ token: tk }) }).catch(() => {});
+			localStorage.removeItem(DEV_KEY);
+		} catch (e) { /* ignore */ }
+		try { await fetch("/api/method/logout", { method: "POST", credentials: "same-origin", headers: { "X-Frappe-CSRF-Token": await token() } }); } catch (e) { /* ignore */ }
+		location.href = "/login?redirect-to=" + encodeURIComponent(APP);
+	}
+
 	async function loadMonth() {
 		S.month = null;
 		render();
@@ -1124,6 +1349,7 @@
 		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
+		deviceRegister();
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";
 		render();
 		remTick();
@@ -1144,6 +1370,9 @@
 			await loadReport();
 			const c = [...document.querySelectorAll(".sbo-card h3")].find((x) => /Attendance report/.test(x.textContent));
 			if (c) c.scrollIntoView({ behavior: "smooth", block: "start" });
+		} else if (h === "leave" && S.d.employee) {
+			try { sessionStorage.setItem("sbi_lite_go", "me-leave"); } catch (e) { /* ignore */ }
+			location.href = "/desk/lite-erp";
 		} else if (h === "punch" && S.d.employee) {
 			S.tab = "punch";
 			render();
@@ -1167,11 +1396,47 @@
 		S.d.alerts = [];
 	}
 
+	function mrRead() {
+		document.querySelectorAll("#sbo-mr-rows .sbo-mrrow").forEach((row) => {
+			const r = S.mr.rows[Number(row.dataset.i)];
+			if (!r) return;
+			const nm = row.querySelector(".mr-q").value;
+			if (nm !== r.item_name) { r.item_name = nm; r.item_code = ""; r.uom = ""; }
+			r.qty = row.querySelector(".mr-qty").value;
+			r.remarks = row.querySelector(".mr-rem").value;
+		});
+	}
+	document.addEventListener("input", (ev) => {
+		const t = ev.target;
+		if (t.classList && t.classList.contains("mr-q")) {
+			const i = Number(t.dataset.i), r = S.mr.rows[i];
+			if (r) { r.item_code = ""; r.uom = ""; r.item_name = t.value; }
+			clearTimeout(S.mrT);
+			S.mrT = setTimeout(() => mrSearch(i, t.value.trim()), 250);
+		}
+	});
+	document.addEventListener("change", (ev) => {
+		if (ev.target.id === "sbo-site") { S.site = ev.target.value; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); }
+	});
 	document.addEventListener("click", async (ev) => {
+		const mn = $("#sbo-menu");
+		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
-		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check")) return;
+		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet")) return;
 		const a = el.dataset.a;
-		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); }
+		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
+		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
+		else if (a === "logout") logout();
+		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "frame-close") frameClose();
+		else if (a === "mr-new") mrForm();
+		else if (a === "mr-close") { const o = $("#sbo-mr"); if (o) o.remove(); }
+		else if (a === "mr-reload") { S.reqs = null; render(); }
+		else if (a === "mr-kind") { S.mr.kind = el.dataset.k; document.querySelectorAll("#sbo-mr-kind a").forEach((x) => x.classList.toggle("on", x === el)); }
+		else if (a === "mr-add") { mrRead(); S.mr.rows.push({ item_code: "", item_name: "", uom: "", qty: "", remarks: "" }); mrRows(); }
+		else if (a === "mr-del") { mrRead(); S.mr.rows.splice(Number(el.dataset.i), 1); mrRows(); }
+		else if (a === "mr-pick") { mrRead(); const r = S.mr.rows[Number(el.dataset.i)]; r.item_code = el.dataset.c; r.item_name = el.dataset.n; r.uom = el.dataset.u; mrRows(); const qn = document.querySelector('.mr-qty[data-i="' + el.dataset.i + '"]'); if (qn) qn.focus(); }
+		else if (a === "mr-send") { mrRead(); mrSend(el); }
 		else if (a === "open") {
 			const g = gpsState();
 			if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }

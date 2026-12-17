@@ -39,7 +39,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -732,6 +732,12 @@ if act == "hr":
             o["last_out"] = str(r.last_out or "")[11:16] if (r.last_out and (not r.first_in or r.last_out > r.first_in)) else ""
             o["last_type"] = r.last_type
             o["max_dist"] = r.max_dist
+    # punches where the face did not match the saved photos (allowed after 3 tries): HR checks these
+    if frappe.db.exists("DocType", "Employee Checkin") and frappe.get_meta("Employee Checkin").has_field("sbi_face_match"):
+        for x in sql("""select employee, count(*) n from `tabEmployee Checkin` where date(time) between %(f)s and %(t)s
+                and sbi_face_match like '%%allowed%%' group by employee""", pf, as_dict=1):
+            if office.get(x.employee):
+                office[x.employee]["face_bad"] = int(x.n)
     rows = []
     for s in staff:
         o = office.get(s.name)
@@ -2765,6 +2771,41 @@ if act == "ms_bill":
         else:
             insert_free_name(inv)
         out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
+    done = True
+
+# ================================================================== PURCHASE: site requests (from SBI Office) -> RFQ -> supplier quotations -> PO
+if act == "site_requests":
+    show = fd.get("show") or "open"
+    cond = " and mr.status in ('Pending', 'Partially Ordered')" if show == "open" else ""
+    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, ifnull(mr.project, '') project, mr.owner,
+        (select full_name from `tabUser` u where u.name = mr.owner) by_name
+        from `tabMaterial Request` mr where mr.docstatus=1 and mr.material_request_type='Purchase'""" + cond +
+        (" and mr.company=%(c)s" if company else "") + " order by mr.schedule_date, mr.creation desc limit 200", pf, as_dict=1)
+    names = [r.name for r in rows]
+    items = {}
+    rfqs = {}
+    sqs = {}
+    pos = {}
+    if names:
+        for it in sql("""select parent, item_code, item_name, qty, uom, ordered_qty, ifnull(description, '') description from `tabMaterial Request Item`
+                where parent in %(n)s order by parent, idx""", {"n": tuple(names)}, as_dict=1):
+            items.setdefault(it.parent, []).append(it)
+        for x in sql("""select distinct i.material_request mr, r.name, r.docstatus, r.status from `tabRequest for Quotation Item` i
+                join `tabRequest for Quotation` r on r.name=i.parent where i.material_request in %(n)s and r.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            rfqs.setdefault(x.mr, []).append({"name": x.name, "docstatus": x.docstatus, "status": x.status})
+        for x in sql("""select distinct i.material_request mr, q.name, q.supplier, q.grand_total, q.docstatus from `tabSupplier Quotation Item` i
+                join `tabSupplier Quotation` q on q.name=i.parent where i.material_request in %(n)s and q.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            sqs.setdefault(x.mr, []).append({"name": x.name, "supplier": x.supplier, "total": x.grand_total, "docstatus": x.docstatus})
+        for x in sql("""select distinct i.material_request mr, p.name, p.supplier, p.grand_total, p.docstatus from `tabPurchase Order Item` i
+                join `tabPurchase Order` p on p.name=i.parent where i.material_request in %(n)s and p.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            pos.setdefault(x.mr, []).append({"name": x.name, "supplier": x.supplier, "total": x.grand_total, "docstatus": x.docstatus})
+    for r in rows:
+        r["items"] = items.get(r.name, [])
+        r["rfqs"] = rfqs.get(r.name, [])
+        r["sqs"] = sqs.get(r.name, [])
+        r["pos"] = pos.get(r.name, [])
+        r["project_name"] = frappe.db.get_value("Project", r.project, "project_name") if r.project else ""
+    out = {"rows": rows}
     done = True
 
 # ================================================================== NEW PROJECT (Lite ERP form): ID, customer + GST, addresses, site GPS, budget

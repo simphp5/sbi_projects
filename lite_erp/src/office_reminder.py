@@ -1,22 +1,22 @@
 # SBI Office - punch reminders. Runs every 5 minutes (Scheduler Event, cron */5 * * * *).
 # Sends a bell notification (and the user's notification e-mail) N minutes before office start / end
 # to staff who have not punched IN yet, or who are still punched IN near the end of the day.
-def_val = {"in": "", "out": "", "rem": 15, "name": "the office"}
+def_val = {"in": "", "out": "", "rem": 10, "grace": 30, "name": "the office"}
 hm = frappe.get_meta("HR Settings")
-for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem", "sbi_reminder_minutes"], ["name", "sbi_office_name"]]:
+for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem", "sbi_reminder_minutes"], ["grace", "sbi_late_grace"], ["name", "sbi_office_name"]]:
     if hm.has_field(pair[1]):
         v = frappe.db.get_single_value("HR Settings", pair[1])
         if v not in (None, ""):
             def_val[pair[0]] = v
-# reminders are on by default (15 minutes before) for everyone
-rem = frappe.utils.cint(def_val["rem"]) or 15
+# reminders are on by default (10 minutes before office start and end) for everyone
+rem = frappe.utils.cint(def_val["rem"]) or 10
 now = frappe.utils.now_datetime()
 today = frappe.utils.nowdate()
 jobs = []
-# LATE: from one hour after office start, every 30 minutes until office end, staff who have not punched IN
-# (and have not applied leave / an attendance request) are asked to punch or apply leave
-LATE_AFTER = 60
-LATE_EVERY = 30
+# LATE: once, when the late grace ends (office start + grace, e.g. 09:30), staff who have not punched IN
+# (and have not applied leave / an attendance request) are asked to apply leave for today
+LATE_AFTER = frappe.utils.cint(def_val["grace"]) or 30
+LATE_EVERY = 0
 def_hhmm = {}
 for k in ["in", "out"]:
     tp = str(def_val[k] or "").split(":")
@@ -33,7 +33,7 @@ if frappe.utils.getdate(today).weekday() != 6:
     if def_hhmm["in"]:
         start = frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00")
         end = frappe.utils.get_datetime(today + " " + (def_hhmm["out"] or "18:00") + ":00")
-        for n in range(0, 16):
+        for n in range(0, 1):
             t = frappe.utils.add_to_date(start, minutes=LATE_AFTER + LATE_EVERY * n)
             if t >= end:
                 break
@@ -64,7 +64,7 @@ for job in jobs:
                 and %s between from_date and to_date limit 1""", (e.name, today)):
             continue
         if lt == "LATE":
-            subj = "Not punched IN yet (" + at_txt + "). Office started at " + hhmm + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."
+            subj = "You have not punched IN today (office started at " + hhmm + "). Kindly apply leave for today in SBI Office, or punch IN now if you are at work."
         elif lt == "IN":
             subj = "Punch IN reminder: office starts at " + hhmm + ". Open SBI Office and punch IN."
         else:
@@ -72,7 +72,7 @@ for job in jobs:
         if frappe.db.exists("Notification Log", {"for_user": e.user_id, "subject": subj, "creation": [">=", today + " 00:00:00"]}):
             continue
         frappe.get_doc({"doctype": "Notification Log", "for_user": e.user_id, "from_user": "Administrator", "type": "Alert",
-            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#punch'>Open SBI Office</a>"}).insert(ignore_permissions=True)
+            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#" + ("leave" if lt == "LATE" else "punch") + "'>Open SBI Office</a>"}).insert(ignore_permissions=True)
         sent = sent + 1
     frappe.db.commit()
 
@@ -118,9 +118,15 @@ for sj in sum_jobs:
             ("Not punched: " + ", ".join(absent) + ". " if absent else "") + ("Leave applied: " + ", ".join(leave) + "." if leave else ""))
     else:
         key = "Today's attendance:"
+        # the day's orders with values (submitted today)
+        po = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabPurchase Order` where docstatus=1 and transaction_date=%s""", today)[0]
+        so = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabSales Order` where docstatus=1 and transaction_date=%s""", today)[0]
+        si = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabSales Invoice` where docstatus=1 and posting_date=%s""", today)[0]
         subj = (key + " Present " + str(len(present)) + ", Absent " + str(len(absent)) + ", Leave " + str(len(leave)) + " (of " + str(len(work)) + "). " +
             ("Absent: " + ", ".join(absent) + ". " if absent else "") + ("Leave: " + ", ".join(leave) + ". " if leave else "") +
-            ("Not punched OUT yet: " + ", ".join(still) + "." if still else ""))
+            ("Not punched OUT yet: " + ", ".join(still) + ". " if still else "") +
+            "Orders today: PO " + str(po[0]) + " (Rs " + frappe.utils.fmt_money(po[1], precision=0) + "), SO " + str(so[0]) + " (Rs " + frappe.utils.fmt_money(so[1], precision=0) +
+            "), invoices " + str(si[0]) + " (Rs " + frappe.utils.fmt_money(si[1], precision=0) + ").")
     subj = subj.strip()
     to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent = u.name and r.parenttype = 'User'
         where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest') and r.role in %s""", (tuple(sj[2]),))

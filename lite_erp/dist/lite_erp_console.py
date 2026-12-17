@@ -65,7 +65,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -758,6 +758,12 @@ if act == "hr":
             o["last_out"] = str(r.last_out or "")[11:16] if (r.last_out and (not r.first_in or r.last_out > r.first_in)) else ""
             o["last_type"] = r.last_type
             o["max_dist"] = r.max_dist
+    # punches where the face did not match the saved photos (allowed after 3 tries): HR checks these
+    if frappe.db.exists("DocType", "Employee Checkin") and frappe.get_meta("Employee Checkin").has_field("sbi_face_match"):
+        for x in sql("""select employee, count(*) n from `tabEmployee Checkin` where date(time) between %(f)s and %(t)s
+                and sbi_face_match like '%%allowed%%' group by employee""", pf, as_dict=1):
+            if office.get(x.employee):
+                office[x.employee]["face_bad"] = int(x.n)
     rows = []
     for s in staff:
         o = office.get(s.name)
@@ -2791,6 +2797,41 @@ if act == "ms_bill":
         else:
             insert_free_name(inv)
         out = {"name": inv.name, "doctype": INV_DT, "stages": len(terms)}
+    done = True
+
+# ================================================================== PURCHASE: site requests (from SBI Office) -> RFQ -> supplier quotations -> PO
+if act == "site_requests":
+    show = fd.get("show") or "open"
+    cond = " and mr.status in ('Pending', 'Partially Ordered')" if show == "open" else ""
+    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, ifnull(mr.project, '') project, mr.owner,
+        (select full_name from `tabUser` u where u.name = mr.owner) by_name
+        from `tabMaterial Request` mr where mr.docstatus=1 and mr.material_request_type='Purchase'""" + cond +
+        (" and mr.company=%(c)s" if company else "") + " order by mr.schedule_date, mr.creation desc limit 200", pf, as_dict=1)
+    names = [r.name for r in rows]
+    items = {}
+    rfqs = {}
+    sqs = {}
+    pos = {}
+    if names:
+        for it in sql("""select parent, item_code, item_name, qty, uom, ordered_qty, ifnull(description, '') description from `tabMaterial Request Item`
+                where parent in %(n)s order by parent, idx""", {"n": tuple(names)}, as_dict=1):
+            items.setdefault(it.parent, []).append(it)
+        for x in sql("""select distinct i.material_request mr, r.name, r.docstatus, r.status from `tabRequest for Quotation Item` i
+                join `tabRequest for Quotation` r on r.name=i.parent where i.material_request in %(n)s and r.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            rfqs.setdefault(x.mr, []).append({"name": x.name, "docstatus": x.docstatus, "status": x.status})
+        for x in sql("""select distinct i.material_request mr, q.name, q.supplier, q.grand_total, q.docstatus from `tabSupplier Quotation Item` i
+                join `tabSupplier Quotation` q on q.name=i.parent where i.material_request in %(n)s and q.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            sqs.setdefault(x.mr, []).append({"name": x.name, "supplier": x.supplier, "total": x.grand_total, "docstatus": x.docstatus})
+        for x in sql("""select distinct i.material_request mr, p.name, p.supplier, p.grand_total, p.docstatus from `tabPurchase Order Item` i
+                join `tabPurchase Order` p on p.name=i.parent where i.material_request in %(n)s and p.docstatus < 2""", {"n": tuple(names)}, as_dict=1):
+            pos.setdefault(x.mr, []).append({"name": x.name, "supplier": x.supplier, "total": x.grand_total, "docstatus": x.docstatus})
+    for r in rows:
+        r["items"] = items.get(r.name, [])
+        r["rfqs"] = rfqs.get(r.name, [])
+        r["sqs"] = sqs.get(r.name, [])
+        r["pos"] = pos.get(r.name, [])
+        r["project_name"] = frappe.db.get_value("Project", r.project, "project_name") if r.project else ""
+    out = {"rows": rows}
     done = True
 
 # ================================================================== NEW PROJECT (Lite ERP form): ID, customer + GST, addresses, site GPS, budget
@@ -5168,7 +5209,11 @@ table.fmt th { background: #e8f0fe; }
 .pnew .pn-msopt input, .pnew .chk input { width: auto; }
 .warn.nolog { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
 .pill.click { cursor: pointer; }
-.pill.click:hover { filter: brightness(.95); text-decoration: underline; }'''
+.pill.click:hover { filter: brightness(.95); text-decoration: underline; }
+/* purchase: site requests */
+.card.srq { cursor: default; margin-bottom: 12px; }
+.srq-h { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -5332,6 +5377,10 @@ const MENUS = [
 		["receive", "Receive payment", ""],
 	] },
 	{ id: "purchase", label: "Purchase", items: [
+		["site-req", "Site requests → RFQ → PO", "Material / equipment asked from sites in SBI Office"],
+		["list:Request for Quotation", "All RFQs", "Quotation requests sent to suppliers"],
+		["list:Supplier Quotation", "Supplier quotations", "Rates received from suppliers"],
+		["report:Supplier Quotation Comparison", "Compare quotations", "Supplier rates side by side"],
 		["po-bill", "Purchase orders \u2192 invoice", "Order \u2192 supplier invoice \u2192 pay / journal \u2192 Tally"],
 		["po-new", "New purchase order", "Sl, description, area, unit, cost"],
 		["list:Purchase Order", "All purchase orders", ""],
@@ -6001,6 +6050,7 @@ function go(key, menuId) {
 		"bank-accounts": () => viewBankAccounts("overview"),
 		"bank-acc-new": () => viewBankAccForm(null),
 		"project-new": () => viewProjectNew(),
+		"site-req": () => viewSiteRequests(),
 		"bank-noinv": viewBankNoInv,
 		hr: () => viewHr(),
 		projects: viewProjects,
@@ -8031,7 +8081,8 @@ async function viewHr(day) {
 				${one ? `<td>${esc(o.first_in || "–")}${o.late ? ` <span class="pill orange">late</span>` : ""}</td><td>${esc(o.last_out || "–")}</td><td>${status}</td>`
 					: `<td class="r"><b>${o.days || 0}</b></td><td class="r">${o.full || 0}</td><td class="r">${o.half || 0}</td><td class="r ${o.late ? "neg" : ""}">${o.late || 0}</td><td class="r ${o.no_out ? "neg" : ""}">${o.no_out || 0}</td>`}
 				<td class="r">${o.hours ? Number(o.hours).toFixed(2) : "–"}</td>
-				<td>${o.outside ? `<span class="pill red">${o.outside} outside</span>` : o.punches ? `<span class="pill green">inside</span>` : ""} <span class="muted">${kmTxt(o.max_dist)}</span></td></tr>`;
+				<td>${o.outside ? `<span class="pill red">${o.outside} outside</span>` : o.punches ? `<span class="pill green">inside</span>` : ""} <span class="muted">${kmTxt(o.max_dist)}</span>
+					${o.face_bad ? ` <span class="pill red" title="Punch selfie did not match the saved face photos – allowed after 3 tries. Click the name to see the photos.">face not matched ×${o.face_bad}</span>` : ""}</td></tr>`;
 		});
 		h += `</tbody></table>`;
 	}
@@ -10066,6 +10117,45 @@ async function viewBankNoInv() {
 }
 
 
+// ------------------------------------------------------------------ PURCHASE: site requests → RFQ → supplier quotations → PO
+async function viewSiteRequests(show) {
+	show = show || S.srShow || "open";
+	S.srShow = show;
+	S.here = () => viewSiteRequests(show);
+	setMenu("purchase");
+	crumbs([["Purchase", null], ["Site requests", null]], `<a data-act="go" data-go="list:Material Request">All material requests ↗</a>`);
+	loading();
+	const d = await call("site_requests", { show: show });
+	const rows = d.rows || [];
+	const today = frappe.datetime.get_today();
+	const back = [["Purchase", null], ["Site requests", () => viewSiteRequests()]];
+	S.srBack = back;
+	let h = `<h2 class="t">Site requests <span class="muted small">material and equipment asked from sites</span></h2>
+		<div class="sub">Site in-charges ask in the SBI Office app. Send an <b>RFQ</b> to suppliers, enter their <b>quotations</b>, compare, then make the <b>PO</b> — or make the PO straight away.</div>
+		<div class="bar"><div class="seg">${[["open", "To buy"], ["all", "All"]].map((x) => `<a class="${show === x[0] ? "on" : ""}" data-act="sr-show" data-s="${x[0]}">${x[1]}</a>`).join("")}</div></div>`;
+	if (!rows.length) h += `<div class="hint">${show === "open" ? "No open requests from sites." : "No requests yet."}</div>`;
+	rows.forEach((r) => {
+		const late = r.schedule_date < today && /Pending|Partially/.test(r.status);
+		const step = r.pos.length ? "PO made" : r.sqs.length ? "Quotations in" : r.rfqs.length ? "RFQ sent" : "New";
+		h += `<div class="card srq"><div class="srq-h"><div><b>${esc(r.name)}</b> <span class="pill ${step === "New" ? "orange" : step === "PO made" ? "green" : ""}">${step}</span>
+				<span class="pill">${esc(r.status)}${Number(r.per_ordered) > 0 && Number(r.per_ordered) < 100 ? " " + Math.round(r.per_ordered) + "%" : ""}</span></div>
+			<div class="muted small">${esc(r.project_name || r.project || "")}${r.project ? " · " + esc(r.project) : ""} · by ${esc(r.by_name || r.owner)} on ${dt(r.transaction_date)} ·
+				needed by <b class="${late ? "neg" : ""}">${dt(r.schedule_date)}</b>${late ? " (late)" : ""}</div></div>
+			<table class="olt"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Ordered</th></tr></thead><tbody>
+			${r.items.map((i) => `<tr><td>${esc(i.item_name || i.item_code)}${i.description && i.description !== i.item_name ? `<div class="muted small">${esc(String(i.description).replace(/<[^>]+>/g, "").slice(0, 160))}</div>` : ""}</td>
+				<td class="r">${Number(i.qty)} ${esc(i.uom || "")}</td><td class="r">${Number(i.ordered_qty || 0)}</td></tr>`).join("")}</tbody></table>
+			<div class="srq-docs">${r.rfqs.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Request for Quotation" data-name="${esc(x.name)}">RFQ ${esc(x.name)}${x.docstatus ? "" : " (draft)"}</a>`).join("")}
+				${r.sqs.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Supplier Quotation" data-name="${esc(x.name)}">${esc(x.supplier)} · ${money(x.total)}${x.docstatus ? "" : " (draft)"}</a>`).join("")}
+				${r.pos.map((x) => `<a class="hpill" data-act="sr-open" data-dt="Purchase Order" data-name="${esc(x.name)}">PO ${esc(x.name)} · ${esc(x.supplier)} · ${money(x.total)}</a>`).join("")}</div>
+			${/Pending|Partially/.test(r.status) ? `<div class="bar">
+				<button class="btn sm ${r.rfqs.length ? "" : "pri"}" data-act="sr-make" data-k="rfq" data-n="${esc(r.name)}">${r.rfqs.length ? "Another RFQ" : "Make RFQ to suppliers"}</button>
+				<button class="btn sm" data-act="sr-make" data-k="sq" data-n="${esc(r.name)}">Enter a supplier quotation</button>
+				${r.sqs.length > 1 ? `<button class="btn sm" data-act="go" data-go="report:Supplier Quotation Comparison">Compare quotations</button>` : ""}
+				<button class="btn sm ${r.sqs.length ? "pri" : ""}" data-act="sr-make" data-k="po" data-n="${esc(r.name)}">Make PO</button></div>` : ""}</div>`;
+	});
+	showView(h);
+}
+
 // ------------------------------------------------------------------ NEW PROJECT: ID, customer + GST, addresses, site GPS, cost centre and budget
 async function viewProjectNew(from) {
 	S.here = () => viewProjectNew(from);
@@ -11073,6 +11163,14 @@ R.addEventListener("click", async (e) => {
 	else if (a === "bu-save") buSave(el);
 	else if (a === "bu-sample") downloadSample(el.dataset.acc);
 	else if (a === "bu-format") downloadFormat();
+	else if (a === "sr-show") viewSiteRequests(el.dataset.s);
+	else if (a === "sr-open") frameForm(el.dataset.dt, el.dataset.name, S.srBack || []);
+	else if (a === "sr-make") {
+		const m = { rfq: ["erpnext.stock.doctype.material_request.material_request.make_request_for_quotation", "RFQ"],
+			sq: ["erpnext.stock.doctype.material_request.material_request.make_supplier_quotation", "Supplier Quotation"],
+			po: ["erpnext.stock.doctype.material_request.material_request.make_purchase_order", "Purchase Order"] }[el.dataset.k];
+		frameMapped(m[0], el.dataset.n, {}, S.srBack || [], "New " + m[1] + " from " + el.dataset.n);
+	}
 	else if (a === "hr-logins") { e.stopPropagation(); hrLogins(el.dataset.e || ""); return; }
 	else if (a === "pn-site-new") pnSiteNew();
 	else if (a === "pn-gps") pnGps();
@@ -11428,7 +11526,7 @@ if user == "Administrator":
     is_mgr = True
 
 # office location and day rules live in HR Settings (set from Lite ERP -> HR -> Salary month & office settings)
-OFF = {"name": "", "lat": 0.0, "lng": 0.0, "radius": 200, "block": 1, "in_time": "", "out_time": "", "grace": 10, "reminder": 15}
+OFF = {"name": "", "lat": 0.0, "lng": 0.0, "radius": 200, "block": 1, "in_time": "", "out_time": "", "grace": 30, "reminder": 10}
 hm = frappe.get_meta("HR Settings")
 for pair in [["name", "sbi_office_name"], ["lat", "sbi_office_latitude"], ["lng", "sbi_office_longitude"], ["radius", "sbi_office_radius"],
         ["block", "sbi_block_outside"], ["in_time", "sbi_office_in_time"], ["out_time", "sbi_office_out_time"], ["grace", "sbi_late_grace"],
@@ -11443,7 +11541,7 @@ OFF["radius"] = frappe.utils.cint(OFF["radius"]) or 200
 OFF["set"] = 1 if (OFF["lat"] and OFF["lng"]) else 0
 OFF["block"] = frappe.utils.cint(OFF["block"])
 OFF["grace"] = frappe.utils.cint(OFF["grace"])
-OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 15
+OFF["reminder"] = frappe.utils.cint(OFF["reminder"]) or 10
 for k in ("in_time", "out_time"):
     tp = str(OFF[k] or "").split(":")
     OFF[k] = (("0" + tp[0])[-2:] + ":" + (tp[1] if len(tp) > 1 else "00")[:2]) if tp[0] else ""
@@ -11490,6 +11588,8 @@ ecols = ["name", "employee_name", "designation", "department", "company", "image
 if frappe.get_meta("Employee").has_field("sbi_punch_anywhere"):
     ecols.append("sbi_punch_anywhere")
 FACE = frappe.get_meta("Employee").has_field("sbi_face_front")
+FACEDESC = frappe.get_meta("Employee").has_field("sbi_face_desc")
+FACE_LIMIT = 0.55
 if FACE:
     ecols = ecols + ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"]
 ADDR = frappe.get_meta("Employee Checkin").has_field("sbi_address")
@@ -11507,6 +11607,9 @@ if emp:
     emp["by_hr"] = by_hr
     emp["enrolled"] = 1 if (not FACE or (emp.get("sbi_face_front") and emp.get("sbi_face_left") and emp.get("sbi_face_right"))) else 0
     emp["sbi_face_on"] = str(emp.get("sbi_face_on") or "")[:16]
+    # face check ready = the face data (from the 3 photos) is saved; the data itself never goes to the phone
+    emp["face_ready"] = 1 if (FACEDESC and frappe.db.get_value("Employee", emp.name, "sbi_face_desc")) else 0
+    emp["face_check"] = 1 if FACEDESC else 0
 today = frappe.utils.nowdate()
 logo = frappe.db.get_single_value("Navbar Settings", "app_logo") or frappe.db.get_single_value("Website Settings", "app_logo") or ""
 out = {"user": user, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
@@ -11544,6 +11647,41 @@ if act == "punch":
             frappe.throw("You are " + str(int(dist)) + " m from " + (OFF["name"] or "the office") + ". Punch is allowed only within " + str(OFF["radius"]) + " m. Come inside the office and try again.")
     if FACE and not emp.enrolled:
         frappe.throw("Take the face photos (front, left and right) once before the first punch.")
+    # face check: the punch selfie must be the same face as the 3 saved photos
+    face_res = ""
+    face_dist = 0.0
+    if FACEDESC and emp.face_ready and not by_hr:
+        saved_d = json.loads(frappe.db.get_value("Employee", emp.name, "sbi_face_desc") or "{}")
+        cur = []
+        try:
+            cur = [frappe.utils.flt(x) for x in json.loads(fd.get("face_desc") or "[]")]
+        except Exception:
+            cur = []
+        tries = frappe.utils.cint(fd.get("face_tries"))
+        best = 9.0
+        if len(cur) == 128:
+            for k in saved_d:
+                ref = saved_d[k] or []
+                if len(ref) != 128:
+                    continue
+                sq = 0.0
+                for i in range(128):
+                    dd = cur[i] - frappe.utils.flt(ref[i])
+                    sq += dd * dd
+                dist_k = sq ** 0.5
+                if dist_k < best:
+                    best = dist_k
+        face_dist = round(best, 3) if best < 9 else 0.0
+        if best <= FACE_LIMIT:
+            face_res = "Matched"
+        elif tries >= 3:
+            face_res = "Not matched – allowed after 3 tries" if len(cur) == 128 else "No face found – allowed after 3 tries"
+        elif len(cur) != 128:
+            frappe.throw("FACE_NOFACE: No face found in the photo. Look straight at the camera in good light and try again.")
+        else:
+            frappe.throw("FACE_MISMATCH: The face does not match your saved face photos. Remove glasses / cap, look at the camera and try again.")
+    elif by_hr:
+        face_res = "Punched by HR"
     doc = {"doctype": "Employee Checkin", "employee": emp.name, "log_type": lt, "time": frappe.utils.now_datetime(),
         "device_id": ("Office Punch " + (fd.get("device") or "web"))[:120]}
     if lat and lng:
@@ -11557,6 +11695,9 @@ if act == "punch":
         doc["sbi_source"] = "SBI Office (by HR)" if by_hr else "SBI Office"
     if ADDR:
         doc["sbi_address"] = (fd.get("address") or "")[:500]
+    if FACEDESC and face_res and frappe.get_meta("Employee Checkin").has_field("sbi_face_match"):
+        doc["sbi_face_match"] = face_res
+        doc["sbi_face_distance"] = face_dist
     ck = frappe.get_doc(doc)
     ck.flags.ignore_permissions = True
     ck.insert(ignore_permissions=True)
@@ -11580,7 +11721,8 @@ if act == "punch":
         endt = frappe.utils.get_datetime(today + " " + OFF["out_time"] + ":00")
         if ck.time < endt:
             early = int(frappe.utils.time_diff_in_seconds(endt, ck.time) / 60)
-    out["punched"] = {"name": ck.name, "log_type": lt, "time": str(ck.time)[11:16], "distance": dist, "within": within, "photo": url, "late": late, "early": early}
+    out["punched"] = {"name": ck.name, "log_type": lt, "time": str(ck.time)[11:16], "distance": dist, "within": within, "photo": url, "late": late, "early": early,
+        "face": face_res}
 
 if act == "set_office":
     if not is_mgr:
@@ -11611,8 +11753,19 @@ if act == "enroll":
         frappe.throw("Your login is not linked to an employee.")
     if not FACE:
         frappe.throw("Run the Lite ERP installer again: Employee has no face photo fields yet.")
-    if emp.enrolled and not is_mgr:
+    if emp.enrolled and not is_mgr and (emp.face_ready or not FACEDESC):
         frappe.throw("Your face photos are already saved. Ask HR if they must be taken again.")
+    descs = {}
+    if FACEDESC:
+        try:
+            raw_d = json.loads(fd.get("face_desc") or "{}")
+        except Exception:
+            raw_d = {}
+        for side in ["front", "left", "right"]:
+            v = raw_d.get(side) or []
+            if len(v) != 128:
+                frappe.throw("The " + side + " photo has no clear face. Take it again in good light.")
+            descs[side] = [round(frappe.utils.flt(x), 5) for x in v]
     saved = {}
     stamp = str(frappe.utils.now_datetime())[:19].replace(" ", "_").replace(":", "")
     for side in ["front", "left", "right"]:
@@ -11627,6 +11780,9 @@ if act == "enroll":
     for k in saved:
         frappe.db.set_value("Employee", emp.name, k, saved[k])
     frappe.db.set_value("Employee", emp.name, "sbi_face_on", frappe.utils.now_datetime())
+    if FACEDESC:
+        frappe.db.set_value("Employee", emp.name, "sbi_face_desc", json.dumps(descs))
+        emp["face_ready"] = 1
     emp["enrolled"] = 1
     emp["sbi_face_front"] = saved["sbi_face_front"]
     emp["sbi_face_left"] = saved["sbi_face_left"]
@@ -11639,10 +11795,11 @@ if act == "reset_face":
     if not is_mgr:
         frappe.throw("Only HR, the owner or Administrator can reset face photos.")
     if emp and FACE:
-        for k in ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"]:
+        for k in ["sbi_face_front", "sbi_face_left", "sbi_face_right", "sbi_face_on"] + (["sbi_face_desc"] if FACEDESC else []):
             frappe.db.set_value("Employee", emp.name, k, None)
             emp[k] = ""
         emp["enrolled"] = 0
+        emp["face_ready"] = 0
         out["employee"] = emp
 
 if act == "save_settings":
@@ -12021,6 +12178,104 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
         t["last_out"] = str(t.last_out or "")[11:16]
     out["team"] = team
 
+# ---------------------------------------------------------------- SITE (one app): site in-charge / storekeeper / assigned staff see their sites
+SITE_ALL_ROLES = ["System Manager", "Projects Manager", "Site Cost Approver"]
+if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
+    roles_s = frappe.get_roles(user)
+    own_emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
+    pm = frappe.get_meta("Project")
+    if user == "Administrator" or [r for r in SITE_ALL_ROLES if r in roles_s]:
+        site_names = [x[0] for x in frappe.db.sql("select name from `tabProject` where status='Open'")]
+        out["site_all"] = 1
+    else:
+        site_names = []
+        if own_emp:
+            if frappe.db.exists("DocType", "Site Assignment"):
+                site_names = site_names + [x[0] for x in frappe.db.sql("select project from `tabSite Assignment` where employee=%s", own_emp)]
+            for f_ in ["sbi_site_incharge", "sbi_storekeeper"]:
+                if pm.has_field(f_):
+                    site_names = site_names + [x[0] for x in frappe.db.sql("select name from `tabProject` where " + f_ + "=%s", own_emp)]
+    site_names = list(set([n for n in site_names if n]))
+    SITES = []
+    if site_names:
+        wh_col = "ifnull(sbi_site_warehouse, '')" if pm.has_field("sbi_site_warehouse") else ("ifnull(sbi_warehouse, '')" if pm.has_field("sbi_warehouse") else "''")
+        inc_col = "ifnull(sbi_site_incharge, '')" if pm.has_field("sbi_site_incharge") else "''"
+        SITES = frappe.db.sql("select name, project_name, company, " + wh_col + " warehouse, " + inc_col + """ incharge from `tabProject`
+            where status='Open' and name in %s order by project_name""", (tuple(site_names),), as_dict=1)
+        for x in SITES:
+            x["mine"] = 1 if (own_emp and x.incharge == own_emp) else 0
+    out["sites"] = SITES
+
+def site_ok(prj, sites=None):
+    return prj in [x.name for x in (sites or [])]
+
+if act == "mr_items":
+    qq = "%" + (fd.get("q") or "").strip() + "%"
+    out["items"] = frappe.db.sql("""select name, item_name, stock_uom uom, is_stock_item from `tabItem` where disabled=0 and is_purchase_item=1 and has_variants=0
+        and (name like %s or item_name like %s) order by (item_name like %s) desc, item_name limit 30""", (qq, qq, (fd.get("q") or "").strip() + "%"), as_dict=1)
+
+if act == "mr_create":
+    prj = fd.get("project") or ""
+    if not site_ok(prj, SITES):
+        frappe.throw("Choose one of your sites.")
+    rows_in = json.loads(fd.get("items") or "[]")
+    if not rows_in:
+        frappe.throw("Add at least one item.")
+    need_by = fd.get("schedule_date") or frappe.utils.add_days(frappe.utils.nowdate(), 3)
+    if need_by < frappe.utils.nowdate():
+        frappe.throw("The 'needed by' date cannot be in the past.")
+    pinfo = [x for x in SITES if x.name == prj][0]
+    pco = pinfo.company or frappe.db.get_single_value("Global Defaults", "default_company")
+    wh = pinfo.warehouse or ""
+    if not wh or not frappe.db.exists("Warehouse", wh):
+        wh = frappe.db.get_value("Stock Settings", None, "default_warehouse") or frappe.db.get_value("Warehouse", {"company": pco, "is_group": 0}, "name")
+    kind = fd.get("kind") or "Material"
+    mr = frappe.new_doc("Material Request")
+    mr.material_request_type = "Purchase"
+    mr.company = pco
+    mr.transaction_date = frappe.utils.nowdate()
+    mr.schedule_date = need_by
+    mr.set_warehouse = wh
+    if mr.meta.has_field("project"):
+        mr.project = prj
+    note = (kind + " request from site " + (pinfo.project_name or prj) + " by " + (frappe.db.get_value("User", user, "full_name") or user) + ". " + (fd.get("remarks") or "")).strip()
+    if mr.meta.has_field("sbi_remarks"):
+        mr.sbi_remarks = note[:500]
+    for r in rows_in:
+        ic = r.get("item_code") or ""
+        qy = frappe.utils.flt(r.get("qty"))
+        if not ic or not frappe.db.exists("Item", ic) or qy <= 0:
+            frappe.throw("Each line needs an item and a quantity.")
+        iu = frappe.db.get_value("Item", ic, ["stock_uom", "item_name", "description"], as_dict=1)
+        mr.append("items", {"item_code": ic, "qty": qy, "uom": iu.stock_uom, "stock_uom": iu.stock_uom, "conversion_factor": 1, "schedule_date": need_by,
+            "warehouse": wh, "project": prj, "item_name": iu.item_name,
+            "description": ((iu.description or iu.item_name or ic) + ((" – " + r.get("remarks")) if r.get("remarks") else ""))[:1000]})
+    mr.flags.ignore_permissions = True
+    mr.insert(ignore_permissions=True)
+    try:
+        mr.add_comment("Comment", note)
+    except Exception:
+        pass
+    mr.submit()
+    # the purchase team hears about it at once
+    buyers = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent=u.name and r.parenttype='User'
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest') and r.role in ('Purchase Manager', 'Purchase User')""")
+    for b in buyers:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": b[0], "from_user": user if user != "Guest" else "Administrator", "type": "Alert",
+            "document_type": "Material Request", "document_name": mr.name,
+            "subject": "Site request " + mr.name + " from " + (pinfo.project_name or prj) + ": " + str(len(rows_in)) + " item(s), needed by " + frappe.utils.formatdate(need_by) + ". Make the RFQ / PO in Lite ERP → Purchase → Site requests.",
+            "email_content": note}).insert(ignore_permissions=True)
+    out["mr"] = mr.name
+
+if act in ("mr_list", "mr_create"):
+    names_s = [x.name for x in SITES]
+    out["requests"] = frappe.db.sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.project, mr.owner,
+        (select count(*) from `tabMaterial Request Item` i where i.parent=mr.name) n_items,
+        (select group_concat(concat(i.item_name, ' × ', round(i.qty, 2), ' ', i.uom) separator ', ') from `tabMaterial Request Item` i where i.parent=mr.name) items
+        from `tabMaterial Request` mr where mr.docstatus < 2 and mr.material_request_type='Purchase'
+        and (mr.owner=%s""" + (" or mr.project in %s" if names_s else "") + """) order by mr.creation desc limit 30""",
+        ((user, tuple(names_s)) if names_s else (user,)), as_dict=1)
+
 frappe.response["message"] = PUSH_OUT if PUSH_OUT is not None else out'''
 OFFICE_HTML = r'''<div id="sbo" class="sbo"><div class="sbo-boot"><div class="sbo-spin"></div><div>Opening SBI Office…</div></div></div>'''
 OFFICE_CSS = r'''/* SBI Office - staff punch app (web page /sbi_office). Hides the website chrome so it looks like an app. */
@@ -12201,7 +12456,71 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
 .sbo-chk .sbo-btn { justify-self: start; }
 .sbo-check * { box-sizing: border-box; }
 .sbo-check .sbo-mut { color: var(--mut); font-size: 12.5px; }
-.sbo-check a.sbo-btn.pri, .sbo-banner a.sbo-btn.pri { color: #fff; text-decoration: none; display: inline-block; }'''
+.sbo-check a.sbo-btn.pri, .sbo-banner a.sbo-btn.pri { color: #fff; text-decoration: none; display: inline-block; }
+
+/* ---------- 2026-12: polish + one app (site tools, requests, menu) ---------- */
+.sbo { --radius: 18px; background: linear-gradient(180deg, #fbeff1 0, var(--bg) 220px); }
+.sbo-card { border-radius: var(--radius); border-color: #eceef1; box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 18px rgba(16,24,40,.04); }
+.sbo-card h3 { font-size: 14.5px; letter-spacing: .1px; }
+.sbo-top { border-radius: 0 0 20px 20px; padding: 14px 14px 16px; }
+.sbo-menu-b { margin-left: 6px; width: 34px; height: 34px; border-radius: 10px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12);
+  color: #fff; font-size: 20px; line-height: 1; cursor: pointer; flex: none; }
+.sbo-menu { position: fixed; top: 64px; right: max(12px, calc(50% - 268px)); z-index: 40; width: 240px; background: #fff; border-radius: 14px; overflow: hidden;
+  box-shadow: 0 16px 40px rgba(16,24,40,.22); border: 1px solid var(--line); }
+.sbo-menu-u { padding: 12px 14px; background: #fafafa; border-bottom: 1px solid var(--line); }
+.sbo-menu-u b { display: block; font-size: 14px; } .sbo-menu-u span { font-size: 11.5px; color: var(--mut); word-break: break-all; }
+.sbo-menu a { display: block; padding: 11px 14px; color: var(--ink); text-decoration: none; cursor: pointer; font-size: 13.5px; border-bottom: 1px solid #f3f4f6; }
+.sbo-menu a:hover { background: #fdf2f4; } .sbo-menu a.r { color: var(--red); font-weight: 700; border-bottom: 0; }
+.sbo-nav { box-shadow: 0 -6px 20px rgba(16,24,40,.06); border-top: 0; }
+.sbo-nav a { position: relative; padding-top: 6px; }
+.sbo-nav a.on::before { content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 28px; height: 3px; border-radius: 3px; background: var(--red); }
+.sbo-ring { box-shadow: 0 14px 34px rgba(200,16,46,.28); }
+.sbo-hide, .hide { display: none !important; }
+/* site */
+.sbo-site-head { display: flex; gap: 12px; align-items: center; }
+.sbo-site-ic { width: 48px; height: 48px; border-radius: 14px; background: #fde2e6; display: grid; place-items: center; font-size: 24px; flex: none; }
+.sbo-site-n { font-size: 16px; display: block; }
+.sbo-site-head select { width: 100%; font: inherit; font-weight: 700; font-size: 15px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; background: #fff; }
+.sbo-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.sbo-tool { display: flex; flex-direction: column; gap: 3px; background: #fff; border: 1px solid #eceef1; border-radius: 16px; padding: 12px; cursor: pointer; text-decoration: none;
+  color: var(--ink); box-shadow: 0 1px 2px rgba(16,24,40,.04); min-height: 106px; transition: transform .12s ease, box-shadow .12s ease; }
+.sbo-tool:active { transform: scale(.98); }
+.sbo-tool:hover { box-shadow: 0 8px 22px rgba(16,24,40,.08); border-color: #f2c4cc; }
+.sbo-tool .ic { font-size: 24px; } .sbo-tool b { font-size: 13.5px; } .sbo-tool .sbo-mut { font-size: 11.5px; line-height: 1.35; }
+.sbo-tool.hot { grid-column: 1 / -1; min-height: 0; flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 10px;
+  background: linear-gradient(120deg, var(--red-d), var(--red)); color: #fff; border: 0; }
+.sbo-tool.hot .sbo-mut { color: rgba(255,255,255,.85); flex-basis: 100%; padding-left: 34px; margin-top: -2px; }
+.sbo-req { list-style: none; margin: 0; padding: 0; }
+.sbo-req li { padding: 9px 0; border-bottom: 1px solid #f3f4f6; display: grid; gap: 2px; } .sbo-req li:last-child { border-bottom: 0; }
+/* a site page inside the app */
+body.sbo-noscroll { overflow: hidden; }
+.sbo-frame { position: fixed; inset: 0; z-index: 45; background: #fff; display: flex; flex-direction: column; }
+.sbo-frame-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: #fff; background: linear-gradient(120deg, #8f0b20, #c8102e 65%, #e0485e); flex: none;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+.sbo-frame-top button { width: 36px; height: 36px; border-radius: 10px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12); color: #fff; font-size: 24px; line-height: 1; cursor: pointer; }
+.sbo-frame-top b { display: block; font-size: 15px; } .sbo-frame-top span { font-size: 11.5px; opacity: .9; }
+.sbo-frame iframe { flex: 1; width: 100%; border: 0; }
+.sbo-frame-load { position: absolute; inset: 56px 0 0; display: grid; place-items: center; background: #fff; }
+/* bottom sheet (request form) */
+.sbo-sheet { position: fixed; inset: 0; z-index: 48; background: rgba(15,23,42,.45); display: flex; align-items: flex-end; justify-content: center;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2937; font-size: 14px; }
+.sbo-sheet-in { width: 100%; max-width: 560px; max-height: 92vh; overflow: auto; background: #fff; border-radius: 20px 20px 0 0; padding: 14px 14px calc(16px + env(safe-area-inset-bottom)); }
+.sbo-sheet-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .sbo-sheet-h b { font-size: 16px; flex: 1; }
+.sbo-sheet-h button { border: 0; background: #f3f4f6; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; }
+.sbo-seg { display: flex; background: #f3f4f6; border-radius: 12px; padding: 3px; margin-bottom: 10px; }
+.sbo-seg a { flex: 1; text-align: center; padding: 8px 4px; border-radius: 9px; font-size: 12.5px; cursor: pointer; color: #6b7280; }
+.sbo-seg a.on { background: #fff; color: #c8102e; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.sbo-lbl { display: grid; gap: 4px; font-size: 12px; color: #6b7280; margin: 8px 0; }
+.sbo-lbl input, .sbo-lbl textarea, .sbo-mrrow input { font: inherit; font-size: 14px; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 10px; width: 100%; box-sizing: border-box; color: #1f2937; }
+.sbo-mrrow { position: relative; display: grid; grid-template-columns: 1fr 120px; gap: 6px; padding: 10px; border: 1px solid #eceef1; border-radius: 14px; margin-bottom: 8px; background: #fafafa; }
+.sbo-mrrow .mr-rem { grid-column: 1 / -1; }
+.sbo-mr-item { position: relative; }
+.sbo-mr-qty { display: flex; align-items: center; gap: 4px; } .sbo-mr-qty span { font-size: 11.5px; color: #6b7280; min-width: 26px; }
+.sbo-mrrow .sbo-x { position: absolute; top: -8px; right: -6px; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 1px solid #e5e7eb; display: grid; place-items: center; font-size: 11px; cursor: pointer; }
+.sbo-sug { position: absolute; top: 100%; left: 0; right: 0; z-index: 5; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 12px 30px rgba(16,24,40,.18); max-height: 240px; overflow: auto; margin-top: 4px; }
+.sbo-sug a { display: block; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #f3f4f6; } .sbo-sug a:hover { background: #fdf2f4; }
+.sbo-sug a b { display: block; font-size: 13px; } .sbo-sug a span { font-size: 11px; color: #6b7280; }
+@media (min-width: 600px) { .sbo-tools { grid-template-columns: 1fr 1fr 1fr; } }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -12220,13 +12539,28 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		finger: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 11v3a8 8 0 0 1-1.5 4.7"/><path d="M8.5 9.5A4 4 0 0 1 16 11v2c0 2.4-.6 4.6-1.6 6.5"/><path d="M5.6 7.5A7 7 0 0 1 19 11v1.5"/><path d="M5 12v1a11 11 0 0 0 .9 4.4"/><path d="M8 12.5v.5a12 12 0 0 1-1 4.8"/></svg>`,
 		home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
 		cal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>`,
+		site: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V11l7-5 7 5v10"/><path d="M9 21v-5h6v5"/><path d="M12 3v3"/></svg>`,
 		team: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>`,
 	};
 
 	// ---------------------------------------------------------------- login + page setup
 	function cookie(n) { const m = document.cookie.match("(^|;)\\s*" + n + "=([^;]*)"); return m ? decodeURIComponent(m[2]) : ""; }
 	const who = cookie("user_id");
-	if (!who || who === "Guest") { window.location.href = "/login?redirect-to=" + encodeURIComponent(APP); return; }
+	if (!who || who === "Guest") {
+		// signed out by the server (long time unused): this phone's saved sign-in logs in again by itself
+		let dev = "";
+		try { dev = localStorage.getItem("sbo-dev-token") || ""; } catch (e) { /* ignore */ }
+		const toLogin = () => { window.location.href = "/login?redirect-to=" + encodeURIComponent(APP); };
+		if (!dev || sessionStorage.getItem("sbo-dev-tried")) { toLogin(); return; }
+		try { sessionStorage.setItem("sbo-dev-tried", "1"); } catch (e) { /* ignore */ }
+		fetch("/api/method/sbi_projects.api.office_auth.login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
+			body: JSON.stringify({ token: dev }) }).then((r) => r.json()).then((j) => {
+			if (j && j.message && j.message.ok) location.reload();
+			else { try { localStorage.removeItem("sbo-dev-token"); } catch (e) { /* ignore */ } toLogin(); }
+		}).catch(toLogin);
+		return;
+	}
+	try { sessionStorage.removeItem("sbo-dev-tried"); } catch (e) { /* ignore */ }
 	document.body.classList.add("sbo-body");
 	document.title = "SBI Office";
 	[["manifest", MANIFEST], ["apple-touch-icon", APPICON], ["icon", APPICON]].forEach((x) => {
@@ -12435,29 +12769,23 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// ---------------------------------------------------------------- reminders (notifications)
 	function remTargets() {
 		const d = S.d || {}, o = d.office || {};
-		const rem = Number(o.reminder || 0) || 15;
+		const rem = Number(o.reminder || 0) || 10;
 		if (!d.employee || d.is_holiday || S.asEmp || new Date().getDay() === 0) return [];
 		const today = ymd(new Date()), out = [];
 		const at = (hhmm, plus) => { const [h, m] = hhmm.split(":").map(Number); const x = new Date(); x.setHours(h, m + (plus === undefined ? -rem : plus), 0, 0); return x; };
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) lateTimes(o, new Date()).forEach((w, i) => out.push({ key: today + "-LATE" + (i + 1), when: w, late: 1,
-			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office." }));
+			title: "You have not punched IN today", body: "Office started at " + o.in_time + ". Kindly apply leave for today, or punch IN now if you are at work." }));
 		if (o.in_time && !(d.logs || []).length && !d.on_leave) out.push({ key: today + "-IN", when: at(o.in_time), title: "Punch IN in " + rem + " min", body: "Office starts at " + o.in_time + ". Open SBI Office and punch IN." });
 		if (o.out_time && d.next === "OUT") out.push({ key: today + "-OUT", when: at(o.out_time), title: "Punch OUT in " + rem + " min", body: "Office ends at " + o.out_time + ". Punch OUT before you leave." });
 		return out;
 	}
 	const NATIVE = window.SBIApp && typeof window.SBIApp.schedule === "function" ? window.SBIApp : null;
 	const LATE_AFTER = 60, LATE_EVERY = 30, LATE_MAX = 16;
-	// "not punched yet – apply leave" reminders: one hour after start, then every 30 minutes until office end
+	// "not punched yet – kindly apply leave" reminder: once, when the late grace ends (e.g. 09:30)
 	function lateTimes(o, day) {
 		const [h, m] = o.in_time.split(":").map(Number);
-		const end = new Date(day); const [eh, em] = (o.out_time || "18:00").split(":").map(Number); end.setHours(eh, em, 0, 0);
-		const outL = [];
-		for (let n = 0; n < LATE_MAX; n++) {
-			const t = new Date(day); t.setHours(h, m + LATE_AFTER + LATE_EVERY * n, 0, 0);
-			if (t >= end) break;
-			outL.push(t);
-		}
-		return outL;
+		const t = new Date(day); t.setHours(h, m + (Number(o.grace) || 30), 0, 0);
+		return [t];
 	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	// app 1.2+: the phone asks the office server every few minutes and rings new reminders / attendance news itself
@@ -12493,7 +12821,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 				try { NATIVE.schedule("IN-next", String(x.getTime()), "Punch IN in " + rem + " min", "Office starts at " + o.in_time + ". Open SBI Office and punch IN."); } catch (e) { /* ignore */ }
 			}
 			lateTimes(o, x).forEach((w, i) => {
-				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."); } catch (e) { /* ignore */ }
+				try { NATIVE.schedule("LATE" + (i + 1) + "-next", String(w.getTime()), "You have not punched IN today", "Office started at " + o.in_time + ". Kindly apply leave for today, or punch IN now if you are at work."); } catch (e) { /* ignore */ }
 			});
 		}
 	}
@@ -12599,12 +12927,16 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
 		const d = S.d || {};
-		const tabs = [["punch", "Punch", ICON.home], ["month", "My month", ICON.cal]];
+		const tabs = [["punch", "Today", ICON.home], ["month", "My month", ICON.cal]];
+		if ((d.sites || []).length) tabs.push(["site", "Site", ICON.site]);
 		if (d.is_manager) tabs.push(["team", "Team", ICON.team]);
 		return `<div class="sbo-top"><div class="sbo-logo">${d.logo ? `<img src="${esc(d.logo)}" alt="">` : "⏱"}</div>
 			<div class="sbo-brand"><b>SBI Office</b><span>Staff attendance</span></div>
 			<div class="sbo-clock"><b id="sbo-time"></b><span id="sbo-date"></span></div>
-			<a class="sbo-lite" href="/desk/lite-erp" title="Open Lite ERP">Lite ERP ›</a></div>
+			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
+			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
+				<a href="/desk/lite-erp">Open Lite ERP ›</a><a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
+				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}</div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
@@ -12620,7 +12952,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	function isLateNoPunch() {
 		const d = S.d || {}, o = d.office || {};
 		if (!d.employee || d.is_holiday || d.on_leave || (d.logs || []).length || !o.in_time || S.asEmp) return false;
-		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + LATE_AFTER, 0, 0);
+		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + (Number(o.grace) || 30), 0, 0);
 		return Date.now() >= x.getTime();
 	}
 	function viewPunch() {
@@ -12846,7 +13178,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	function render() {
 		if (!S.d) return;
-		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : viewPunch();
+		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : viewPunch();
 		$("#sbo").innerHTML = shell(body);
 		clock();
 		gpsPaint();
@@ -13058,6 +13390,33 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		});
 		return faceLib;
 	}
+	// face check: tiny face landmarks + the face-recognition model (about 6 MB, downloaded once and kept by the phone)
+	let recLib = null;
+	function loadFaceRec() {
+		if (recLib) return recLib;
+		recLib = (async () => {
+			const base = await loadFaceApi();
+			if (!base) return null;
+			try {
+				await Promise.all([window.faceapi.nets.faceLandmark68TinyNet.loadFromUri(FACEMODEL), window.faceapi.nets.faceRecognitionNet.loadFromUri(FACEMODEL)]);
+				return true;
+			} catch (e) { recLib = null; return null; }
+		})();
+		return recLib;
+	}
+	// the face "fingerprint" (128 numbers) of the face in front of the camera, or null when no clear face is seen
+	async function faceDesc() {
+		const v = $("#sbo-video");
+		if (!v || !v.videoWidth || !(await loadFaceRec())) return null;
+		for (const size of [320, 416]) {
+			try {
+				const r = await window.faceapi.detectSingleFace(v, new window.faceapi.TinyFaceDetectorOptions({ inputSize: size, scoreThreshold: 0.35 })).withFaceLandmarks(true).withFaceDescriptor();
+				if (r && r.descriptor) return Array.prototype.map.call(r.descriptor, (x) => Math.round(x * 100000) / 100000);
+			} catch (e) { /* try the next size */ }
+		}
+		return null;
+	}
+	const FACE_ON = () => { const e = (S.d || {}).employee || {}; return !!e.face_check && !S.asEmp; };
 	async function faceLibrary() {
 		if (window.FaceDetector) {
 			try { return { kind: "native", fd: new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 }) }; } catch (e) { /* not on this device */ }
@@ -13184,7 +13543,10 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 					<button class="sbo-btn" data-a="noop" id="sbo-spacer" style="visibility:hidden">.</button></div></div>`;
 		document.body.appendChild(ov);
 		$("#sbo-cam-clock").textContent = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-		setMode(e.enrolled === 0 ? "enroll" : "punch");
+		S.faceDescs = {};
+		S.faceTries = 0;
+		setMode(e.enrolled === 0 || (e.face_check && !e.face_ready && !S.asEmp) ? "enroll" : "punch");
+		if (FACE_ON()) { camMsg((e.enrolled && !e.face_ready ? "<b>Face check is new.</b> Record your face once more (3 photos). " : "") + "Preparing face check…"); loadFaceRec().then(() => { if ($("#sbo-cam")) setMode(S.mode); }); }
 		try {
 			S.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
 			$("#sbo-video").srcObject = S.stream;
@@ -13213,7 +13575,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		$("#sbo-save-face").disabled = true;
 		camMsg("Saving your face photos…");
 		try {
-			const r = await call("enroll", { photo_front: S.faces.front, photo_left: S.faces.left, photo_right: S.faces.right });
+			const r = await call("enroll", { photo_front: S.faces.front, photo_left: S.faces.left, photo_right: S.faces.right, face_desc: JSON.stringify(S.faceDescs || {}) });
 			S.d.employee = Object.assign(S.d.employee || {}, r.employee || {}, { enrolled: 1 });
 			S.busy = false;
 			toast("Face photos saved. Now take your punch selfie.", "ok");
@@ -13229,9 +13591,18 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (S.mode === "enroll") {
 			const step = FACE_STEPS.find((s) => !S.faces[s.k]);
 			if (!step) return;
+			let dsc = null;
+			if (FACE_ON()) {
+				S.busy = true;
+				camMsg("Reading your face…");
+				dsc = await faceDesc();
+				S.busy = false;
+				if (!dsc) { camMsg("<b>No clear face found.</b> Keep your whole face inside the circle, in good light, and tap again."); try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) { /* ignore */ } return; }
+			}
 			const ph = snapFace(step.k);
 			if (!ph) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
 			S.faces[step.k] = ph;
+			if (dsc) S.faceDescs[step.k] = dsc;
 			try { navigator.vibrate && navigator.vibrate(60); } catch (e) { /* ignore */ }
 			setMode("enroll");
 			return;
@@ -13239,6 +13610,17 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const g = gpsState();
 		if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }
 		if (!S.shot) {
+			if (FACE_ON()) {
+				S.busy = true;
+				camMsg("Checking your face…");
+				S.shotDesc = await faceDesc();
+				S.busy = false;
+				if (!S.shotDesc && S.faceTries < 2) {
+					S.faceTries++;
+					camMsg(`<b>No face found</b> (try ${S.faceTries} of 3). Look straight at the camera in good light and tap again.`);
+					return;
+				}
+			}
 			S.shot = snapPhoto();
 			if (!S.shot) { toast("Camera is not ready yet. Wait a second and tap again.", "warn"); return; }
 			$("#sbo-shot").src = S.shot; $("#sbo-shot").classList.remove("hide"); $("#sbo-video").classList.add("hide"); $("#sbo-oval").classList.add("hide");
@@ -13255,7 +13637,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		try {
 			const next = S.d.next || "IN";
 			const r = await call("punch", { log_type: next, latitude: S.pos ? S.pos.lat : "", longitude: S.pos ? S.pos.lng : "", accuracy: S.pos ? S.pos.acc : "",
-				photo: S.shot, address: addrText(S.addr), remarks: ($("#sbo-reason-in") || {}).value || "", device: (navigator.userAgent || "").slice(0, 80) });
+				photo: S.shot, address: addrText(S.addr), remarks: ($("#sbo-reason-in") || {}).value || "", device: (navigator.userAgent || "").slice(0, 80),
+				face_desc: S.shotDesc ? JSON.stringify(S.shotDesc) : "", face_tries: S.faceTries || 0 });
 			const p = r.punched || {};
 			const shot = S.shot;
 			closeCam();
@@ -13266,6 +13649,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			const ok = document.createElement("div");
 			ok.className = "sbo-done " + (p.log_type === "OUT" ? "out" : "");
 			ok.innerHTML = `${shot ? `<img src="${shot}" alt="">` : `<div class="tick">✓</div>`}<b>Punched ${esc(p.log_type)} at ${esc(p.time)}</b>
+				${p.face === "Matched" ? `<div>✅ Face matched</div>` : /allowed/.test(p.face || "") ? `<div>⚠️ Face not matched – marked for HR</div>` : ""}
 				<div>${p.late ? "Late by " + p.late + " min" : p.early ? "Leaving " + p.early + " min early" : p.log_type === "IN" ? "Have a good day!" : "Thank you – see you tomorrow!"}</div>
 				${S.addr ? `<div>📍 ${esc(addrText(S.addr))}</div>` : ""}
 				${p.within === 0 ? `<div>Marked outside the office (${km(p.distance)} away)</div>` : p.distance ? `<div>${km(p.distance)} from office</div>` : ""}`;
@@ -13276,9 +13660,169 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		} catch (e) {
 			S.busy = false;
 			if (sh) sh.disabled = false;
-			camMsg(esc(e.message || "Could not save. Check the internet and try again."));
+			const m = String(e.message || "");
+			if (/FACE_(MISMATCH|NOFACE)/.test(m)) {
+				S.faceTries = (S.faceTries || 0) + 1;
+				showLive();
+				gpsPaint();
+				try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (x) { /* ignore */ }
+				camMsg(`<b>${esc(m.replace(/^.*FACE_(MISMATCH|NOFACE):\s*/, ""))}</b><br>Try ${Math.min(S.faceTries, 3)} of 3.` +
+					(S.faceTries >= 3 ? " The next punch will be saved and <b>marked for HR to check</b>." : ""));
+				return;
+			}
+			camMsg(esc(m || "Could not save. Check the internet and try again."));
 		}
 	}
+	// ---------------------------------------------------------------- SITE: one app for the site in-charge (labour, expenses, material, requests)
+	const SITE_TOOLS = [
+		{ k: "labour", ic: "👷", t: "Labour attendance", d: "Face punch for labour, enrol new labour, roster", url: (p) => "/sbi_site?project=" + encodeURIComponent(p) },
+		{ k: "exp", ic: "🚜", t: "Expenses & equipment", d: "Equipment rent / hire, diesel, subcontract, transport", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "exp" },
+		{ k: "prg", ic: "📈", t: "Work progress", d: "Today's work done against the stage", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "prg" },
+		{ k: "mat", ic: "📦", t: "Material issue", d: "Issue material from the site store", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "mat" },
+		{ k: "rcv", ic: "🚚", t: "Receive material", d: "Goods that came against a purchase order", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "rcv" },
+		{ k: "ver", ic: "✍️", t: "Customer sign-off", d: "Work verified and signed by the customer", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "ver" },
+		{ k: "day", ic: "🧾", t: "Today at site", d: "Site cash, expenses and entries of today", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "day" },
+	];
+	function curSite() {
+		const sites = (S.d || {}).sites || [];
+		if (!sites.length) return null;
+		let k = S.site;
+		if (!k) { try { k = localStorage.getItem("sbo-site") || ""; } catch (e) { /* ignore */ } }
+		return sites.find((x) => x.name === k) || sites.find((x) => x.mine) || sites[0];
+	}
+	function viewSite() {
+		const sites = (S.d || {}).sites || [];
+		if (!sites.length) return `<div class="sbo-card"><h3>Site</h3><div class="sbo-mut">No site is assigned to you. When you are made site in-charge of a project, the site tools appear here.</div></div>`;
+		const s = curSite();
+		let h = `<div class="sbo-card sbo-site-head"><div class="sbo-site-ic">🏗</div><div style="flex:1;min-width:0"><div class="sbo-mut">Site</div>
+			${sites.length > 1 ? `<select id="sbo-site" data-a="site">${sites.map((x) => `<option value="${esc(x.name)}" ${x.name === s.name ? "selected" : ""}>${esc(x.project_name || x.name)}${x.mine ? " · you are in-charge" : ""}</option>`).join("")}</select>`
+				: `<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>`}
+			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div></div>`;
+		h += `<div class="sbo-tools">${SITE_TOOLS.map((t) => `<a class="sbo-tool" data-a="site-open" data-k="${t.k}"><span class="ic">${t.ic}</span><b>${esc(t.t)}</b><span class="sbo-mut">${esc(t.d)}</span></a>`).join("")}
+			<a class="sbo-tool hot" data-a="mr-new"><span class="ic">📝</span><b>Request material / equipment</b><span class="sbo-mut">Goes to purchase for RFQ and PO</span></a></div>`;
+		const R = S.reqs;
+		h += `<div class="sbo-card"><h3>📝 My requests <span class="sbo-mut"><a data-a="mr-reload">refresh</a></span></h3>`;
+		if (!R) { if (!S.reqBusy) { S.reqBusy = 1; call("mr_list").then((r) => { S.reqs = r.requests || []; S.reqBusy = 0; if (S.tab === "site") render(); }).catch(() => { S.reqBusy = 0; }); } h += `<div class="sbo-mut">Loading…</div>`; }
+		else if (!R.length) h += `<div class="sbo-mut">No requests yet. Tap <b>Request material / equipment</b> above.</div>`;
+		else h += `<ul class="sbo-req">${R.map((r) => `<li><div><b>${esc(r.name)}</b> <span class="sbo-pill ${/Ordered|Received/.test(r.status) ? "g" : /Cancel|Stopped/.test(r.status) ? "r" : "a"}">${esc(mrStatus(r))}</span></div>
+			<div class="sbo-mut">${esc(r.items || "")}</div><div class="sbo-mut">Asked ${esc(dmy(String(r.transaction_date)))} · needed by ${esc(dmy(String(r.schedule_date)))}</div></li>`).join("")}</ul>`;
+		return h + `</div>`;
+	}
+	function mrStatus(r) {
+		const p = Number(r.per_ordered || 0);
+		if (r.status === "Pending" && p > 0) return "Partly ordered";
+		if (r.status === "Pending") return "With purchase";
+		return r.status || "";
+	}
+	// a site page (labour app / site ops) opened inside SBI Office, with our own top bar
+	function siteOpen(k) {
+		const s = curSite(), t = SITE_TOOLS.find((x) => x.k === k);
+		if (!s || !t) return;
+		const ov = document.createElement("div");
+		ov.className = "sbo-frame";
+		ov.innerHTML = `<div class="sbo-frame-top"><button data-a="frame-close" aria-label="Back">‹</button><div><b>${esc(t.t)}</b><span>${esc(s.project_name || s.name)}</span></div></div>
+			<div class="sbo-frame-load"><div class="sbo-spin"></div></div>
+			<iframe src="${t.url(s.name)}" allow="camera; geolocation; microphone" title="${esc(t.t)}"></iframe>`;
+		document.body.appendChild(ov);
+		document.body.classList.add("sbo-noscroll");
+		const fr = ov.querySelector("iframe");
+		fr.addEventListener("load", () => {
+			ov.querySelector(".sbo-frame-load").remove();
+			try {
+				const doc = fr.contentDocument;
+				// the site page's own header is replaced by ours; open the asked tab
+				const st = doc.createElement("style");
+				st.textContent = "header,.topbar,.hdr,.app-header{display:none!important} body{padding-top:0!important}";
+				doc.head.appendChild(st);
+				if (t.tab) { const b = doc.querySelector('[data-t="' + t.tab + '"]'); if (b) b.click(); else setTimeout(() => { const b2 = doc.querySelector('[data-t="' + t.tab + '"]'); if (b2) b2.click(); }, 800); }
+			} catch (e) { /* different page: leave it as it is */ }
+		});
+	}
+	function frameClose() {
+		const f = document.querySelector(".sbo-frame");
+		if (f) f.remove();
+		document.body.classList.remove("sbo-noscroll");
+		if (S.tab === "site") { S.reqs = null; render(); }
+	}
+	// ---- request material / equipment from the site: becomes a Material Request; purchase makes the RFQ / PO
+	function mrForm() {
+		const s = curSite();
+		if (!s) return;
+		S.mr = { rows: [{ item_code: "", item_name: "", uom: "", qty: "", remarks: "" }], kind: "Material" };
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-mr";
+		const d3 = new Date(); d3.setDate(d3.getDate() + 3);
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Request for ${esc(s.project_name || s.name)}</b><button data-a="mr-close" aria-label="Close">✕</button></div>
+			<div class="sbo-seg" id="sbo-mr-kind">${["Material", "Equipment hire", "Service / labour"].map((k, i) => `<a data-a="mr-kind" data-k="${k}" class="${i ? "" : "on"}">${k}</a>`).join("")}</div>
+			<label class="sbo-lbl">Needed by<input type="date" id="sbo-mr-date" value="${ymd(d3)}" min="${ymd(new Date())}"></label>
+			<div id="sbo-mr-rows"></div>
+			<button class="sbo-btn sm" data-a="mr-add">＋ Add another item</button>
+			<label class="sbo-lbl">Note for purchase (optional)<textarea id="sbo-mr-note" rows="2" placeholder="e.g. JCB for 2 days for excavation, 20 bags OPC 53"></textarea></label>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="mr-send">Send to purchase</button></div></div>`;
+		document.body.appendChild(ov);
+		mrRows();
+	}
+	function mrRows() {
+		const box = $("#sbo-mr-rows");
+		if (!box) return;
+		box.innerHTML = S.mr.rows.map((r, i) => `<div class="sbo-mrrow" data-i="${i}">
+			<div class="sbo-mr-item"><input class="mr-q" data-i="${i}" placeholder="Search item (cement, steel, JCB…)" value="${esc(r.item_name || "")}" autocomplete="off">
+				<div class="sbo-sug hide" id="sbo-sug-${i}"></div></div>
+			<div class="sbo-mr-qty"><input class="mr-qty" data-i="${i}" type="number" min="0" step="any" placeholder="Qty" value="${esc(r.qty)}"><span>${esc(r.uom || "")}</span></div>
+			<input class="mr-rem" data-i="${i}" placeholder="Size / spec / note" value="${esc(r.remarks)}">
+			${S.mr.rows.length > 1 ? `<a class="sbo-x" data-a="mr-del" data-i="${i}">✕</a>` : ""}</div>`).join("");
+	}
+	async function mrSearch(i, q) {
+		const box = $("#sbo-sug-" + i);
+		if (!box) return;
+		if (!q || q.length < 2) { box.classList.add("hide"); return; }
+		S.mrQ = q;
+		const r = await call("mr_items", { q: q }).catch(() => ({ items: [] }));
+		if (S.mrQ !== q) return;
+		const it = r.items || [];
+		box.innerHTML = it.length ? it.map((x) => `<a data-a="mr-pick" data-i="${i}" data-c="${esc(x.name)}" data-n="${esc(x.item_name)}" data-u="${esc(x.uom)}"><b>${esc(x.item_name)}</b><span>${esc(x.name)} · ${esc(x.uom)}</span></a>`).join("")
+			: `<div class="sbo-mut" style="padding:8px">No item found. Type another word, or ask purchase to add the item.</div>`;
+		box.classList.remove("hide");
+	}
+	async function mrSend(btn) {
+		const rows = S.mr.rows.filter((r) => r.item_code && Number(r.qty) > 0);
+		if (!rows.length) { toast("Pick an item from the list and give the quantity.", "warn"); return; }
+		if (rows.length < S.mr.rows.filter((r) => r.item_name || r.qty).length) { toast("Each line needs an item picked from the list and a quantity.", "warn"); return; }
+		btn.disabled = true;
+		try {
+			const r = await call("mr_create", { project: curSite().name, schedule_date: $("#sbo-mr-date").value, kind: S.mr.kind, remarks: $("#sbo-mr-note").value,
+				items: JSON.stringify(rows.map((x) => ({ item_code: x.item_code, qty: x.qty, remarks: x.remarks }))) });
+			S.reqs = r.requests || null;
+			const o = $("#sbo-mr"); if (o) o.remove();
+			toast("Request " + r.mr + " sent to purchase.", "ok");
+			render();
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
+	}
+
+	// ---------------------------------------------------------------- stay signed in on this phone until Logout
+	const DEV_KEY = "sbo-dev-token";
+	async function deviceRegister() {
+		try {
+			if (localStorage.getItem(DEV_KEY)) return;
+			const r = await fetch("/api/method/sbi_projects.api.office_auth.register", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", Accept: "application/json", "X-Frappe-CSRF-Token": await token() },
+				body: JSON.stringify({ device: (NATIVE ? "SBI Office app " + APP_VER : "") + " " + (navigator.userAgent || "").slice(0, 100) }) }).then((x) => x.json()).catch(() => ({}));
+			if (r && r.message && r.message.token) localStorage.setItem(DEV_KEY, r.message.token);
+		} catch (e) { /* the server update is not there yet: the normal login still works */ }
+	}
+	async function logout() {
+		if (!window.confirm("Log out of SBI Office on this phone? You will need your user id and password again.")) return;
+		try {
+			const tk = localStorage.getItem(DEV_KEY);
+			if (tk) await fetch("/api/method/sbi_projects.api.office_auth.forget", { method: "POST", credentials: "same-origin",
+				headers: { "Content-Type": "application/json", Accept: "application/json", "X-Frappe-CSRF-Token": await token() }, body: JSON.stringify({ token: tk }) }).catch(() => {});
+			localStorage.removeItem(DEV_KEY);
+		} catch (e) { /* ignore */ }
+		try { await fetch("/api/method/logout", { method: "POST", credentials: "same-origin", headers: { "X-Frappe-CSRF-Token": await token() } }); } catch (e) { /* ignore */ }
+		location.href = "/login?redirect-to=" + encodeURIComponent(APP);
+	}
+
 	async function loadMonth() {
 		S.month = null;
 		render();
@@ -13328,6 +13872,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
+		deviceRegister();
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";
 		render();
 		remTick();
@@ -13348,6 +13893,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			await loadReport();
 			const c = [...document.querySelectorAll(".sbo-card h3")].find((x) => /Attendance report/.test(x.textContent));
 			if (c) c.scrollIntoView({ behavior: "smooth", block: "start" });
+		} else if (h === "leave" && S.d.employee) {
+			try { sessionStorage.setItem("sbi_lite_go", "me-leave"); } catch (e) { /* ignore */ }
+			location.href = "/desk/lite-erp";
 		} else if (h === "punch" && S.d.employee) {
 			S.tab = "punch";
 			render();
@@ -13371,11 +13919,47 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		S.d.alerts = [];
 	}
 
+	function mrRead() {
+		document.querySelectorAll("#sbo-mr-rows .sbo-mrrow").forEach((row) => {
+			const r = S.mr.rows[Number(row.dataset.i)];
+			if (!r) return;
+			const nm = row.querySelector(".mr-q").value;
+			if (nm !== r.item_name) { r.item_name = nm; r.item_code = ""; r.uom = ""; }
+			r.qty = row.querySelector(".mr-qty").value;
+			r.remarks = row.querySelector(".mr-rem").value;
+		});
+	}
+	document.addEventListener("input", (ev) => {
+		const t = ev.target;
+		if (t.classList && t.classList.contains("mr-q")) {
+			const i = Number(t.dataset.i), r = S.mr.rows[i];
+			if (r) { r.item_code = ""; r.uom = ""; r.item_name = t.value; }
+			clearTimeout(S.mrT);
+			S.mrT = setTimeout(() => mrSearch(i, t.value.trim()), 250);
+		}
+	});
+	document.addEventListener("change", (ev) => {
+		if (ev.target.id === "sbo-site") { S.site = ev.target.value; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); }
+	});
 	document.addEventListener("click", async (ev) => {
+		const mn = $("#sbo-menu");
+		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
-		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check")) return;
+		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet")) return;
 		const a = el.dataset.a;
-		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); }
+		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
+		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
+		else if (a === "logout") logout();
+		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "frame-close") frameClose();
+		else if (a === "mr-new") mrForm();
+		else if (a === "mr-close") { const o = $("#sbo-mr"); if (o) o.remove(); }
+		else if (a === "mr-reload") { S.reqs = null; render(); }
+		else if (a === "mr-kind") { S.mr.kind = el.dataset.k; document.querySelectorAll("#sbo-mr-kind a").forEach((x) => x.classList.toggle("on", x === el)); }
+		else if (a === "mr-add") { mrRead(); S.mr.rows.push({ item_code: "", item_name: "", uom: "", qty: "", remarks: "" }); mrRows(); }
+		else if (a === "mr-del") { mrRead(); S.mr.rows.splice(Number(el.dataset.i), 1); mrRows(); }
+		else if (a === "mr-pick") { mrRead(); const r = S.mr.rows[Number(el.dataset.i)]; r.item_code = el.dataset.c; r.item_name = el.dataset.n; r.uom = el.dataset.u; mrRows(); const qn = document.querySelector('.mr-qty[data-i="' + el.dataset.i + '"]'); if (qn) qn.focus(); }
+		else if (a === "mr-send") { mrRead(); mrSend(el); }
 		else if (a === "open") {
 			const g = gpsState();
 			if (!g.ok) { toast(g.txt.replace(/<[^>]+>/g, ""), "warn"); return; }
@@ -13474,22 +14058,22 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 OFFICE_REMINDER = r'''# SBI Office - punch reminders. Runs every 5 minutes (Scheduler Event, cron */5 * * * *).
 # Sends a bell notification (and the user's notification e-mail) N minutes before office start / end
 # to staff who have not punched IN yet, or who are still punched IN near the end of the day.
-def_val = {"in": "", "out": "", "rem": 15, "name": "the office"}
+def_val = {"in": "", "out": "", "rem": 10, "grace": 30, "name": "the office"}
 hm = frappe.get_meta("HR Settings")
-for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem", "sbi_reminder_minutes"], ["name", "sbi_office_name"]]:
+for pair in [["in", "sbi_office_in_time"], ["out", "sbi_office_out_time"], ["rem", "sbi_reminder_minutes"], ["grace", "sbi_late_grace"], ["name", "sbi_office_name"]]:
     if hm.has_field(pair[1]):
         v = frappe.db.get_single_value("HR Settings", pair[1])
         if v not in (None, ""):
             def_val[pair[0]] = v
-# reminders are on by default (15 minutes before) for everyone
-rem = frappe.utils.cint(def_val["rem"]) or 15
+# reminders are on by default (10 minutes before office start and end) for everyone
+rem = frappe.utils.cint(def_val["rem"]) or 10
 now = frappe.utils.now_datetime()
 today = frappe.utils.nowdate()
 jobs = []
-# LATE: from one hour after office start, every 30 minutes until office end, staff who have not punched IN
-# (and have not applied leave / an attendance request) are asked to punch or apply leave
-LATE_AFTER = 60
-LATE_EVERY = 30
+# LATE: once, when the late grace ends (office start + grace, e.g. 09:30), staff who have not punched IN
+# (and have not applied leave / an attendance request) are asked to apply leave for today
+LATE_AFTER = frappe.utils.cint(def_val["grace"]) or 30
+LATE_EVERY = 0
 def_hhmm = {}
 for k in ["in", "out"]:
     tp = str(def_val[k] or "").split(":")
@@ -13506,7 +14090,7 @@ if frappe.utils.getdate(today).weekday() != 6:
     if def_hhmm["in"]:
         start = frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00")
         end = frappe.utils.get_datetime(today + " " + (def_hhmm["out"] or "18:00") + ":00")
-        for n in range(0, 16):
+        for n in range(0, 1):
             t = frappe.utils.add_to_date(start, minutes=LATE_AFTER + LATE_EVERY * n)
             if t >= end:
                 break
@@ -13537,7 +14121,7 @@ for job in jobs:
                 and %s between from_date and to_date limit 1""", (e.name, today)):
             continue
         if lt == "LATE":
-            subj = "Not punched IN yet (" + at_txt + "). Office started at " + hhmm + ". Punch IN now, or if you are on leave today, apply for leave in SBI Office."
+            subj = "You have not punched IN today (office started at " + hhmm + "). Kindly apply leave for today in SBI Office, or punch IN now if you are at work."
         elif lt == "IN":
             subj = "Punch IN reminder: office starts at " + hhmm + ". Open SBI Office and punch IN."
         else:
@@ -13545,7 +14129,7 @@ for job in jobs:
         if frappe.db.exists("Notification Log", {"for_user": e.user_id, "subject": subj, "creation": [">=", today + " 00:00:00"]}):
             continue
         frappe.get_doc({"doctype": "Notification Log", "for_user": e.user_id, "from_user": "Administrator", "type": "Alert",
-            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#punch'>Open SBI Office</a>"}).insert(ignore_permissions=True)
+            "subject": subj, "email_content": subj + "<br><br><a href='/sbi_office#" + ("leave" if lt == "LATE" else "punch") + "'>Open SBI Office</a>"}).insert(ignore_permissions=True)
         sent = sent + 1
     frappe.db.commit()
 
@@ -13591,9 +14175,15 @@ for sj in sum_jobs:
             ("Not punched: " + ", ".join(absent) + ". " if absent else "") + ("Leave applied: " + ", ".join(leave) + "." if leave else ""))
     else:
         key = "Today's attendance:"
+        # the day's orders with values (submitted today)
+        po = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabPurchase Order` where docstatus=1 and transaction_date=%s""", today)[0]
+        so = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabSales Order` where docstatus=1 and transaction_date=%s""", today)[0]
+        si = frappe.db.sql("""select count(*), ifnull(sum(base_grand_total), 0) from `tabSales Invoice` where docstatus=1 and posting_date=%s""", today)[0]
         subj = (key + " Present " + str(len(present)) + ", Absent " + str(len(absent)) + ", Leave " + str(len(leave)) + " (of " + str(len(work)) + "). " +
             ("Absent: " + ", ".join(absent) + ". " if absent else "") + ("Leave: " + ", ".join(leave) + ". " if leave else "") +
-            ("Not punched OUT yet: " + ", ".join(still) + "." if still else ""))
+            ("Not punched OUT yet: " + ", ".join(still) + ". " if still else "") +
+            "Orders today: PO " + str(po[0]) + " (Rs " + frappe.utils.fmt_money(po[1], precision=0) + "), SO " + str(so[0]) + " (Rs " + frappe.utils.fmt_money(so[1], precision=0) +
+            "), invoices " + str(si[0]) + " (Rs " + frappe.utils.fmt_money(si[1], precision=0) + ").")
     subj = subj.strip()
     to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent = u.name and r.parenttype = 'User'
         where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest') and r.role in %s""", (tuple(sj[2]),))
@@ -14023,6 +14613,20 @@ for lf in [
     {"fieldname": "sbi_lead_remarks", "label": "Remarks", "fieldtype": "Small Text", "insert_after": "sbi_architect_email"},
 ]:
     ORDER_FIELDS.append(dict(lf, dt="Lead"))
+# SBI Office: a phone stays signed in until "Log out" (only a hash of the phone's key is kept)
+DL_DT = "SBI Device Login"
+if not frappe.db.exists("DocType", DL_DT):
+    frappe.get_doc({"doctype": "DocType", "name": DL_DT, "module": "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "Core",
+        "custom": 1, "autoname": "hash", "track_changes": 0,
+        "fields": [
+            {"fieldname": "user", "label": "User", "fieldtype": "Link", "options": "User", "in_list_view": 1, "reqd": 1, "in_standard_filter": 1},
+            {"fieldname": "device", "label": "Phone / browser", "fieldtype": "Data", "in_list_view": 1},
+            {"fieldname": "last_used", "label": "Last used", "fieldtype": "Datetime", "in_list_view": 1},
+            {"fieldname": "token_hash", "label": "Key (hash)", "fieldtype": "Data", "unique": 1, "hidden": 1},
+            {"fieldname": "password_changed", "label": "Password stamp", "fieldtype": "Data", "hidden": 1},
+        ],
+        "permissions": [{"role": "System Manager", "read": 1, "delete": 1, "report": 1, "export": 1}]}).insert(ignore_permissions=True)
+    log("doctype added: " + DL_DT + " (delete a row to sign that phone out)")
 # Project made in Lite ERP: project ID, customer GSTIN, addresses, site GPS link, budget per head (with its own cost center)
 PB_DT = "SBI Project Budget Line"
 if not frappe.db.exists("DocType", PB_DT):
@@ -14088,7 +14692,7 @@ HR_FIELDS = [
     {"dt": "HR Settings", "fieldname": "sbi_office_in_time", "label": "Office starts at", "fieldtype": "Time", "default": "09:30:00", "insert_after": "sbi_block_outside"},
     {"dt": "HR Settings", "fieldname": "sbi_office_out_time", "label": "Office ends at", "fieldtype": "Time", "default": "18:30:00", "insert_after": "sbi_office_in_time"},
     {"dt": "HR Settings", "fieldname": "sbi_late_grace", "label": "Late after (minutes of grace)", "fieldtype": "Int", "default": "10", "insert_after": "sbi_office_out_time"},
-    {"dt": "HR Settings", "fieldname": "sbi_reminder_minutes", "label": "Punch reminder (minutes before)", "fieldtype": "Int", "default": "15", "insert_after": "sbi_late_grace",
+    {"dt": "HR Settings", "fieldname": "sbi_reminder_minutes", "label": "Punch reminder (minutes before)", "fieldtype": "Int", "default": "10", "insert_after": "sbi_late_grace",
         "description": "SBI Office reminds staff this many minutes before the office start and end time. 0 = no reminders."},
     {"dt": "Employee", "fieldname": "sbi_punch_anywhere", "label": "Can punch anywhere (SBI Office)", "fieldtype": "Check", "default": "0", "insert_after": "user_id",
         "description": "Tick for field staff who punch outside the office area."},
@@ -14106,6 +14710,13 @@ HR_FIELDS = [
     {"dt": "Employee Checkin", "fieldname": "sbi_within", "label": "Inside office area", "fieldtype": "Check", "default": "1", "insert_after": "sbi_distance", "read_only": 1, "in_list_view": 1},
     {"dt": "Employee Checkin", "fieldname": "sbi_accuracy", "label": "GPS accuracy (m)", "fieldtype": "Float", "insert_after": "sbi_within", "read_only": 1},
     {"dt": "Employee Checkin", "fieldname": "sbi_remarks", "label": "Reason (if outside)", "fieldtype": "Small Text", "insert_after": "sbi_accuracy", "read_only": 1},
+    # face check: the face "fingerprint" (128 numbers per photo) kept with the employee, and how well each punch selfie matched it
+    {"dt": "Employee", "fieldname": "sbi_face_desc", "label": "Face check data (SBI Office)", "fieldtype": "Long Text", "insert_after": "sbi_face_on",
+        "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1},
+    {"dt": "Employee Checkin", "fieldname": "sbi_face_match", "label": "Face check", "fieldtype": "Data", "insert_after": "sbi_remarks", "read_only": 1, "in_list_view": 1,
+        "in_standard_filter": 1},
+    {"dt": "Employee Checkin", "fieldname": "sbi_face_distance", "label": "Face difference (0 = same, above 0.55 = not the same)", "fieldtype": "Float",
+        "insert_after": "sbi_face_match", "read_only": 1, "precision": "3"},
 ]
 for f in HR_FIELDS:
     if not frappe.db.exists("DocType", f["dt"]):
