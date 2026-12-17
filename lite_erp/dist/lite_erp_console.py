@@ -12536,7 +12536,23 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-ver { text-align: center; color: #9ca3af; font-size: 11px; margin: 6px 0 2px; cursor: pointer; }
 .sbo-about-logo { width: 64px; height: 64px; margin: 4px auto 8px; border-radius: 18px; background: #fff; border: 1px solid #eee; display: grid; place-items: center; overflow: hidden; font-size: 28px; }
 .sbo-about-logo img { max-width: 56px; max-height: 56px; }
-.sbo-about-t td { padding: 7px 4px; border-bottom: 1px solid #f3f4f6; font-size: 13px; vertical-align: top; } .sbo-about-t td:first-child { color: #6b7280; width: 42%; }'''
+.sbo-about-t td { padding: 7px 4px; border-bottom: 1px solid #f3f4f6; font-size: 13px; vertical-align: top; } .sbo-about-t td:first-child { color: #6b7280; width: 42%; }
+/* punch screen (first screen) */
+.sbo-hero { padding: 16px; }
+.sbo-hero .sbo-name { font-size: 18px; font-weight: 800; line-height: 1.2; }
+.sbo-status { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 14px auto 4px; width: fit-content; max-width: 100%; padding: 7px 14px;
+  border-radius: 999px; font-size: 13px; font-weight: 700; background: #f3f4f6; color: #374151; }
+.sbo-status i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.sbo-status.g { background: #dcfce7; color: #166534; } .sbo-status.r { background: #fee2e2; color: #991b1b; } .sbo-status.a { background: #fef3c7; color: #92400e; }
+.sbo-hero .sbo-punch { margin: 8px 0 6px; }
+.sbo-hero .sbo-gps { text-align: center; }
+.sbo-hero .sbo-shift { margin-top: 12px; }
+.sbo-quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.sbo-quick a { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 6px; background: #fff; border: 1px solid #eceef1; border-radius: 16px;
+  font-size: 12px; font-weight: 600; color: var(--ink); text-align: center; cursor: pointer; text-decoration: none; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.sbo-quick a span { font-size: 22px; }
+.sbo-quick a:active { transform: scale(.97); }
+.sbo-nav a { font-size: 11px; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -12953,7 +12969,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
 		const d = S.d || {};
-		const tabs = [["punch", "Today", ICON.home], ["month", "My month", ICON.cal]];
+		const tabs = [["punch", "Punch", ICON.finger], ["today", "Today", ICON.home], ["month", "My month", ICON.cal]];
 		if ((d.sites || []).length) tabs.push(["site", "Site", ICON.site]);
 		if (d.is_manager) tabs.push(["team", "Team", ICON.team]);
 		return `<div class="sbo-top"><div class="sbo-logo">${d.logo ? `<img src="${esc(d.logo)}" alt="">` : "⏱"}</div>
@@ -12981,6 +12997,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const [h, m] = o.in_time.split(":").map(Number); const x = new Date(); x.setHours(h, m + (Number(o.grace) || 30), 0, 0);
 		return Date.now() >= x.getTime();
 	}
+	// first screen: the punch – who, status, the big button, GPS and office times
 	function viewPunch() {
 		const d = S.d, e = d.employee, o = d.office || {};
 		if (!e && d.is_manager) return picker() + `<div class="sbo-card"><div class="sbo-mut">Your own login (${esc(d.user)}) is not linked to an employee, so you cannot punch for yourself.
@@ -12992,38 +13009,57 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const logs = d.logs || [];
 		const firstIn = logs.find((l) => l.log_type === "IN");
 		const lastOut = logs.filter((l) => l.log_type === "OUT").pop();
+		const hr = new Date().getHours();
+		const hello = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+		const status = !logs.length ? (d.on_leave ? ["On leave today", "a"] : d.is_holiday ? ["Holiday today", "a"] : ["Not punched in yet", "r"])
+			: next === "OUT" ? ["In office since " + (firstIn ? firstIn.t : ""), "g"] : ["Punched out at " + (lastOut ? lastOut.t : ""), "n"];
 		let h = picker();
+		h += appBanner().replace(/<div class="sbo-row"[^]*?<\/div>/, "");
+		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
+			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave today, kindly apply leave.</div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
+			<button class="sbo-btn" data-a="golite" data-k="me-att">Attendance request</button></div></div>`;
+		if (!o.set) h += `<div class="sbo-banner warn">The office place is not set yet. ${d.is_manager ? "Open Team → Office place, stand inside the office and press “Set office here”." : "Ask HR to set it."}</div>`;
+		h += `<div class="sbo-card sbo-hero">
+			<div class="sbo-who"><div class="sbo-av">${e.image ? `<img src="${esc(e.image)}" alt="">` : esc(ini)}</div>
+				<div style="min-width:0"><div class="sbo-mut">${hello},</div><div class="sbo-name">${esc(e.employee_name)}</div>
+				<div class="sbo-mut">${esc([e.designation, e.department].filter(Boolean).join(" · ") || e.name)}</div></div></div>
+			<div class="sbo-status ${status[1]}"><i></i>${esc(status[0])}${d.hours ? ` · ${d.hours.toFixed(1)} h` : ""}</div>
+			<div class="sbo-punch"><button class="sbo-ring ${next === "OUT" ? "out" : ""}" data-a="open">${ICON.finger}<b>PUNCH ${next}</b><span>tap · selfie + location</span></button></div>
+			<div class="sbo-gps" data-gps></div>
+			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
+				<div><b>${d.month || 0}</b><span>days this month</span></div></div>
+			${e.face_check && !e.face_ready ? `<div class="sbo-note sbo-mut">📸 Before the first punch the app records your face once (front, left, right) – 20 seconds.</div>` : ""}</div>`;
+		const quick = [["tab", "today", "🕘", "Today's punches"], ["tab", "month", "📅", "My month"], ["golite", "me-leave", "🌴", "Apply leave"], ["golite", "me-att", "📝", "Attendance request"]];
+		if ((d.sites || []).length) quick.splice(2, 0, ["tab", "site", "🏗", "Site"]);
+		h += `<div class="sbo-quick">${quick.map((x) => `<a data-a="${x[0]}" ${x[0] === "tab" ? `data-t="${x[1]}"` : `data-k="${x[1]}"`}><span>${x[2]}</span>${esc(x[3])}</a>`).join("")}</div>`;
+		return h;
+	}
+	// second screen: today's punches, holidays, face record, phone set-up
+	function viewToday() {
+		const d = S.d, e = d.employee;
+		if (!e) return viewPunch();
+		const logs = d.logs || [];
+		let h = "";
 		if (!NATIVE && "Notification" in window && !(IOS && !STANDALONE) && (Notification.permission === "default" || (WEBPUSH && Notification.permission === "granted" && !webPushOn())))
 			h += `<div class="sbo-banner info">🔔 <span>Get punch reminders and alerts on this ${IOS ? "iPhone" : "phone"}, even when SBI Office is closed.</span><button class="sbo-btn sm pri" data-a="notify">Turn on</button></div>`;
 		if (IOS && !STANDALONE) h += `<div class="sbo-banner warn">🔔 <span><b>iPhone notifications:</b> add SBI Office to the Home Screen first (Safari → Share → Add to Home Screen). Open it from the Home Screen and tap <b>Turn on</b> for notifications.</span></div>`;
 		if (d.is_holiday) h += `<div class="sbo-banner info">Today is a holiday. You can still punch if you are working.</div>`;
-		h += appBanner();
-		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
-			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave or working outside, tell HR here.</div>
-			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
-			<button class="sbo-btn" data-a="golite" data-k="me-att">Attendance request</button></div></div>`;
-		if (!o.set) h += `<div class="sbo-banner warn">The office place is not set yet. ${d.is_manager ? "Open Team → Office place, stand inside the office and press “Set office here”." : "Ask HR to set it."}</div>`;
-		h += `<div class="sbo-card"><div class="sbo-who"><div class="sbo-av">${e.image ? `<img src="${esc(e.image)}" alt="">` : esc(ini)}</div>
-			<div><div class="sbo-name">${esc(e.employee_name)}</div><div class="sbo-mut">${esc([e.designation, e.department].filter(Boolean).join(" · ") || e.name)}</div></div></div>
-			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
-				<div><b>${d.hours ? d.hours.toFixed(1) + " h" : "–"}</b><span>worked today</span></div></div>
-			<div class="sbo-gps" data-gps></div>
-			<div class="sbo-punch"><button class="sbo-ring ${next === "OUT" ? "out" : ""}" data-a="open">${ICON.finger}<b>PUNCH ${next}</b><span>tap · selfie + location</span></button></div>
-			<div class="sbo-note sbo-mut">${firstIn ? `In at <b>${esc(firstIn.t)}</b>` : "Not punched in yet"}${lastOut ? ` · Out at <b>${esc(lastOut.t)}</b>` : ""} · ${d.month || 0} day(s) this month</div></div>`;
-		let appCard = !NATIVE && /android/i.test(navigator.userAgent || "") ? `<div class="sbo-banner info">📱 Install the SBI Office Android app for punch reminders.<a class="sbo-btn sm pri" href="${APK}" download>Download</a></div>` : "";
-		if (IOS && !STANDALONE) appCard = `<div class="sbo-banner info">📱 <span><b>Install on iPhone:</b> open this page in <b>Safari</b>, tap <b>Share</b> (□↑) → <b>Add to Home Screen</b> → Add. SBI Office then opens like an app.</span></div>`;
-		const faces = e.enrolled ? `<div class="sbo-card"><h3>Face record <span class="sbo-mut">${esc(e.sbi_face_on ? "taken " + e.sbi_face_on : "")}</span></h3>
-			<div class="sbo-faces">${["front", "left", "right"].map((k) => e["sbi_face_" + k] ? `<a href="${esc(e["sbi_face_" + k])}" target="_blank"><img src="${esc(e["sbi_face_" + k])}" alt=""><i>${k}</i></a>` : "").join("")}</div>
-			${d.is_manager ? `<div class="sbo-row"><button class="sbo-btn sm" data-a="resetface">Retake face photos</button></div>` : ""}</div>`
-			: `<div class="sbo-banner info">📸 First punch: the app takes 3 face photos (front, left, right) for your record. It takes 20 seconds.</div>`;
-		const hn = d.holidays_next || [];
-		if (hn.length || d.is_manager) appCard += `<div class="sbo-card"><h3>🗓 Next holidays ${d.is_manager ? `<a class="sbo-mut" data-a="tab" data-t="team">Add / remove ›</a>` : ""}</h3>
-			${hn.length ? `<ul class="sbo-hl">${hn.map((x) => `<li><b>${esc(dmy(x.d))}</b> <span class="sbo-mut">${esc(new Date(x.d + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short" }))}</span> ${esc(x.description)}</li>`).join("")}</ul>` : `<div class="sbo-mut">No holidays added yet.</div>`}</div>`;
-		h += appCard + `<div class="sbo-card"><h3>Today</h3>${logs.length ? `<ul class="sbo-tl">${logs.map((l) => `<li><span class="sbo-tag ${l.log_type === "OUT" ? "out" : ""}">${esc(l.log_type)}</span>
+		h += `<div class="sbo-card"><h3>🕘 Today's punches <span class="sbo-mut">${esc(new Date().toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" }))}</span></h3>${logs.length ? `<ul class="sbo-tl">${logs.map((l) => `<li><span class="sbo-tag ${l.log_type === "OUT" ? "out" : ""}">${esc(l.log_type)}</span>
 			<span class="t">${esc(l.t)}</span><span class="m">${l.distance ? km(l.distance) + " from office" : ""}${l.within === 0 ? ` <span class="sbo-pill r">outside</span>` : ""}
 			${l.address ? `<br>📍 ${esc(l.address)}` : ""}${l.photo ? `<br><a href="${esc(l.photo)}" target="_blank">selfie</a>` : ""}${l.latitude ? ` · <a href="https://maps.google.com/?q=${l.latitude},${l.longitude}" target="_blank">map</a>` : ""}</span></li>`).join("")}</ul>`
-			: `<div class="sbo-mut">No punch yet today.</div>`}</div>`;
-		h += faces;
+			: `<div class="sbo-mut">No punch yet today. <a data-a="tab" data-t="punch">Punch now ›</a></div>`}</div>`;
+		h += appBanner();
+		if (!NATIVE && /android/i.test(navigator.userAgent || "")) h += `<div class="sbo-banner info">📱 Install the SBI Office Android app for punch reminders.<a class="sbo-btn sm pri" href="${APK}" download>Download</a></div>`;
+		if (IOS && !STANDALONE) h += `<div class="sbo-banner info">📱 <span><b>Install on iPhone:</b> open this page in <b>Safari</b>, tap <b>Share</b> (□↑) → <b>Add to Home Screen</b> → Add. SBI Office then opens like an app.</span></div>`;
+		const hn = d.holidays_next || [];
+		if (hn.length || d.is_manager) h += `<div class="sbo-card"><h3>🗓 Next holidays ${d.is_manager ? `<a class="sbo-mut" data-a="tab" data-t="team">Add / remove ›</a>` : ""}</h3>
+			${hn.length ? `<ul class="sbo-hl">${hn.map((x) => `<li><b>${esc(dmy(x.d))}</b> <span class="sbo-mut">${esc(new Date(x.d + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short" }))}</span> ${esc(x.description)}</li>`).join("")}</ul>` : `<div class="sbo-mut">No holidays added yet.</div>`}</div>`;
+		h += e.enrolled ? `<div class="sbo-card"><h3>Face record <span class="sbo-mut">${esc(e.sbi_face_on ? "taken " + e.sbi_face_on : "")}</span></h3>
+			<div class="sbo-faces">${["front", "left", "right"].map((k) => e["sbi_face_" + k] ? `<a href="${esc(e["sbi_face_" + k])}" target="_blank"><img src="${esc(e["sbi_face_" + k])}" alt=""><i>${k}</i></a>` : "").join("")}</div>
+			${e.face_check ? `<div class="sbo-mut" style="margin-top:6px">${e.face_ready ? "✅ Face check is on: every punch selfie is matched with these photos." : "Face check needs these photos once more – taken at your next punch."}</div>` : ""}
+			${d.is_manager ? `<div class="sbo-row"><button class="sbo-btn sm" data-a="resetface">Retake face photos</button></div>` : ""}</div>`
+			: `<div class="sbo-banner info">📸 First punch: the app takes 3 face photos (front, left, right) for your record. It takes 20 seconds.</div>`;
 		return h;
 	}
 	function viewMonth() {
@@ -13204,7 +13240,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	function render() {
 		if (!S.d) return;
-		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : viewPunch();
+		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : S.tab === "today" ? viewToday() : viewPunch();
 		$("#sbo").innerHTML = shell(body);
 		clock();
 		gpsPaint();

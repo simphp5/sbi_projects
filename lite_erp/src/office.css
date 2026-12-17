@@ -255,3 +255,19 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-about-logo { width: 64px; height: 64px; margin: 4px auto 8px; border-radius: 18px; background: #fff; border: 1px solid #eee; display: grid; place-items: center; overflow: hidden; font-size: 28px; }
 .sbo-about-logo img { max-width: 56px; max-height: 56px; }
 .sbo-about-t td { padding: 7px 4px; border-bottom: 1px solid #f3f4f6; font-size: 13px; vertical-align: top; } .sbo-about-t td:first-child { color: #6b7280; width: 42%; }
+/* punch screen (first screen) */
+.sbo-hero { padding: 16px; }
+.sbo-hero .sbo-name { font-size: 18px; font-weight: 800; line-height: 1.2; }
+.sbo-status { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 14px auto 4px; width: fit-content; max-width: 100%; padding: 7px 14px;
+  border-radius: 999px; font-size: 13px; font-weight: 700; background: #f3f4f6; color: #374151; }
+.sbo-status i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.sbo-status.g { background: #dcfce7; color: #166534; } .sbo-status.r { background: #fee2e2; color: #991b1b; } .sbo-status.a { background: #fef3c7; color: #92400e; }
+.sbo-hero .sbo-punch { margin: 8px 0 6px; }
+.sbo-hero .sbo-gps { text-align: center; }
+.sbo-hero .sbo-shift { margin-top: 12px; }
+.sbo-quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.sbo-quick a { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 6px; background: #fff; border: 1px solid #eceef1; border-radius: 16px;
+  font-size: 12px; font-weight: 600; color: var(--ink); text-align: center; cursor: pointer; text-decoration: none; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.sbo-quick a span { font-size: 22px; }
+.sbo-quick a:active { transform: scale(.97); }
+.sbo-nav a { font-size: 11px; }
