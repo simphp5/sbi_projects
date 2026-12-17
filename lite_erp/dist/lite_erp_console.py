@@ -5558,8 +5558,10 @@ function frameCrumbs() {
 			const href = a.getAttribute("href") || "";
 			if (a.dataset.lx === href + "|" + (S.menu || "")) return;
 			const path = href.split("?")[0].split("#")[0].replace(/\/+$/, "");
-			const seg = decodeURIComponent(path.split("/").pop() || "");
-			const homeLink = !seg || /^\/(app|desk)$/.test(path) || path === "" || !a.textContent.trim();
+			// /desk/<doctype>, /desk/<doctype>/view/List, /desk/<doctype>/<name>: the first part after /desk is what it opens
+			const parts = path.split("/").filter(Boolean);
+			const seg = decodeURIComponent((parts[0] === "app" || parts[0] === "desk" ? parts[1] : parts[0]) || "");
+			const homeLink = !seg || !a.textContent.trim();
 			if (!homeLink && isDoc(seg)) { a.dataset.lx = href + "|" + (S.menu || ""); return; }
 			a.dataset.lxGo = homeLink ? "home" : "menu";
 			if (!homeLink) { const m = menuOf(); if (m) a.textContent = m.label; }
