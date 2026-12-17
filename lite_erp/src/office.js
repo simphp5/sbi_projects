@@ -3,7 +3,7 @@
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.4", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.5", WEB_DATE = "17-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -330,15 +330,15 @@
 			if (!AC) return;
 			const ac = S.ac || (S.ac = new AC());
 			if (ac.state === "suspended") ac.resume();
-			// one bell strike: a base tone with bell overtones that fades out
+			// one short "ding" (about a quarter second), no repeat
 			const t0 = ac.currentTime + 0.02;
-			[[880, 0.55], [1760, 0.22], [2640, 0.12], [1318.5, 0.1]].forEach((p) => {
+			[[1320, 0.5], [2640, 0.15]].forEach((p) => {
 				const o = ac.createOscillator(), g = ac.createGain();
 				o.type = "sine"; o.frequency.value = p[0];
 				g.gain.setValueAtTime(0.0001, t0);
-				g.gain.exponentialRampToValueAtTime(p[1], t0 + 0.01);
-				g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.6);
-				o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + 1.65);
+				g.gain.exponentialRampToValueAtTime(p[1], t0 + 0.008);
+				g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
+				o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + 0.3);
 			});
 		} catch (e) { /* no sound on this browser */ }
 	}
@@ -347,10 +347,12 @@
 		const now = Date.now();
 		if (!quiet && now - (S.lastBell || 0) > 5000) {
 			S.lastBell = now;
-			try { navigator.vibrate && navigator.vibrate(400); } catch (e) { /* ignore */ }
-			if (!document.hidden && (!NATIVE || verLt(APP_VER, "1.1"))) chime();
+			try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) { /* ignore */ }
+			if (!document.hidden) chime();
 		}
 		if (!document.hidden) toast(t.title + " – " + t.body, "warn");
+		// app open on the screen: the short ding and the message are enough – no phone notification with the long app bell
+		if (NATIVE && !document.hidden) return;
 		if (NATIVE) { try { NATIVE.notify(t.title, t.body); return; } catch (e) { /* fall back */ } }
 		if (!("Notification" in window) || Notification.permission !== "granted") { toast(t.title + " – " + t.body, "info"); return; }
 		const opt = { body: t.body, tag: "sbo-" + t.key, renotify: true, icon: (S.d && S.d.logo) || undefined, data: { url: APP } };
