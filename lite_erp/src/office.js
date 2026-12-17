@@ -3,7 +3,7 @@
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.2", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.3", WEB_DATE = "17-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -1256,7 +1256,8 @@
 	}
 	// ---------------------------------------------------------------- SITE: one app for the site in-charge (labour, expenses, material, requests)
 	const SITE_TOOLS = [
-		{ k: "labour", ic: "👷", t: "Labour attendance", d: "Face punch for labour, enrol new labour, roster", url: (p) => "/sbi_site?project=" + encodeURIComponent(p) },
+		{ k: "labour", ic: "👷", t: "Labour attendance", d: "Camera opens straight away – face punch IN / OUT, new worker registers here", native: 1 },
+		{ k: "workers", ic: "👥", t: "Workers", d: "Worker list, edit details, Aadhaar, move to this site", url: (p) => "/sbi_site?project=" + encodeURIComponent(p), click: "#btnWorkers" },
 		{ k: "exp", ic: "🚜", t: "Expenses & equipment", d: "Equipment rent / hire, diesel, subcontract, transport", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "exp" },
 		{ k: "prg", ic: "📈", t: "Work progress", d: "Today's work done against the stage", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "prg" },
 		{ k: "mat", ic: "📦", t: "Material issue", d: "Issue material from the site store", url: (p) => "/sbi_ops?project=" + encodeURIComponent(p), tab: "mat" },
@@ -1356,6 +1357,7 @@
 	function siteOpen(k) {
 		const s = curSite(), t = SITE_TOOLS.find((x) => x.k === k);
 		if (!s || !t) return;
+		if (t.native) { labOpen(); return; }
 		const ov = document.createElement("div");
 		ov.className = "sbo-frame";
 		ov.innerHTML = `<div class="sbo-frame-top"><button data-a="frame-close" aria-label="Back">‹</button><div><b>${esc(t.t)}</b><span>${esc(s.project_name || s.name)}</span></div></div>
@@ -1363,6 +1365,7 @@
 			<iframe src="${t.url(s.name)}" allow="camera; geolocation; microphone" title="${esc(t.t)}"></iframe>`;
 		document.body.appendChild(ov);
 		document.body.classList.add("sbo-noscroll");
+		navGap();
 		const fr = ov.querySelector("iframe");
 		fr.addEventListener("load", () => {
 			ov.querySelector(".sbo-frame-load").remove();
@@ -1372,6 +1375,7 @@
 				const st = doc.createElement("style");
 				st.textContent = "header,.topbar,.hdr,.app-header,.sbiNav,.tabs{display:none!important} body{padding-top:0!important;padding-bottom:16px!important}";
 				doc.head.appendChild(st);
+				if (t.click) { const c0 = () => { const b = doc.querySelector(t.click); if (b) b.click(); return !!b; }; if (!c0()) setTimeout(c0, 900); }
 				if (t.tab) { const b = doc.querySelector('[data-t="' + t.tab + '"]'); if (b) b.click(); else setTimeout(() => { const b2 = doc.querySelector('[data-t="' + t.tab + '"]'); if (b2) b2.click(); }, 800); }
 			} catch (e) { /* different page: leave it as it is */ }
 		});
@@ -1381,6 +1385,327 @@
 		if (f) f.remove();
 		document.body.classList.remove("sbo-noscroll");
 		if (S.tab === "site") { S.reqs = null; S.cash = null; render(); }
+	}
+	// the footer stays visible under the site screens
+	function navGap() {
+		const n = document.querySelector(".sbo-nav");
+		document.documentElement.style.setProperty("--navh", (n ? n.offsetHeight : 0) + "px");
+	}
+	// ---------------------------------------------------------------- LABOUR ATTENDANCE (camera opens at once; only IN and OUT)
+	const SITE_API = "/api/method/sbi_projects.sbi_projects.sbi_site_api.";
+	async function siteApi(m, args, retried) {
+		const r = await fetch(SITE_API + m, { method: "POST", credentials: "same-origin",
+			headers: { "Content-Type": "application/json", "Accept": "application/json", "X-Frappe-CSRF-Token": await token(retried) }, body: JSON.stringify(args || {}) });
+		let j = {};
+		try { j = await r.json(); } catch (e) { /* not json */ }
+		if (!retried && r.status === 400 && /csrf/i.test(JSON.stringify(j))) return siteApi(m, args, true);
+		if (!r.ok) throw new Error(serverMsg(j));
+		return j.message;
+	}
+	// labour faces were recorded with the full landmark model: use the same one here so the match is exact
+	let labLib = null;
+	function loadLabFace() {
+		if (labLib) return labLib;
+		labLib = (async () => {
+			if (!(await loadFaceApi())) return null;
+			try { await Promise.all([window.faceapi.nets.faceLandmark68Net.loadFromUri(FACEMODEL), window.faceapi.nets.faceRecognitionNet.loadFromUri(FACEMODEL)]); return true; }
+			catch (e) { labLib = null; return null; }
+		})();
+		return labLib;
+	}
+	function labMsg(t, sub, tone) {
+		const b = $("#lab-who"), s2 = $("#lab-sub"), st = $("#lab-stage");
+		if (b) b.textContent = t || "";
+		if (s2) s2.textContent = sub || "";
+		if (st) st.dataset.tone = tone || "";
+	}
+	async function labOpen() {
+		const s = curSite();
+		if (!s) return;
+		labClose(true);
+		let facing = "user";
+		try { facing = localStorage.getItem("sbo-lab-cam") || "user"; } catch (e) { /* ignore */ }
+		S.lab = { site: s, facing: facing, stream: null, busy: false, good: 0, miss: 0, cool: {}, done: [], roster: null, timer: null };
+		startGps();
+		const ov = document.createElement("div");
+		ov.className = "sbo-frame sbo-lab";
+		ov.id = "sbo-lab";
+		ov.innerHTML = `<div class="sbo-frame-top"><button data-a="lab-close" aria-label="Back">‹</button><div style="flex:1;min-width:0"><b>Labour attendance</b><span>${esc(s.project_name || s.name)}</span></div>
+				<button data-a="lab-flip" aria-label="Switch camera" title="Switch front / back camera">⇆</button></div>
+			<div class="sbo-lab-body">
+				<div class="sbo-lab-stage" id="lab-stage"><video id="lab-video" playsinline autoplay muted></video><div class="sbo-lab-ring"></div>
+					<div class="sbo-lab-count hide" id="lab-count"></div>
+					<div class="sbo-lab-badge"><b id="lab-who">Starting the camera…</b><span id="lab-sub">Getting face check ready</span></div></div>
+				<div class="sbo-lab-act hide" id="lab-act"></div>
+				<div class="sbo-lab-info"><div class="sbo-lab-onsite" id="lab-onsite">Workers at this site: loading…</div><a data-a="lab-workers">All workers ›</a></div>
+				<ul class="sbo-lab-today" id="lab-today"><li class="sbo-mut">Show each worker's face to the camera. The first punch of the day is <b>IN</b>, the next is <b>OUT</b>.</li></ul>
+			</div>`;
+		document.body.appendChild(ov);
+		document.body.classList.add("sbo-noscroll");
+		navGap();
+		labRoster();
+		siteApi("enroll_options").then((o) => { if (S.lab) S.lab.opts = o || {}; }).catch(() => {});
+		await labCam();
+		const ok = await loadLabFace();
+		if (!S.lab) return;
+		if (!ok) { labMsg("Face check could not load", "Check the internet and open again.", "err"); return; }
+		labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
+		labLoop();
+	}
+	async function labCam() {
+		const L = S.lab;
+		if (!L) return;
+		if (L.stream) L.stream.getTracks().forEach((t) => t.stop());
+		try {
+			L.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: L.facing, width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
+			const v = $("#lab-video");
+			v.srcObject = L.stream;
+			v.classList.toggle("mirror", L.facing === "user");
+		} catch (e) {
+			L.stream = null;
+			labMsg("Camera is not allowed", "Allow the camera for this app and open again.", "err");
+		}
+	}
+	function labFlip() {
+		const L = S.lab;
+		if (!L) return;
+		L.facing = L.facing === "user" ? "environment" : "user";
+		try { localStorage.setItem("sbo-lab-cam", L.facing); } catch (e) { /* ignore */ }
+		labCam();
+	}
+	function labClose(quiet) {
+		const L = S.lab;
+		if (L) { if (L.stream) L.stream.getTracks().forEach((t) => t.stop()); clearInterval(L.timer); }
+		S.lab = null;
+		const o = $("#sbo-lab");
+		if (o) o.remove();
+		if (!quiet) document.body.classList.remove("sbo-noscroll");
+	}
+	async function labRoster() {
+		const L = S.lab;
+		if (!L) return;
+		try {
+			const r = await siteApi("roster", { project: L.site.name });
+			if (!S.lab) return;
+			L.roster = r || [];
+			const on = L.roster.filter((x) => x.on_site).length, inn = L.roster.filter((x) => x.last).length;
+			const el = $("#lab-onsite");
+			if (el) el.innerHTML = `<b>${L.roster.length}</b> workers · <b>${inn}</b> came today · <b class="g">${on}</b> on site now`;
+		} catch (e) { const el = $("#lab-onsite"); if (el) el.textContent = "Workers: " + e.message; }
+	}
+	async function labLoop() {
+		const L = S.lab;
+		if (!L) return;
+		const v = $("#lab-video");
+		if (!L.busy && L.stream && v && v.videoWidth) {
+			try {
+				const det = await window.faceapi.detectSingleFace(v, new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }));
+				if (S.lab !== L) return;
+				if (det && det.box.width / v.videoWidth >= 0.16 && det.score >= 0.55) {
+					L.good++;
+					labMsg("Hold still…", "Reading the face", "near");
+					if (L.good >= 2) {
+						L.busy = true;
+						L.good = 0;
+						const r = await window.faceapi.detectSingleFace(v, new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })).withFaceLandmarks().withFaceDescriptor();
+						if (r && r.descriptor) await labMatch(Array.prototype.map.call(r.descriptor, (x) => Math.round(x * 100000) / 100000));
+						else L.busy = false;
+					}
+				} else if (det) { L.good = 0; labMsg("Come a little closer", "Fill the circle with the face.", "near"); }
+				else { L.good = 0; labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle."); }
+			} catch (e) { L.busy = false; }
+		}
+		if (S.lab === L) setTimeout(labLoop, 220);
+	}
+	function labRelease(ms) { const L = S.lab; setTimeout(() => { if (S.lab === L && L) { L.busy = false; L.good = 0; } }, ms || 600); }
+	function labPhoto(name, lt) {
+		const v = $("#lab-video");
+		if (!v || !v.videoWidth) return "";
+		const w = Math.min(900, v.videoWidth), h = Math.round(w * v.videoHeight / v.videoWidth);
+		const c = document.createElement("canvas");
+		c.width = w; c.height = h;
+		const g = c.getContext("2d");
+		if (S.lab && S.lab.facing === "user") { g.translate(w, 0); g.scale(-1, 1); }
+		g.drawImage(v, 0, 0, w, h);
+		g.setTransform(1, 0, 0, 1, 0, 0);
+		if (name) {
+			const s = (S.lab || {}).site || {}, p = S.pos, now = new Date();
+			const fs = Math.max(14, Math.round(w / 30)), lh = Math.round(fs * 1.35);
+			const rows = [[name + (lt ? "  ·  " + lt : ""), "bold " + Math.round(fs * 1.15) + "px Arial", lt === "OUT" ? "#fecaca" : "#bbf7d0"],
+				[now.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) + "  " + now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }), fs + "px Arial", "#fff"],
+				[(s.project_name || s.name || "") + (p ? "  ·  " + p.lat.toFixed(5) + ", " + p.lng.toFixed(5) + " ±" + p.acc + "m" : "  ·  GPS not found"), fs + "px Arial", "#e5e7eb"]];
+			const bh = rows.length * lh + fs;
+			g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(0, h - bh, w, bh);
+			g.fillStyle = "#c8102e"; g.fillRect(0, h - bh, Math.round(fs * 0.35), bh);
+			rows.forEach((r, i) => { g.font = r[1]; g.fillStyle = r[2]; g.fillText(r[0], fs * 0.8, h - bh + fs * 0.6 + lh * (i + 0.75)); });
+			g.font = "bold " + Math.round(fs * 0.8) + "px Arial"; g.fillStyle = "rgba(255,255,255,.85)"; g.fillText("SBI Office", w - fs * 5.5, fs * 1.4);
+		}
+		return c.toDataURL("image/jpeg", 0.8);
+	}
+	function labAct(html) {
+		const a = $("#lab-act");
+		if (!a) return;
+		a.innerHTML = html || "";
+		a.classList.toggle("hide", !html);
+	}
+	async function labMatch(desc) {
+		const L = S.lab;
+		labMsg("Checking…", "Finding the worker", "near");
+		let m = null;
+		try { m = await siteApi("match", { embedding: desc, project: L.site.name }); }
+		catch (e) { labMsg("Could not check", e.message, "err"); labRelease(2500); return; }
+		if (S.lab !== L) return;
+		if (m) { L.miss = 0; return labDecide(m); }
+		// not at this site: maybe registered at another site, else a new worker
+		L.miss++;
+		if (L.miss < 2) { labMsg("Not recognised yet", "Hold still – checking again", "warn"); labRelease(700); return; }
+		L.miss = 0;
+		let any = null;
+		try { any = await siteApi("match_any", { embedding: desc }); } catch (e) { /* ignore */ }
+		if (S.lab !== L) return;
+		L.desc = desc;
+		L.facePhoto = labPhoto("", "");
+		if (any) {
+			L.other = any;
+			labMsg(any.name, "Registered at another site", "warn");
+			labAct(`<div class="sbo-lab-q"><img src="${L.facePhoto}" alt=""><div><b>${esc(any.name)}</b> is registered at another site.<div class="sbo-mut">Move this worker to ${esc(L.site.project_name || L.site.name)} and punch IN?</div></div></div>
+				<div class="sbo-row"><button class="sbo-btn" data-a="lab-cancel">Not this person</button><button class="sbo-btn pri" data-a="lab-move">Move here &amp; punch IN</button></div>`);
+			return;
+		}
+		labMsg("New worker", "Not registered at this site", "warn");
+		labNewForm();
+	}
+	function labNewForm() {
+		const L = S.lab, o = L.opts || {};
+		const sel = (id, arr, ph) => `<select id="${id}">${ph ? `<option value="">${esc(ph)}</option>` : ""}${(arr || []).map((x) => `<option>${esc(x)}</option>`).join("")}</select>`;
+		labAct(`<div class="sbo-lab-q"><img src="${L.facePhoto}" alt=""><div><b>New worker – not registered here</b><div class="sbo-mut">This photo will be saved as the worker's face. Fill the details and register – the IN punch is recorded at once.</div></div></div>
+			<div class="sbo-seg"><a data-a="lab-wt" data-k="Labour" class="on">Labour</a><a data-a="lab-wt" data-k="Employee">Staff (employee)</a></div>
+			<label class="sbo-lbl">Name *<input id="lab-n" placeholder="Full name" autocomplete="off"></label>
+			<div class="sbo-me-2"><label class="sbo-lbl">Gender${sel("lab-g", o.gender || ["Male", "Female", "Other"])}</label><label class="sbo-lbl">Mobile<input id="lab-ph" type="tel" inputmode="tel" placeholder="10 digits"></label></div>
+			<div class="sbo-me-2"><label class="sbo-lbl">Skill${sel("lab-sk", o.skill, "–")}</label><label class="sbo-lbl">Wage type${sel("lab-wty", o.wage_types, "–")}</label></div>
+			<label class="sbo-lbl">Wage (₹ per day / unit)<input id="lab-wr" type="number" inputmode="decimal" min="0"></label>
+			<div class="sbo-row"><button class="sbo-btn" data-a="lab-cancel">Retake / cancel</button><button class="sbo-btn pri" data-a="lab-reg">Register &amp; punch IN</button></div>`);
+		setTimeout(() => { const n = $("#lab-n"); if (n) n.focus(); }, 60);
+	}
+	function labCancel() {
+		const L = S.lab;
+		if (!L) return;
+		clearInterval(L.timer);
+		$("#lab-count") && $("#lab-count").classList.add("hide");
+		labAct("");
+		L.pending = null;
+		labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
+		labRelease(1200);
+	}
+	async function labMove(btn) {
+		const L = S.lab;
+		if (!L || !L.other) return;
+		btn.disabled = true;
+		try {
+			await siteApi("assign_site", { worker_type: L.other.type, worker_id: L.other.id, project: L.site.name });
+			labAct("");
+			labRoster();
+			labDecide(L.other);
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
+	}
+	async function labRegister(btn) {
+		const L = S.lab;
+		const name = ($("#lab-n").value || "").trim();
+		if (!name) { toast("Type the worker's name.", "warn"); $("#lab-n").focus(); return; }
+		const ph = ($("#lab-ph").value || "").replace(/\D/g, "");
+		if (ph && ph.length !== 10) { toast("The mobile number must have 10 digits.", "warn"); return; }
+		const wt = (document.querySelector("[data-a=lab-wt].on") || {}).dataset ? document.querySelector("[data-a=lab-wt].on").dataset.k : "Labour";
+		btn.disabled = true;
+		btn.textContent = "Registering…";
+		try {
+			const r = await siteApi("enroll", { worker_type: wt, name: name, embedding: L.desc, photo: L.facePhoto, project: L.site.name,
+				gender: $("#lab-g").value, skill: $("#lab-sk").value, wage_type: $("#lab-wty").value, wage_rate: $("#lab-wr").value || 0, phone: ph });
+			if (r && r.duplicate) {
+				L.other = r;
+				labAct(`<div class="sbo-lab-q"><img src="${L.facePhoto}" alt=""><div>This face is already registered as <b>${esc(r.name)}</b>.<div class="sbo-mut">Move ${esc(r.name)} to this site and punch IN?</div></div></div>
+					<div class="sbo-row"><button class="sbo-btn" data-a="lab-cancel">Cancel</button><button class="sbo-btn pri" data-a="lab-move">Move here &amp; punch IN</button></div>`);
+				return;
+			}
+			toast(name + " registered at this site.", "ok");
+			labAct("");
+			labRoster();
+			labDecide({ type: r.type, id: r.id, name: r.name });
+		} catch (e) { btn.disabled = false; btn.textContent = "Register & punch IN"; toast(e.message, "warn"); }
+	}
+	// IN if the worker has no IN today, else OUT; both done = nothing more today
+	async function labDecide(m) {
+		const L = S.lab;
+		if (!L) return;
+		const last = L.cool[m.id];
+		if (last && Date.now() - last < 25000) { labMsg(m.name, "Just recorded – next worker please", "ok"); labRelease(1500); return; }
+		let ds = {};
+		try { ds = await siteApi("day_status", { worker_type: m.type, worker_id: m.id, project: L.site.name }) || {}; }
+		catch (e) { labMsg("Could not check", e.message, "err"); labRelease(2500); return; }
+		if (S.lab !== L) return;
+		const P = ds.punches || [];
+		const inP = P.find((x) => x.log_type === "IN"), outP = P.find((x) => x.log_type === "OUT");
+		if (inP && outP) {
+			L.cool[m.id] = Date.now();
+			labMsg(m.name, "Today's IN " + inP.time + " and OUT " + outP.time + " are already recorded", "warn");
+			try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) { /* ignore */ }
+			labRelease(2500);
+			return;
+		}
+		const lt = inP ? "OUT" : "IN";
+		L.pending = { m: m, lt: lt, photo: labPhoto(m.name, lt) };
+		if (lt === "OUT" && inP) {
+			const n = new Date(), t = inP.time.split(":");
+			const mins = (n.getHours() * 60 + n.getMinutes()) - (Number(t[0]) * 60 + Number(t[1]));
+			if (mins < 60) {
+				labMsg(m.name, "Punched IN at " + inP.time, "warn");
+				labAct(`<div class="sbo-lab-q"><img src="${L.pending.photo}" alt=""><div><b>${esc(m.name)}</b> punched IN only ${mins} min ago (${esc(inP.time)}).<div class="sbo-mut">Record OUT now? Press Done only if the worker is leaving the site.</div></div></div>
+					<div class="sbo-row"><button class="sbo-btn" data-a="lab-cancel">Cancel</button><button class="sbo-btn pri" data-a="lab-go">Done – record OUT</button></div>`);
+				return;
+			}
+		}
+		// on time: short countdown with Cancel, then recorded by itself
+		let n = 2;
+		const cnt = $("#lab-count");
+		labMsg(m.name, "Punch " + lt + " – recording…", "ok");
+		labAct(`<div class="sbo-lab-q"><img src="${L.pending.photo}" alt=""><div><b>${esc(m.name)}</b> · Punch <b class="${lt === "OUT" ? "r" : "g"}">${lt}</b>${inP ? `<div class="sbo-mut">IN was at ${esc(inP.time)}</div>` : ""}</div></div>
+			<div class="sbo-row"><button class="sbo-btn" data-a="lab-cancel">Cancel – not this person</button></div>`);
+		if (cnt) { cnt.textContent = n; cnt.classList.remove("hide"); }
+		clearInterval(L.timer);
+		L.timer = setInterval(() => {
+			n--;
+			if (n <= 0) { clearInterval(L.timer); if (cnt) cnt.classList.add("hide"); labRecord(); }
+			else if (cnt) cnt.textContent = n;
+		}, 1000);
+	}
+	function labGo(btn) { if (btn) btn.disabled = true; labRecord(); }
+	async function labRecord() {
+		const L = S.lab;
+		if (!L || !L.pending) return;
+		const P = L.pending, p = S.pos;
+		L.pending = null;
+		labMsg(P.m.name, "Saving…", "ok");
+		try {
+			const r = await siteApi("punch", { worker_type: P.m.type, worker_id: P.m.id, project: L.site.name, log_type: P.lt,
+				latitude: p ? p.lat : null, longitude: p ? p.lng : null, photo: P.photo });
+			if (S.lab !== L) return;
+			L.cool[P.m.id] = Date.now();
+			labAct("");
+			if (r && r.already) { labMsg(r.name, "Already punched " + r.log_type + " today", "warn"); labRelease(2500); return; }
+			L.done.unshift({ name: r.name, lt: r.log_type, t: r.time, off: r.within_geofence === 0, photo: P.photo });
+			const st = $("#lab-stage");
+			const ok = document.createElement("div");
+			ok.className = "sbo-lab-ok " + (r.log_type === "OUT" ? "out" : "");
+			ok.innerHTML = `<div class="tick">✓</div><b>${esc(r.name)}</b><span>Punch ${esc(r.log_type)} · ${esc(r.time || "")}</span><small>${r.within_geofence === 0 ? "Recorded – outside the site area (" + km(r.distance) + ")" : "Attendance recorded successfully"}</small>`;
+			if (st) st.appendChild(ok);
+			try { navigator.vibrate && navigator.vibrate(120); } catch (e) { /* ignore */ }
+			setTimeout(() => ok.remove(), 2200);
+			const ul = $("#lab-today");
+			if (ul) ul.innerHTML = L.done.slice(0, 30).map((x) => `<li><img src="${x.photo}" alt=""><div><b>${esc(x.name)}</b><span class="sbo-mut">${x.off ? "outside site area" : "recorded"}</span></div>
+				<span class="sbo-pill ${x.lt === "OUT" ? "r" : "g"}">${esc(x.lt)} ${esc(x.t)}</span></li>`).join("");
+			labRoster();
+			labMsg("Next worker", "Show the next face to the camera");
+			labRelease(2300);
+		} catch (e) { labAct(""); labMsg("Not saved", e.message, "err"); labRelease(3000); }
 	}
 	// ---- request material / equipment from the site: becomes a Material Request; purchase makes the RFQ / PO
 	function mrForm() {
@@ -1761,13 +2086,21 @@
 		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet, .sbo-upd")) return;
 		if (el.classList.contains("sbo-sheet") && ev.target === el && !el.classList.contains("forced")) { el.remove(); return; }
 		const a = el.dataset.a;
-		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
+		if (a === "tab") { if (document.querySelector(".sbo-frame")) frameClose(); if (S.lab) labClose(); S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
 		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
 		else if (a === "logout") logout();
 		else if (a === "upd-check") { location.reload(); }
 		else if (a === "about") { const m = $("#sbo-menu"); if (m) m.classList.add("hide"); about(); }
 		else if (a === "about-close") { const o = $("#sbo-about"); if (o) o.remove(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "lab-close") labClose();
+		else if (a === "lab-flip") labFlip();
+		else if (a === "lab-cancel") labCancel();
+		else if (a === "lab-go") labGo(el);
+		else if (a === "lab-reg") labRegister(el);
+		else if (a === "lab-move") labMove(el);
+		else if (a === "lab-wt") { document.querySelectorAll("[data-a=lab-wt]").forEach((x) => x.classList.toggle("on", x === el)); }
+		else if (a === "lab-workers") { labClose(); siteOpen("workers"); }
 		else if (a === "cash-ask") cashAsk();
 		else if (a === "cash-close") { const o = $("#sbo-cashask"); if (o) o.remove(); }
 		else if (a === "cash-send") cashSend(el);
