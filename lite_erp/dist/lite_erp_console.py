@@ -5554,7 +5554,7 @@ function frameCrumbs() {
 	};
 	const menuOf = () => MENUS.find((m) => m.id === S.menu) || null;
 	const fix = () => {
-		d.querySelectorAll('[id*="breadcrumb"] a, [class*="breadcrumb"] a').forEach((a) => {
+		d.querySelectorAll("ul.navbar-breadcrumbs a, #navbar-breadcrumbs a").forEach((a) => {
 			const href = a.getAttribute("href") || "";
 			if (a.dataset.lx === href + "|" + (S.menu || "")) return;
 			const path = href.split("?")[0].split("#")[0].replace(/\/+$/, "");
