@@ -78,14 +78,14 @@ for job in jobs:
 
 # ATTENDANCE SUMMARY
 #  10:00 (one hour after office start) to the owner and HR: punched IN / not punched (absent) / leave applied
-#  after office end (10 minutes after) to the owner only: present / absent / leave for the day
+#  after office end (10 minutes after) to the owner and the admin (System Manager): present / absent / leave + the day's PO / SO / invoices with values
 # tapping the notification opens the attendance report in SBI Office
 sum_jobs = []
 if frappe.utils.getdate(today).weekday() != 6:
     if def_hhmm["in"]:
         sum_jobs.append(["IN", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00"), minutes=60), ["Business Owner", "HR Manager"]])
     if def_hhmm["out"]:
-        sum_jobs.append(["OUT", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), minutes=10), ["Business Owner"]])
+        sum_jobs.append(["OUT", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), minutes=10), ["Business Owner", "System Manager"]])
 for sj in sum_jobs:
     gap = frappe.utils.time_diff_in_seconds(now, sj[1])
     if gap < 0 or gap >= 300:
