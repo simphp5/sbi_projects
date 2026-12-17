@@ -112,7 +112,7 @@
     .registers 2
     .annotation runtime Landroid/webkit/JavascriptInterface;
     .end annotation
-    const-string v0, "1.5"
+    const-string v0, "1.6"
     return-object v0
 .end method
 

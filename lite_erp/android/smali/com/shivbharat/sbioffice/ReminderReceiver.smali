@@ -46,8 +46,8 @@
     .catch Ljava/lang/Throwable; {:try_start_dc .. :try_end_dc} :catch_dc
     :catch_dc
     new-instance v1, Landroid/app/NotificationChannel;
-    const-string v2, "punch_bell"
-    const-string v3, "Punch reminders (bell)"
+    const-string v2, "punch_ding"
+    const-string v3, "Punch reminders"
     const/4 v4, 0x4
     invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
 
@@ -169,8 +169,8 @@
     .catch Ljava/lang/Throwable; {:try_start_dc .. :try_end_dc} :catch_dc
     :catch_dc
     new-instance v1, Landroid/app/NotificationChannel;
-    const-string v2, "punch_bell"
-    const-string v3, "Punch reminders (bell)"
+    const-string v2, "punch_ding"
+    const-string v3, "Punch reminders"
     const/4 v4, 0x4
     invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
 
@@ -294,8 +294,8 @@
     .catch Ljava/lang/Throwable; {:try_start_dc .. :try_end_dc} :catch_dc
     :catch_dc
     new-instance v1, Landroid/app/NotificationChannel;
-    const-string v2, "punch_bell"
-    const-string v3, "Punch reminders (bell)"
+    const-string v2, "punch_ding"
+    const-string v3, "Punch reminders"
     const/4 v4, 0x4
     invoke-direct {v1, v2, v3, v4}, Landroid/app/NotificationChannel;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
 
