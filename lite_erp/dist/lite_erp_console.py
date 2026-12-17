@@ -12812,7 +12812,8 @@ body.sbo-noscroll .sbo-nav { z-index: 47; }
 .sbo-lab-today li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid #f1f2f4; font-size: 13.5px; }
 .sbo-lab-today li:last-child { border-bottom: 0; }
 .sbo-lab-today li img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
-.sbo-lab-today li div { flex: 1; min-width: 0; display: grid; }'''
+.sbo-lab-today li div { flex: 1; min-width: 0; display: grid; }
+.sbo-lab-today li.hint { display: block; line-height: 1.45; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -14253,7 +14254,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 					<div class="sbo-lab-badge"><b id="lab-who">Starting the camera…</b><span id="lab-sub">Getting face check ready</span></div></div>
 				<div class="sbo-lab-act hide" id="lab-act"></div>
 				<div class="sbo-lab-info"><div class="sbo-lab-onsite" id="lab-onsite">Workers at this site: loading…</div><a data-a="lab-workers">All workers ›</a></div>
-				<ul class="sbo-lab-today" id="lab-today"><li class="sbo-mut">Show each worker's face to the camera. The first punch of the day is <b>IN</b>, the next is <b>OUT</b>.</li></ul>
+				<ul class="sbo-lab-today" id="lab-today"><li class="sbo-mut hint">Show each worker's face to the camera. The first punch of the day is <b>IN</b>, the next is <b>OUT</b>.</li></ul>
 			</div>`;
 		document.body.appendChild(ov);
 		document.body.classList.add("sbo-noscroll");
@@ -14264,7 +14265,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const ok = await loadLabFace();
 		if (!S.lab) return;
 		if (!ok) { labMsg("Face check could not load", "Check the internet and open again.", "err"); return; }
-		labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
+		if (S.lab.stream) labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
 		labLoop();
 	}
 	async function labCam() {

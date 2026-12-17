@@ -1438,7 +1438,7 @@
 					<div class="sbo-lab-badge"><b id="lab-who">Starting the camera…</b><span id="lab-sub">Getting face check ready</span></div></div>
 				<div class="sbo-lab-act hide" id="lab-act"></div>
 				<div class="sbo-lab-info"><div class="sbo-lab-onsite" id="lab-onsite">Workers at this site: loading…</div><a data-a="lab-workers">All workers ›</a></div>
-				<ul class="sbo-lab-today" id="lab-today"><li class="sbo-mut">Show each worker's face to the camera. The first punch of the day is <b>IN</b>, the next is <b>OUT</b>.</li></ul>
+				<ul class="sbo-lab-today" id="lab-today"><li class="sbo-mut hint">Show each worker's face to the camera. The first punch of the day is <b>IN</b>, the next is <b>OUT</b>.</li></ul>
 			</div>`;
 		document.body.appendChild(ov);
 		document.body.classList.add("sbo-noscroll");
@@ -1449,7 +1449,7 @@
 		const ok = await loadLabFace();
 		if (!S.lab) return;
 		if (!ok) { labMsg("Face check could not load", "Check the internet and open again.", "err"); return; }
-		labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
+		if (S.lab.stream) labMsg("Show the face to the camera", "Hold the phone at arm's length, face inside the circle.");
 		labLoop();
 	}
 	async function labCam() {
