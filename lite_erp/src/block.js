@@ -4823,7 +4823,7 @@ async function hrLogins(onlyEmp) {
 		primary_action: async () => {
 			const pick = [];
 			dlg.$wrapper.find("tr[data-e]").each((i, tr) => {
-				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase() });
+				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase(), link_user: tr.querySelector(".hl-link").value });
 			});
 			if (!pick.length) return;
 			dlg.get_primary_btn().prop("disabled", true);
@@ -4835,19 +4835,23 @@ async function hrLogins(onlyEmp) {
 		} });
 	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Each person gets an <b>Attendance only</b> login for the SBI Office app (punch IN / OUT with GPS and selfie, own attendance, leave).
 		First password: <b>${E(d.default_pw)}</b> — the app asks them to change it at the first login. Change any user id below if you like.</div>
-		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>User id</th></tr></thead><tbody>
-		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.designation || r.name)}</div></td>
-			<td>${E(r.mobile || "")}</td><td><input class="form-control input-sm hl-u" value="${E(r.username)}"></td></tr>`).join("")}</tbody></table>`);
+		${(d.free_users || []).length ? `<div class="alert alert-warning small">Some people already have a login that is not linked to their employee record — the list picks <b>Use existing login</b> for them, so no second login is made. Check these.</div>` : ""}
+		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>Login</th><th>New user id</th></tr></thead><tbody>
+		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.name)}${r.designation ? " · " + E(r.designation) : ""}</div></td>
+			<td>${E(r.mobile || "")}</td>
+			<td><select class="form-control input-sm hl-link"><option value="">New login</option>${(d.free_users || []).map((u) => `<option value="${E(u.name)}" ${u.name === r.link_user ? "selected" : ""}>Use existing: ${E(u.full_name || u.name)} (${E(u.username || u.name)})</option>`).join("")}</select></td>
+			<td><input class="form-control input-sm hl-u" value="${E(r.username)}" ${r.link_user ? "disabled" : ""}></td></tr>`).join("")}</tbody></table>`);
+	dlg.$wrapper.on("change", ".hl-link", (e) => { const tr = e.currentTarget.closest("tr"); tr.querySelector(".hl-u").disabled = !!e.currentTarget.value; });
 	dlg.show();
 }
 function hrLoginsDone(r) {
 	const E = frappe.utils.escape_html, app = location.origin + "/sbi_office";
-	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${r.default_pw} (change it at the first login)`;
+	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${m.linked ? "your existing password" : r.default_pw + " (change it at the first login)"}`;
 	const dlg = new frappe.ui.Dialog({ title: __("Logins created: {0}", [(r.made || []).length]), size: "large", fields: [{ fieldtype: "HTML", fieldname: "b" }],
 		primary_action_label: __("Done"), primary_action: () => { dlg.hide(); if (S.here) S.here(); } });
 	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Send each person their user id. They open <b>${E(app)}</b> on the phone (or install the Android app from there), sign in and change the password.</div>
 		<table class="table table-sm"><thead><tr><th>Employee</th><th>User id</th><th>Password</th><th></th></tr></thead><tbody>
-		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${E(r.default_pw)}</td>
+		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${m.linked ? "their own (existing login)" : E(r.default_pw)}</td>
 			<td><button class="btn btn-xs btn-default" data-copy="${i}">Copy message</button></td></tr>`).join("")}</tbody></table>`);
 	dlg.$wrapper.on("click", "[data-copy]", (e) => {
 		const m = r.made[Number(e.currentTarget.dataset.copy)];

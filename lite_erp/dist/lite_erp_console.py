@@ -3557,8 +3557,44 @@ if act == "hr_login_suggest":
             u = base + str(k)
         taken.append(u)
         e.username = u
+        e.link_user = ""
         rows.append(e)
-    out = {"rows": rows, "default_pw": DEFAULT_PW}
+    # logins that exist but are not linked to any employee (often the same person): offer to link them instead of a new login
+    free = sql("""select u.name, ifnull(u.username, '') username, ifnull(u.full_name, '') full_name from `tabUser` u
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest')
+        and not exists (select 1 from `tabEmployee` e where e.user_id = u.name) order by u.full_name""", as_dict=1)
+    cand = []
+    for e in rows:
+        en = "".join([ch for ch in (e.employee_name or "").lower() if ch.isalpha()])
+        for fu in free:
+            un = "".join([ch for ch in (fu.full_name or fu.username or "").lower() if ch.isalpha()])
+            if not en or not un:
+                continue
+            sc = 0
+            if un == en:
+                sc = 3
+            elif len(en) >= 4 and len(un) >= 4 and (un.startswith(en) or en.startswith(un)):
+                sc = 2
+            else:
+                k = 0
+                while k < len(un) and k < len(en) and un[k] == en[k]:
+                    k += 1
+                if k >= 6:
+                    sc = 1
+            if sc:
+                cand.append([sc, e.name, fu.name])
+    cand = sorted(cand, key=lambda x: -x[0])
+    used_e = []
+    used_u = []
+    for c in cand:
+        if c[1] in used_e or c[2] in used_u:
+            continue
+        used_e.append(c[1])
+        used_u.append(c[2])
+        for e in rows:
+            if e.name == c[1]:
+                e.link_user = c[2]
+    out = {"rows": rows, "default_pw": DEFAULT_PW, "free_users": free}
     done = True
 
 if act == "hr_bulk_login":
@@ -3573,6 +3609,25 @@ if act == "hr_bulk_login":
                 frappe.throw("User id " + uname + ": only letters, numbers, dot, dash and underscore.")
         emp = frappe.get_doc("Employee", en)
         if emp.user_id:
+            continue
+        lu = r.get("link_user") or ""
+        if lu:
+            # an existing login: link it, and make sure it can punch
+            if not frappe.db.exists("User", lu):
+                frappe.throw("Login " + lu + " not found.")
+            other = frappe.db.get_value("Employee", {"user_id": lu}, "name")
+            if other:
+                frappe.throw("Login " + lu + " already belongs to employee " + other + ".")
+            uu = frappe.get_doc("User", lu)
+            have = [x.role for x in uu.get("roles") or []]
+            add = [rl for rl in ["Employee", "SBI Staff"] if rl not in have and frappe.db.exists("Role", rl)]
+            if add:
+                for rl in add:
+                    uu.append("roles", {"role": rl})
+                uu.flags.ignore_permissions = True
+                uu.save(ignore_permissions=True)
+            frappe.db.set_value("Employee", emp.name, "user_id", lu)
+            made.append({"employee": emp.name, "name": emp.employee_name, "username": uu.username or lu, "linked": 1})
             continue
         if frappe.db.get_value("User", {"username": uname}, "name") or frappe.db.exists("User", uname + "@staff.shiv-bharat.com"):
             frappe.throw("User id " + uname + " is already taken – change it.")
@@ -9940,7 +9995,7 @@ async function hrLogins(onlyEmp) {
 		primary_action: async () => {
 			const pick = [];
 			dlg.$wrapper.find("tr[data-e]").each((i, tr) => {
-				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase() });
+				if (tr.querySelector(".hl-on").checked) pick.push({ employee: tr.dataset.e, username: tr.querySelector(".hl-u").value.trim().toLowerCase(), link_user: tr.querySelector(".hl-link").value });
 			});
 			if (!pick.length) return;
 			dlg.get_primary_btn().prop("disabled", true);
@@ -9952,19 +10007,23 @@ async function hrLogins(onlyEmp) {
 		} });
 	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Each person gets an <b>Attendance only</b> login for the SBI Office app (punch IN / OUT with GPS and selfie, own attendance, leave).
 		First password: <b>${E(d.default_pw)}</b> — the app asks them to change it at the first login. Change any user id below if you like.</div>
-		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>User id</th></tr></thead><tbody>
-		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.designation || r.name)}</div></td>
-			<td>${E(r.mobile || "")}</td><td><input class="form-control input-sm hl-u" value="${E(r.username)}"></td></tr>`).join("")}</tbody></table>`);
+		${(d.free_users || []).length ? `<div class="alert alert-warning small">Some people already have a login that is not linked to their employee record — the list picks <b>Use existing login</b> for them, so no second login is made. Check these.</div>` : ""}
+		<table class="table table-sm"><thead><tr><th></th><th>Employee</th><th>Mobile</th><th>Login</th><th>New user id</th></tr></thead><tbody>
+		${rows.map((r) => `<tr data-e="${E(r.name)}"><td><input type="checkbox" class="hl-on" checked></td><td><b>${E(r.employee_name || r.name)}</b><div class="text-muted small">${E(r.name)}${r.designation ? " · " + E(r.designation) : ""}</div></td>
+			<td>${E(r.mobile || "")}</td>
+			<td><select class="form-control input-sm hl-link"><option value="">New login</option>${(d.free_users || []).map((u) => `<option value="${E(u.name)}" ${u.name === r.link_user ? "selected" : ""}>Use existing: ${E(u.full_name || u.name)} (${E(u.username || u.name)})</option>`).join("")}</select></td>
+			<td><input class="form-control input-sm hl-u" value="${E(r.username)}" ${r.link_user ? "disabled" : ""}></td></tr>`).join("")}</tbody></table>`);
+	dlg.$wrapper.on("change", ".hl-link", (e) => { const tr = e.currentTarget.closest("tr"); tr.querySelector(".hl-u").disabled = !!e.currentTarget.value; });
 	dlg.show();
 }
 function hrLoginsDone(r) {
 	const E = frappe.utils.escape_html, app = location.origin + "/sbi_office";
-	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${r.default_pw} (change it at the first login)`;
+	const msg = (m) => `SBI Office attendance app: ${app}\nUser id: ${m.username}\nPassword: ${m.linked ? "your existing password" : r.default_pw + " (change it at the first login)"}`;
 	const dlg = new frappe.ui.Dialog({ title: __("Logins created: {0}", [(r.made || []).length]), size: "large", fields: [{ fieldtype: "HTML", fieldname: "b" }],
 		primary_action_label: __("Done"), primary_action: () => { dlg.hide(); if (S.here) S.here(); } });
 	dlg.fields_dict.b.$wrapper.html(`<div class="text-muted small" style="margin-bottom:8px">Send each person their user id. They open <b>${E(app)}</b> on the phone (or install the Android app from there), sign in and change the password.</div>
 		<table class="table table-sm"><thead><tr><th>Employee</th><th>User id</th><th>Password</th><th></th></tr></thead><tbody>
-		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${E(r.default_pw)}</td>
+		${(r.made || []).map((m, i) => `<tr><td>${E(m.name)}</td><td><b>${E(m.username)}</b></td><td>${m.linked ? "their own (existing login)" : E(r.default_pw)}</td>
 			<td><button class="btn btn-xs btn-default" data-copy="${i}">Copy message</button></td></tr>`).join("")}</tbody></table>`);
 	dlg.$wrapper.on("click", "[data-copy]", (e) => {
 		const m = r.made[Number(e.currentTarget.dataset.copy)];

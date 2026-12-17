@@ -3531,8 +3531,44 @@ if act == "hr_login_suggest":
             u = base + str(k)
         taken.append(u)
         e.username = u
+        e.link_user = ""
         rows.append(e)
-    out = {"rows": rows, "default_pw": DEFAULT_PW}
+    # logins that exist but are not linked to any employee (often the same person): offer to link them instead of a new login
+    free = sql("""select u.name, ifnull(u.username, '') username, ifnull(u.full_name, '') full_name from `tabUser` u
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest')
+        and not exists (select 1 from `tabEmployee` e where e.user_id = u.name) order by u.full_name""", as_dict=1)
+    cand = []
+    for e in rows:
+        en = "".join([ch for ch in (e.employee_name or "").lower() if ch.isalpha()])
+        for fu in free:
+            un = "".join([ch for ch in (fu.full_name or fu.username or "").lower() if ch.isalpha()])
+            if not en or not un:
+                continue
+            sc = 0
+            if un == en:
+                sc = 3
+            elif len(en) >= 4 and len(un) >= 4 and (un.startswith(en) or en.startswith(un)):
+                sc = 2
+            else:
+                k = 0
+                while k < len(un) and k < len(en) and un[k] == en[k]:
+                    k += 1
+                if k >= 6:
+                    sc = 1
+            if sc:
+                cand.append([sc, e.name, fu.name])
+    cand = sorted(cand, key=lambda x: -x[0])
+    used_e = []
+    used_u = []
+    for c in cand:
+        if c[1] in used_e or c[2] in used_u:
+            continue
+        used_e.append(c[1])
+        used_u.append(c[2])
+        for e in rows:
+            if e.name == c[1]:
+                e.link_user = c[2]
+    out = {"rows": rows, "default_pw": DEFAULT_PW, "free_users": free}
     done = True
 
 if act == "hr_bulk_login":
@@ -3547,6 +3583,25 @@ if act == "hr_bulk_login":
                 frappe.throw("User id " + uname + ": only letters, numbers, dot, dash and underscore.")
         emp = frappe.get_doc("Employee", en)
         if emp.user_id:
+            continue
+        lu = r.get("link_user") or ""
+        if lu:
+            # an existing login: link it, and make sure it can punch
+            if not frappe.db.exists("User", lu):
+                frappe.throw("Login " + lu + " not found.")
+            other = frappe.db.get_value("Employee", {"user_id": lu}, "name")
+            if other:
+                frappe.throw("Login " + lu + " already belongs to employee " + other + ".")
+            uu = frappe.get_doc("User", lu)
+            have = [x.role for x in uu.get("roles") or []]
+            add = [rl for rl in ["Employee", "SBI Staff"] if rl not in have and frappe.db.exists("Role", rl)]
+            if add:
+                for rl in add:
+                    uu.append("roles", {"role": rl})
+                uu.flags.ignore_permissions = True
+                uu.save(ignore_permissions=True)
+            frappe.db.set_value("Employee", emp.name, "user_id", lu)
+            made.append({"employee": emp.name, "name": emp.employee_name, "username": uu.username or lu, "linked": 1})
             continue
         if frappe.db.get_value("User", {"username": uname}, "name") or frappe.db.exists("User", uname + "@staff.shiv-bharat.com"):
             frappe.throw("User id " + uname + " is already taken – change it.")
