@@ -103,7 +103,9 @@ if emp:
     emp["face_check"] = 1 if FACEDESC else 0
 today = frappe.utils.nowdate()
 logo = frappe.db.get_single_value("Navbar Settings", "app_logo") or frappe.db.get_single_value("Website Settings", "app_logo") or ""
-out = {"user": user, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
+# Lite ERP on a phone: only Administrator and the owner (everyone else uses it on a computer)
+LITE_OK = 1 if (user == "Administrator" or "Business Owner" in my_roles) else 0
+out = {"user": user, "lite_ok": LITE_OK, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
 
 if act == "punch":
     if not emp:

@@ -271,3 +271,9 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-quick a span { font-size: 22px; }
 .sbo-quick a:active { transform: scale(.97); }
 .sbo-nav a { font-size: 11px; }
+.sbo-sitepick { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid #eceef1; border-radius: 14px; margin-bottom: 8px; cursor: pointer; color: var(--ink); text-decoration: none; background: #fff; }
+.sbo-sitepick:hover, .sbo-sitepick.on { border-color: #f2c4cc; background: #fff7f8; }
+.sbo-sitepick .ic { width: 40px; height: 40px; border-radius: 12px; background: #fde2e6; display: grid; place-items: center; font-size: 20px; flex: none; }
+.sbo-sitepick > span:nth-child(2) { flex: 1; min-width: 0; display: grid; } .sbo-sitepick b { font-size: 14px; }
+.sbo-sitepick i { font-style: normal; color: var(--red); font-weight: 800; font-size: 18px; }
+.sbo-site-head .sbo-btn { flex: none; align-self: center; }

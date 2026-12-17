@@ -268,7 +268,7 @@ function crumbs(list, right) {
 	S.crumbs = list;
 	q("#crumbs").innerHTML = list.map((c, i) => (i ? `<span class="sep">›</span>` : "") +
 		(c[1] && i < list.length - 1 ? `<a data-crumb="${i}">${esc(c[0])}</a>` : `<b>${esc(c[0])}</b>`)).join("") +
-		`<span class="right">${right || ""}${fyPicker()}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
+		`<span class="right">${S.phoneOnly ? `<a class="hpill" href="/sbi_office">‹ Back to SBI Office</a>` : ""}${right || ""}${S.phoneOnly ? "" : fyPicker()}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
 }
 
 function showView(html) {
@@ -6241,6 +6241,24 @@ call("init").then((d) => {
 	drawMenu();
 	drawPhoneMenu();
 	if (d.must_change) { viewChangePw(true); return; }
+	// on a phone, Lite ERP is for Administrator and the owner only; staff use the SBI Office app
+	// (from SBI Office they still open their own screens here: apply leave, attendance request, password)
+	const PHONE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || !!window.SBIApp;
+	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
+	if (PHONE && !LITE_ALL) {
+		let gk = "";
+		try { gk = sessionStorage.getItem("sbi_lite_go") || ""; } catch (x) { /* ignore */ }
+		if (gk.indexOf("me-") === 0 && S.me) {
+			q("#lx").classList.add("phone-only");
+			S.phoneOnly = 1;
+		} else {
+			q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
+				<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests and the site tools are all there.</p>
+				<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
+				<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
+			return;
+		}
+	}
 	// around office start / end time, staff land on the punch page
 	if (d.punch_window && S.me) {
 		const k = "sbi_punch_auto_" + frappe.datetime.get_today() + "_" + d.punch_window;

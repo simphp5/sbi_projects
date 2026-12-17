@@ -709,3 +709,11 @@ table.fmt th { background: #e8f0fe; }
 .card.srq { cursor: default; margin-bottom: 12px; }
 .srq-h { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+/* phones: Lite ERP for Administrator / owner; staff see only their own screens opened from SBI Office */
+.lx.phone-only .lx-menu, .lx.phone-only .lx-burger, .lx.phone-only #company, .lx.phone-only .mnav { display: none !important; }
+.lx-phonewall { min-height: 80vh; display: grid; place-items: center; padding: 20px; }
+.lx-phonewall .pw-in { max-width: 380px; text-align: center; background: var(--card-bg, #fff); border: 1px solid var(--border-color); border-radius: 20px; padding: 26px 20px; box-shadow: 0 12px 36px rgba(0,0,0,.08); }
+.lx-phonewall .pw-ic { font-size: 40px; }
+.lx-phonewall h2 { margin: 8px 0; font-size: 20px; }
+.lx-phonewall p { color: var(--text-muted); font-size: 14px; line-height: 1.5; }
+.lx-phonewall .btn.big { display: block; padding: 13px; font-size: 15px; text-decoration: none; margin: 14px 0 6px; border-radius: 12px; }

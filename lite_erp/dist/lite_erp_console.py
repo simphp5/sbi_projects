@@ -5214,7 +5214,15 @@ table.fmt th { background: #e8f0fe; }
 /* purchase: site requests */
 .card.srq { cursor: default; margin-bottom: 12px; }
 .srq-h { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }'''
+.srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+/* phones: Lite ERP for Administrator / owner; staff see only their own screens opened from SBI Office */
+.lx.phone-only .lx-menu, .lx.phone-only .lx-burger, .lx.phone-only #company, .lx.phone-only .mnav { display: none !important; }
+.lx-phonewall { min-height: 80vh; display: grid; place-items: center; padding: 20px; }
+.lx-phonewall .pw-in { max-width: 380px; text-align: center; background: var(--card-bg, #fff); border: 1px solid var(--border-color); border-radius: 20px; padding: 26px 20px; box-shadow: 0 12px 36px rgba(0,0,0,.08); }
+.lx-phonewall .pw-ic { font-size: 40px; }
+.lx-phonewall h2 { margin: 8px 0; font-size: 20px; }
+.lx-phonewall p { color: var(--text-muted); font-size: 14px; line-height: 1.5; }
+.lx-phonewall .btn.big { display: block; padding: 13px; font-size: 15px; text-decoration: none; margin: 14px 0 6px; border-radius: 12px; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -5486,7 +5494,7 @@ function crumbs(list, right) {
 	S.crumbs = list;
 	q("#crumbs").innerHTML = list.map((c, i) => (i ? `<span class="sep">›</span>` : "") +
 		(c[1] && i < list.length - 1 ? `<a data-crumb="${i}">${esc(c[0])}</a>` : `<b>${esc(c[0])}</b>`)).join("") +
-		`<span class="right">${right || ""}${fyPicker()}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
+		`<span class="right">${S.phoneOnly ? `<a class="hpill" href="/sbi_office">‹ Back to SBI Office</a>` : ""}${right || ""}${S.phoneOnly ? "" : fyPicker()}${S.menu !== "help" ? `<a class="hpill" data-act="help-drawer">${ICON("info")} How this works</a>` : ""}</span>`;
 }
 
 function showView(html) {
@@ -11459,6 +11467,24 @@ call("init").then((d) => {
 	drawMenu();
 	drawPhoneMenu();
 	if (d.must_change) { viewChangePw(true); return; }
+	// on a phone, Lite ERP is for Administrator and the owner only; staff use the SBI Office app
+	// (from SBI Office they still open their own screens here: apply leave, attendance request, password)
+	const PHONE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || !!window.SBIApp;
+	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
+	if (PHONE && !LITE_ALL) {
+		let gk = "";
+		try { gk = sessionStorage.getItem("sbi_lite_go") || ""; } catch (x) { /* ignore */ }
+		if (gk.indexOf("me-") === 0 && S.me) {
+			q("#lx").classList.add("phone-only");
+			S.phoneOnly = 1;
+		} else {
+			q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
+				<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests and the site tools are all there.</p>
+				<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
+				<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
+			return;
+		}
+	}
 	// around office start / end time, staff land on the punch page
 	if (d.punch_window && S.me) {
 		const k = "sbi_punch_auto_" + frappe.datetime.get_today() + "_" + d.punch_window;
@@ -11613,7 +11639,9 @@ if emp:
     emp["face_check"] = 1 if FACEDESC else 0
 today = frappe.utils.nowdate()
 logo = frappe.db.get_single_value("Navbar Settings", "app_logo") or frappe.db.get_single_value("Website Settings", "app_logo") or ""
-out = {"user": user, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
+# Lite ERP on a phone: only Administrator and the owner (everyone else uses it on a computer)
+LITE_OK = 1 if (user == "Administrator" or "Business Owner" in my_roles) else 0
+out = {"user": user, "lite_ok": LITE_OK, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee": emp, "server_time": str(frappe.utils.now_datetime())[:19], "logo": logo}
 
 if act == "punch":
     if not emp:
@@ -12554,7 +12582,13 @@ body.sbo-noscroll { overflow: hidden; }
   font-size: 12px; font-weight: 600; color: var(--ink); text-align: center; cursor: pointer; text-decoration: none; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
 .sbo-quick a span { font-size: 22px; }
 .sbo-quick a:active { transform: scale(.97); }
-.sbo-nav a { font-size: 11px; }'''
+.sbo-nav a { font-size: 11px; }
+.sbo-sitepick { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid #eceef1; border-radius: 14px; margin-bottom: 8px; cursor: pointer; color: var(--ink); text-decoration: none; background: #fff; }
+.sbo-sitepick:hover, .sbo-sitepick.on { border-color: #f2c4cc; background: #fff7f8; }
+.sbo-sitepick .ic { width: 40px; height: 40px; border-radius: 12px; background: #fde2e6; display: grid; place-items: center; font-size: 20px; flex: none; }
+.sbo-sitepick > span:nth-child(2) { flex: 1; min-width: 0; display: grid; } .sbo-sitepick b { font-size: 14px; }
+.sbo-sitepick i { font-style: normal; color: var(--red); font-weight: 800; font-size: 18px; }
+.sbo-site-head .sbo-btn { flex: none; align-self: center; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -12971,7 +13005,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// ---------------------------------------------------------------- screens
 	function shell(inner) {
 		const d = S.d || {};
-		const tabs = [["punch", "Punch", ICON.finger], ["today", "Today", ICON.home], ["month", "My month", ICON.cal]];
+		const tabs = [["punch", "Punch", ICON.finger], ["month", "My month", ICON.cal]];
 		if ((d.sites || []).length) tabs.push(["site", "Site", ICON.site]);
 		if (d.is_manager) tabs.push(["team", "Team", ICON.team]);
 		return `<div class="sbo-top"><div class="sbo-logo">${d.logo ? `<img src="${esc(d.logo)}" alt="">` : "⏱"}</div>
@@ -12979,7 +13013,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-clock"><b id="sbo-time"></b><span id="sbo-date"></span></div>
 			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
 			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
-				<a href="/desk/lite-erp">Open Lite ERP ›</a><a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
+				${d.lite_ok ? `<a href="/desk/lite-erp">Open Lite ERP ›</a>` : ""}<a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
 				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
@@ -12997,7 +13031,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const d = S.d, e = d.employee, o = d.office || {};
 		if (!e && d.is_manager) return `<div class="sbo-card"><h3>Your login is not linked to an employee</h3><div class="sbo-mut">Your login (${esc(d.user)}) has no Employee record, so there is nothing to punch.
 			Open <b>Team</b> to see everyone's attendance. To mark attendance for someone who could not punch, use <b>Lite ERP → HR → Attendance</b>.</div>
-			<div class="sbo-row"><button class="sbo-btn" data-a="tab" data-t="team">Open Team</button><a class="sbo-btn" href="/desk/lite-erp" style="text-decoration:none">Open Lite ERP</a></div></div>`;
+			<div class="sbo-row"><button class="sbo-btn" data-a="tab" data-t="team">Open Team</button>${d.lite_ok ? `<a class="sbo-btn" href="/desk/lite-erp" style="text-decoration:none">Open Lite ERP</a>` : ""}</div></div>`;
 		if (!e) return `<div class="sbo-card"><h3>Your login is not linked to an employee</h3>
 			<div class="sbo-mut">To punch, HR must open your <b>Employee</b> record and put your login (<b>${esc(d.user)}</b>) in the <b>User ID</b> field. Then reload this app.</div></div>`;
 		const next = d.next || "IN";
@@ -13026,15 +13060,15 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
 				<div><b>${d.month || 0}</b><span>days this month</span></div></div>
 			${e.face_check && !e.face_ready && !S.asEmp ? `<div class="sbo-note sbo-mut">📸 Before the first punch the app records your face once (front, left, right) – 20 seconds.</div>` : ""}</div>`;
-		const quick = [["tab", "today", "🕘", "Today's punches"], ["tab", "month", "📅", "My month"], ["golite", "me-leave", "🌴", "Apply leave"], ["golite", "me-att", "📝", "Attendance request"]];
-		if ((d.sites || []).length) quick.splice(2, 0, ["tab", "site", "🏗", "Site"]);
+		const quick = [["tab", "month", "📅", "My month"], ["golite", "me-leave", "🌴", "Apply leave"], ["golite", "me-att", "📝", "Attendance request"]];
+		if ((d.sites || []).length) quick.splice(1, 0, ["tab", "site", "🏗", "Site"]);
 		h += `<div class="sbo-quick">${quick.map((x) => `<a data-a="${x[0]}" ${x[0] === "tab" ? `data-t="${x[1]}"` : `data-k="${x[1]}"`}><span>${x[2]}</span>${esc(x[3])}</a>`).join("")}</div>`;
-		return h;
+		return h + viewToday(true);
 	}
 	// second screen: today's punches, holidays, face record, phone set-up
 	function viewToday() {
 		const d = S.d, e = d.employee;
-		if (!e) return viewPunch();
+		if (!e) return "";
 		const logs = d.logs || [];
 		let h = "";
 		if (!NATIVE && "Notification" in window && !(IOS && !STANDALONE) && (Notification.permission === "default" || (WEBPUSH && Notification.permission === "granted" && !webPushOn())))
@@ -13044,8 +13078,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		h += `<div class="sbo-card"><h3>🕘 Today's punches <span class="sbo-mut">${esc(new Date().toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" }))}</span></h3>${logs.length ? `<ul class="sbo-tl">${logs.map((l) => `<li><span class="sbo-tag ${l.log_type === "OUT" ? "out" : ""}">${esc(l.log_type)}</span>
 			<span class="t">${esc(l.t)}</span><span class="m">${l.distance ? km(l.distance) + " from office" : ""}${l.within === 0 ? ` <span class="sbo-pill r">outside</span>` : ""}
 			${l.address ? `<br>📍 ${esc(l.address)}` : ""}${l.photo ? `<br><a href="${esc(l.photo)}" target="_blank">selfie</a>` : ""}${l.latitude ? ` · <a href="https://maps.google.com/?q=${l.latitude},${l.longitude}" target="_blank">map</a>` : ""}</span></li>`).join("")}</ul>`
-			: `<div class="sbo-mut">No punch yet today. <a data-a="tab" data-t="punch">Punch now ›</a></div>`}</div>`;
-		h += appBanner();
+			: `<div class="sbo-mut">No punch yet today.</div>`}</div>`;
+		if (PUSH || (WEBPUSH && webPushOn())) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		if (!NATIVE && /android/i.test(navigator.userAgent || "")) h += `<div class="sbo-banner info">📱 Install the SBI Office Android app for punch reminders.<a class="sbo-btn sm pri" href="${APK}" download>Download</a></div>`;
 		if (IOS && !STANDALONE) h += `<div class="sbo-banner info">📱 <span><b>Install on iPhone:</b> open this page in <b>Safari</b>, tap <b>Share</b> (□↑) → <b>Add to Home Screen</b> → Add. SBI Office then opens like an app.</span></div>`;
 		const hn = d.holidays_next || [];
@@ -13200,7 +13234,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			${team.map((t) => `<tr><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
 				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table>
-			<div class="sbo-mut" style="margin-top:8px">Someone could not punch? Mark their attendance in <a href="/desk/lite-erp">Lite ERP → HR → Attendance</a>.</div></div>`;
+			<div class="sbo-mut" style="margin-top:8px">Someone could not punch? Mark their attendance in Lite ERP → HR → Attendance${d.lite_ok ? ` (<a href="/desk/lite-erp">open</a>)` : " on a computer"}.</div></div>`;
 		h += viewReport();
 		h = viewHolidays() + h;
 		h += `<div class="sbo-card"><h3>Office place <span class="sbo-mut">HR / owner</span></h3>
@@ -13237,7 +13271,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	function render() {
 		if (!S.d) return;
-		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : S.tab === "today" ? viewToday() : viewPunch();
+		const body = S.tab === "month" ? viewMonth() : S.tab === "team" && S.d.is_manager ? viewTeam() : S.tab === "site" ? viewSite() : viewPunch();
 		$("#sbo").innerHTML = shell(body);
 		clock();
 		gpsPaint();
@@ -13745,18 +13779,31 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	function curSite() {
 		const sites = (S.d || {}).sites || [];
 		if (!sites.length) return null;
+		if (sites.length === 1) return sites[0];
 		let k = S.site;
 		if (!k) { try { k = localStorage.getItem("sbo-site") || ""; } catch (e) { /* ignore */ } }
-		return sites.find((x) => x.name === k) || sites.find((x) => x.mine) || sites[0];
+		return sites.find((x) => x.name === k) || null;
+	}
+	// first time (or "Change site"): pick the site once; the phone remembers it
+	function siteChooser() {
+		const sites = (S.d || {}).sites || [];
+		const cur = curSite();
+		const mine = sites.filter((x) => x.mine), rest = sites.filter((x) => !x.mine);
+		const card = (x) => `<a class="sbo-sitepick ${cur && cur.name === x.name ? "on" : ""}" data-a="site-pick" data-s="${esc(x.name)}"><span class="ic">🏗</span>
+			<span><b>${esc(x.project_name || x.name)}</b><span class="sbo-mut">${esc(x.name)}${x.mine ? " · you are the site in-charge" : ""}</span></span>${cur && cur.name === x.name ? "<i>✓</i>" : ""}</a>`;
+		return `<div class="sbo-card"><h3>🏗 Choose your site <span class="sbo-mut">${cur ? `<a data-a="site-cancel">Cancel</a>` : "once – the app remembers it"}</span></h3>
+			${mine.length ? `<div class="sbo-mut" style="margin:2px 0 6px">Your sites</div>${mine.map(card).join("")}` : ""}
+			${rest.length ? `<div class="sbo-mut" style="margin:10px 0 6px">${mine.length ? "Other sites" : "Sites"}</div>${rest.map(card).join("")}` : ""}</div>`;
 	}
 	function viewSite() {
 		const sites = (S.d || {}).sites || [];
 		if (!sites.length) return `<div class="sbo-card"><h3>Site</h3><div class="sbo-mut">No site is assigned to you. When you are made site in-charge of a project, the site tools appear here.</div></div>`;
 		const s = curSite();
+		if (!s || S.sitePick) return siteChooser();
 		let h = `<div class="sbo-card sbo-site-head"><div class="sbo-site-ic">🏗</div><div style="flex:1;min-width:0"><div class="sbo-mut">Site</div>
-			${sites.length > 1 ? `<select id="sbo-site" data-a="site">${sites.map((x) => `<option value="${esc(x.name)}" ${x.name === s.name ? "selected" : ""}>${esc(x.project_name || x.name)}${x.mine ? " · you are in-charge" : ""}</option>`).join("")}</select>`
-				: `<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>`}
-			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div></div>`;
+			<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>
+			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div>
+			${sites.length > 1 ? `<button class="sbo-btn sm" data-a="site-change">Change site</button>` : ""}</div>`;
 		h += `<div class="sbo-tools">${SITE_TOOLS.map((t) => `<a class="sbo-tool" data-a="site-open" data-k="${t.k}"><span class="ic">${t.ic}</span><b>${esc(t.t)}</b><span class="sbo-mut">${esc(t.d)}</span></a>`).join("")}
 			<a class="sbo-tool hot" data-a="mr-new"><span class="ic">📝</span><b>Request material / equipment</b><span class="sbo-mut">Goes to purchase for RFQ and PO</span></a></div>`;
 		const R = S.reqs;
@@ -14055,6 +14102,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		else if (a === "about") { const m = $("#sbo-menu"); if (m) m.classList.add("hide"); about(); }
 		else if (a === "about-close") { const o = $("#sbo-about"); if (o) o.remove(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "site-change") { S.sitePick = 1; render(); window.scrollTo(0, 0); }
+		else if (a === "site-cancel") { S.sitePick = 0; render(); }
+		else if (a === "site-pick") { S.site = el.dataset.s; S.sitePick = 0; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); window.scrollTo(0, 0); toast("Site set: " + ((((S.d || {}).sites || []).find((x) => x.name === S.site) || {}).project_name || S.site), "ok"); }
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();
 		else if (a === "mr-close") { const o = $("#sbo-mr"); if (o) o.remove(); }
