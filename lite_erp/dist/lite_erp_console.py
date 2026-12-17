@@ -2803,7 +2803,8 @@ if act == "ms_bill":
 if act == "site_requests":
     show = fd.get("show") or "open"
     cond = " and mr.status in ('Pending', 'Partially Ordered')" if show == "open" else ""
-    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, ifnull(mr.project, '') project, mr.owner,
+    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, mr.owner,
+        ifnull((select i.project from `tabMaterial Request Item` i where i.parent=mr.name and ifnull(i.project, '')!='' limit 1), '') project,
         (select full_name from `tabUser` u where u.name = mr.owner) by_name
         from `tabMaterial Request` mr where mr.docstatus=1 and mr.material_request_type='Purchase'""" + cond +
         (" and mr.company=%(c)s" if company else "") + " order by mr.schedule_date, mr.creation desc limit 200", pf, as_dict=1)
@@ -12181,7 +12182,7 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
 # ---------------------------------------------------------------- SITE (one app): site in-charge / storekeeper / assigned staff see their sites
 SITE_ALL_ROLES = ["System Manager", "Projects Manager", "Site Cost Approver"]
 if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
-    roles_s = frappe.get_roles(user)
+    roles_s = my_roles
     own_emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
     pm = frappe.get_meta("Project")
     if user == "Administrator" or [r for r in SITE_ALL_ROLES if r in roles_s]:
@@ -12269,11 +12270,12 @@ if act == "mr_create":
 
 if act in ("mr_list", "mr_create"):
     names_s = [x.name for x in SITES]
-    out["requests"] = frappe.db.sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.project, mr.owner,
+    out["requests"] = frappe.db.sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.owner,
+        (select i.project from `tabMaterial Request Item` i where i.parent=mr.name and ifnull(i.project, '')!='' limit 1) project,
         (select count(*) from `tabMaterial Request Item` i where i.parent=mr.name) n_items,
         (select group_concat(concat(i.item_name, ' × ', round(i.qty, 2), ' ', i.uom) separator ', ') from `tabMaterial Request Item` i where i.parent=mr.name) items
         from `tabMaterial Request` mr where mr.docstatus < 2 and mr.material_request_type='Purchase'
-        and (mr.owner=%s""" + (" or mr.project in %s" if names_s else "") + """) order by mr.creation desc limit 30""",
+        and (mr.owner=%s""" + (" or exists (select 1 from `tabMaterial Request Item` i2 where i2.parent=mr.name and i2.project in %s)" if names_s else "") + """) order by mr.creation desc limit 30""",
         ((user, tuple(names_s)) if names_s else (user,)), as_dict=1)
 
 frappe.response["message"] = PUSH_OUT if PUSH_OUT is not None else out'''

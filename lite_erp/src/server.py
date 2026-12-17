@@ -2777,7 +2777,8 @@ if act == "ms_bill":
 if act == "site_requests":
     show = fd.get("show") or "open"
     cond = " and mr.status in ('Pending', 'Partially Ordered')" if show == "open" else ""
-    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, ifnull(mr.project, '') project, mr.owner,
+    rows = sql("""select mr.name, mr.transaction_date, mr.schedule_date, mr.status, mr.per_ordered, mr.company, mr.owner,
+        ifnull((select i.project from `tabMaterial Request Item` i where i.parent=mr.name and ifnull(i.project, '')!='' limit 1), '') project,
         (select full_name from `tabUser` u where u.name = mr.owner) by_name
         from `tabMaterial Request` mr where mr.docstatus=1 and mr.material_request_type='Purchase'""" + cond +
         (" and mr.company=%(c)s" if company else "") + " order by mr.schedule_date, mr.creation desc limit 200", pf, as_dict=1)
