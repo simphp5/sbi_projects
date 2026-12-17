@@ -206,7 +206,7 @@ body.sbo-body .web-page-content, body.sbo-body .from-markdown { max-width: 100% 
   color: var(--ink); box-shadow: 0 1px 2px rgba(16,24,40,.04); min-height: 106px; transition: transform .12s ease, box-shadow .12s ease; }
 .sbo-tool:active { transform: scale(.98); }
 .sbo-tool:hover { box-shadow: 0 8px 22px rgba(16,24,40,.08); border-color: #f2c4cc; }
-.sbo-tool .ic { font-size: 24px; } .sbo-tool b { font-size: 13.5px; } .sbo-tool .sbo-mut { font-size: 11.5px; line-height: 1.35; }
+.sbo-tool .ic { font-size: 24px; } .sbo-tool b { font-size: 13.5px; color: var(--ink); } .sbo-tool.hot b { color: #fff; } .sbo-tool .sbo-mut { font-size: 11.5px; line-height: 1.35; }
 .sbo-tool.hot { grid-column: 1 / -1; min-height: 0; flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 10px;
   background: linear-gradient(120deg, var(--red-d), var(--red)); color: #fff; border: 0; }
 .sbo-tool.hot .sbo-mut { color: rgba(255,255,255,.85); flex-basis: 100%; padding-left: 34px; margin-top: -2px; }

@@ -1209,7 +1209,7 @@
 				const doc = fr.contentDocument;
 				// the site page's own header is replaced by ours; open the asked tab
 				const st = doc.createElement("style");
-				st.textContent = "header,.topbar,.hdr,.app-header{display:none!important} body{padding-top:0!important}";
+				st.textContent = "header,.topbar,.hdr,.app-header,.sbiNav,.tabs{display:none!important} body{padding-top:0!important;padding-bottom:16px!important}";
 				doc.head.appendChild(st);
 				if (t.tab) { const b = doc.querySelector('[data-t="' + t.tab + '"]'); if (b) b.click(); else setTimeout(() => { const b2 = doc.querySelector('[data-t="' + t.tab + '"]'); if (b2) b2.click(); }, 800); }
 			} catch (e) { /* different page: leave it as it is */ }
