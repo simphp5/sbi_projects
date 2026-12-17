@@ -251,3 +251,7 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-upd .sbo-btn.big { display: block; padding: 14px; font-size: 16px; border-radius: 14px; text-decoration: none; color: #fff; }
 .sbo-upd ol { text-align: left; font-size: 12.5px; color: #4b5563; padding-left: 20px; margin: 16px 0; line-height: 1.6; }
 .sbo-upd button.sbo-btn { width: 100%; }
+.sbo-ver { text-align: center; color: #9ca3af; font-size: 11px; margin: 6px 0 2px; cursor: pointer; }
+.sbo-about-logo { width: 64px; height: 64px; margin: 4px auto 8px; border-radius: 18px; background: #fff; border: 1px solid #eee; display: grid; place-items: center; overflow: hidden; font-size: 28px; }
+.sbo-about-logo img { max-width: 56px; max-height: 56px; }
+.sbo-about-t td { padding: 7px 4px; border-bottom: 1px solid #f3f4f6; font-size: 13px; vertical-align: top; } .sbo-about-t td:first-child { color: #6b7280; width: 42%; }

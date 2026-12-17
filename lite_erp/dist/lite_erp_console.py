@@ -12532,11 +12532,17 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-upd p { margin: 0 0 16px; color: #374151; font-size: 14px; line-height: 1.5; } .sbo-upd p span { color: #6b7280; font-size: 12.5px; }
 .sbo-upd .sbo-btn.big { display: block; padding: 14px; font-size: 16px; border-radius: 14px; text-decoration: none; color: #fff; }
 .sbo-upd ol { text-align: left; font-size: 12.5px; color: #4b5563; padding-left: 20px; margin: 16px 0; line-height: 1.6; }
-.sbo-upd button.sbo-btn { width: 100%; }'''
+.sbo-upd button.sbo-btn { width: 100%; }
+.sbo-ver { text-align: center; color: #9ca3af; font-size: 11px; margin: 6px 0 2px; cursor: pointer; }
+.sbo-about-logo { width: 64px; height: 64px; margin: 4px auto 8px; border-radius: 18px; background: #fff; border: 1px solid #eee; display: grid; place-items: center; overflow: hidden; font-size: 28px; }
+.sbo-about-logo img { max-width: 56px; max-height: 56px; }
+.sbo-about-t td { padding: 7px 4px; border-bottom: 1px solid #f3f4f6; font-size: 13px; vertical-align: top; } .sbo-about-t td:first-child { color: #6b7280; width: 42%; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
+	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
+	const WEB_VER = "2.0", WEB_DATE = "17-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -12956,8 +12962,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
 			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
 				<a href="/desk/lite-erp">Open Lite ERP ›</a><a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
-				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="logout" class="r">Log out</a></div>
-			<div class="sbo-wrap">${inner}</div>
+				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
+			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
 	function picker() {
@@ -13865,6 +13871,30 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		return out;
 	}
+	// About: which app is installed, which version of the screens is running, is it the latest
+	function about() {
+		const d = S.d || {};
+		let signed = "";
+		try { signed = localStorage.getItem("sbo-dev-token") ? "Yes – stays signed in until Log out" : "Only until the server session ends"; } catch (e) { signed = "–"; }
+		const rows = [
+			["Android app", NATIVE ? APP_VER + (NEED_UPDATE ? " (update to " + LATEST_APP + " needed)" : " – latest") : (IOS ? (STANDALONE ? "iPhone Home Screen app" : "iPhone Safari") : "Browser (not the Android app)")],
+			["Latest Android app", LATEST_APP],
+			["Screens & features", WEB_VER + " · " + WEB_DATE + " (always the newest – loaded from the server)"],
+			["Signed in as", (d.employee || {}).employee_name ? d.employee.employee_name + " · " + (d.user || "") : (d.user || "")],
+			["This phone", signed],
+			["Server", location.host],
+		];
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-about";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>About SBI Office</b><button data-a="about-close" aria-label="Close">✕</button></div>
+			<div class="sbo-about-logo">${d.logo ? `<img src="${esc(d.logo)}" alt="">` : "⏱"}</div>
+			<div style="text-align:center;margin-bottom:12px"><b style="font-size:17px">SBI Office</b><div class="sbo-mut">Attendance and site app – Shiv Bharat</div></div>
+			<table class="sbo-tbl sbo-about-t"><tbody>${rows.map((r) => `<tr><td>${esc(r[0])}</td><td><b>${esc(r[1])}</b></td></tr>`).join("")}</tbody></table>
+			${NATIVE && NEED_UPDATE ? `<a class="sbo-btn pri" style="display:block;text-align:center;margin-top:12px;text-decoration:none;color:#fff" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Download app ${esc(LATEST_APP)}</a>` : ""}
+			<div class="sbo-mut" style="margin-top:12px">New screens and features come to every phone by themselves. A new Android app download is asked for only when the phone part of the app changes.</div></div>`;
+		document.body.appendChild(ov);
+	}
 	// the update screen: covers the whole app until the new version is installed (no "Later")
 	function updateWall() {
 		let ov = $("#sbo-upd");
@@ -13983,11 +14013,14 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
 		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet, .sbo-upd")) return;
+		if (el.classList.contains("sbo-sheet") && ev.target === el) { el.remove(); return; }
 		const a = el.dataset.a;
 		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
 		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
 		else if (a === "logout") logout();
 		else if (a === "upd-check") { location.reload(); }
+		else if (a === "about") { const m = $("#sbo-menu"); if (m) m.classList.add("hide"); about(); }
+		else if (a === "about-close") { const o = $("#sbo-about"); if (o) o.remove(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();
