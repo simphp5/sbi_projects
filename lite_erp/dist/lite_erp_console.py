@@ -11960,9 +11960,9 @@ if emp:
     for l in logs:
         l["t"] = str(l.time)[11:16]
     out["logs"] = logs
-    _in = len([x for x in logs if x.log_type == "IN"]) > 0
-    _out = len([x for x in logs if x.log_type == "OUT"]) > 0
-    out["next"] = "DONE" if (_in and _out) else ("OUT" if _in else "IN")
+    st_in = len([x for x in logs if x.log_type == "IN"]) > 0
+    st_out = len([x for x in logs if x.log_type == "OUT"]) > 0
+    out["next"] = "DONE" if (st_in and st_out) else ("OUT" if st_in else "IN")
     first_in = ""
     last_out = ""
     for l in logs:
