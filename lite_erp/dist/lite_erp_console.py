@@ -916,12 +916,26 @@ if act == "bank_accounts":
         """ + ("ifnull(ba.sbi_stmt_periods, '')" if frappe.get_meta("Bank Account").has_field("sbi_stmt_periods") else "''") + """ stmt_periods
         from `tabBank Account` ba where ifnull(ba.is_company_account, 0)=1 and ifnull(ba.disabled, 0)=0""" + cc +
         " order by ba.account_name", pf, as_dict=1)
+    # everything on the cards is for the financial year picked at the top
+    fyf = (fd.get("fy_from") or "")[:10]
+    fyt = (fd.get("fy_to") or "")[:10]
+    if not fyf or not fyt:
+        fyr = sql("select year_start_date, year_end_date from `tabFiscal Year` where %s between year_start_date and year_end_date limit 1", frappe.utils.today())
+        if fyr:
+            fyf, fyt = str(fyr[0][0]), str(fyr[0][1])
+        else:
+            td = frappe.utils.today()
+            y = int(td[:4]) if td[5:7] >= "04" else int(td[:4]) - 1
+            fyf, fyt = str(y) + "-04-01", str(y + 1) + "-03-31"
+    out["fy_from"] = fyf
+    out["fy_to"] = fyt
     for r in rows:
-        st = sql("""select min(date) first_tx, max(date) last_tx, max(date(creation)) last_upload, count(*) n_lines,
-            sum(case when ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
-            sum(case when sbi_check_status='Matched' then 1 else 0 end) matched,
-            sum(case when sbi_check_status='No Invoice' then 1 else 0 end) no_invoice
-            from `tabBank Transaction` where docstatus=1 and bank_account=%s""", r.name, as_dict=1)[0]
+        st = sql("""select min(date) first_tx, max(date) last_tx, max(date(creation)) last_upload, count(*) n_all,
+            sum(case when date between %(f)s and %(t)s then 1 else 0 end) n_lines,
+            sum(case when date between %(f)s and %(t)s and ifnull(sbi_check_status, '')='' then 1 else 0 end) to_check,
+            sum(case when date between %(f)s and %(t)s and sbi_check_status='Matched' then 1 else 0 end) matched,
+            sum(case when date between %(f)s and %(t)s and sbi_check_status='No Invoice' then 1 else 0 end) no_invoice
+            from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s""", {"f": fyf, "t": fyt, "b": r.name}, as_dict=1)[0]
         r.update(st)
         # statement periods uploaded (from the files), merged; days not covered up to yesterday are "missing"
         per = []
@@ -939,15 +953,36 @@ if act == "bank_accounts":
                     merged[-1][1] = x[1]
             else:
                 merged.append([x[0], x[1]])
-        upto = str(frappe.utils.add_days(frappe.utils.today(), -1))
+        # only this financial year: from its start (or the account's first statement, if later) up to yesterday or the year end
+        yday = str(frappe.utils.add_days(frappe.utils.today(), -1))
+        upto = yday if yday < fyt else fyt
+        ws = fyf
+        if merged and merged[0][0] > ws:
+            ws = merged[0][0]
+        inyr = []
+        for x in merged:
+            a0 = x[0] if x[0] > fyf else fyf
+            a1 = x[1] if x[1] < fyt else fyt
+            if a0 <= a1:
+                inyr.append([a0, a1])
         gaps = []
-        if merged:
-            for i in range(1, len(merged)):
-                gaps.append([str(frappe.utils.add_days(merged[i - 1][1], 1)), str(frappe.utils.add_days(merged[i][0], -1))])
-            if merged[-1][1] < upto:
-                gaps.append([str(frappe.utils.add_days(merged[-1][1], 1)), upto])
-        r.first_date = merged[0][0] if merged else None
-        r.last_date = merged[-1][1] if merged else None
+        if merged and ws <= upto:
+            cur = ws
+            for x in inyr:
+                if x[0] > cur:
+                    g1 = str(frappe.utils.add_days(x[0], -1))
+                    gaps.append([cur, g1 if g1 < upto else upto])
+                nxt = str(frappe.utils.add_days(x[1], 1))
+                if nxt > cur:
+                    cur = nxt
+                if cur > upto:
+                    break
+            if cur <= upto:
+                gaps.append([cur, upto])
+        gaps = [g for g in gaps if g[0] <= g[1]]
+        r.any_stmt = 1 if merged else 0
+        r.first_date = inyr[0][0] if inyr else None
+        r.last_date = inyr[-1][1] if inyr else None
         r.gaps = gaps
         r.missing_days = sum([frappe.utils.date_diff(g[1], g[0]) + 1 for g in gaps])
         r.stmt_periods = None
@@ -956,15 +991,15 @@ if act == "bank_accounts":
             ifnull(sum(case when ifnull(sbi_check_status, '')='' then withdrawal else 0 end), 0) out_open,
             min(case when ifnull(sbi_check_status, '')='' then date end) oldest_open,
             sum(case when status='Reconciled' then 1 else 0 end) erp_reconciled,
-            ifnull(sum(case when date >= %s then deposit else 0 end), 0) in_month,
-            ifnull(sum(case when date >= %s then withdrawal else 0 end), 0) out_month
-            from `tabBank Transaction` where docstatus=1 and bank_account=%s""",
-            (frappe.utils.get_first_day(frappe.utils.today()), frappe.utils.get_first_day(frappe.utils.today()), r.name), as_dict=1)[0]
+            ifnull(sum(case when date >= %(m)s then deposit else 0 end), 0) in_month,
+            ifnull(sum(case when date >= %(m)s then withdrawal else 0 end), 0) out_month
+            from `tabBank Transaction` where docstatus=1 and bank_account=%(b)s and date between %(f)s and %(t)s""",
+            {"m": frappe.utils.get_first_day(frappe.utils.today()), "b": r.name, "f": fyf, "t": fyt}, as_dict=1)[0]
         r.update(rc)
         r.checked = (r.matched or 0) + (r.no_invoice or 0)
         r.stmt_balance = None
-        last = sql("""select transaction_id from `tabBank Transaction` where docstatus=1 and bank_account=%s
-            order by date desc, creation desc, name desc limit 1""", r.name)
+        last = sql("""select transaction_id from `tabBank Transaction` where docstatus=1 and bank_account=%s and date <= %s
+            order by date desc, creation desc, name desc limit 1""", (r.name, fyt))
         if last and last[0][0]:
             parts = (last[0][0] or "").split("|")
             if len(parts) > 4 and parts[4].strip():
@@ -8849,7 +8884,7 @@ async function viewBankAccounts(mode) {
 				<div class="s">${money(sum("in_open"))} in · ${money(sum("out_open"))} out</div></div>
 			<div class="tile"><div class="l">Checked</div><div class="v">${sum("checked")} / ${sum("n_lines")}</div>
 				<div class="s">${sum("matched")} matched · ${sum("no_invoice")} no invoice</div></div>
-			<div class="tile"><div class="l">Statement days missing</div><div class="v ${sum("missing_days") ? "neg" : ""}">${sum("missing_days")}</div>
+			<div class="tile"><div class="l">Statement days missing · FY ${esc(fyLabel())}</div><div class="v ${sum("missing_days") ? "neg" : ""}">${sum("missing_days")}</div>
 				<div class="s">${list.filter((a) => a.missing_days).length} of ${list.length} accounts</div></div>
 			<div class="tile"><div class="l">Bank balance (statements)</div><div class="v">${sb.length ? money(sb.reduce((s, a) => s + a.stmt_balance, 0)) : "—"}</div>
 				<div class="s">${list.filter((a) => a.difference && Math.abs(a.difference) >= 1).length} account(s) not matching the books</div></div>
@@ -8864,7 +8899,7 @@ async function viewBankAccounts(mode) {
 
 // one account: statement coverage, reconciliation progress, balance against the books
 function bankStatus(a) {
-	if (!a.first_date) return ["Not started", ""];
+	if (!a.any_stmt) return ["Not started", ""];
 	if (a.missing_days) return ["Statement missing", "red"];
 	if (a.to_check) return ["To reconcile", "orange"];
 	if (a.difference !== null && a.difference !== undefined && Math.abs(a.difference) >= 1) return ["Balance differs", "orange"];
@@ -8880,12 +8915,12 @@ function bankCard(a, mode, today) {
 		<div class="n">${esc(a.account_name || a.name)} <span class="pill ${st[1]}">${st[0]}</span></div>
 		<div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
 		${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
-		<div class="bsec">Statement <span class="muted">${a.stmt_template ? "· format saved ✓" : "· format set on first upload"}</span></div>
+		<div class="bsec">Statement · FY ${esc(fyLabel())} <span class="muted">${a.stmt_template ? "· format saved ✓" : "· format set on first upload"}</span></div>
 		<div class="f"><span>From – up to</span><b>${a.first_date ? dt(a.first_date) + " – " + dt(a.last_date) : "—"}</b></div>
-		<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
+		<div class="f"><span>Missing days <span class="muted">(${String((S.fyr || [])[1] || "9") < frappe.datetime.get_today() ? "in the FY" : "this FY, till yesterday"})</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.any_stmt ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
 		${gapText(a)}
 		<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
-		<div class="bsec">Reconciliation</div>
+		<div class="bsec">Reconciliation · FY ${esc(fyLabel())}</div>
 		<div class="bprog" title="${done} of ${n} entries checked"><i style="width:${pct}%"></i></div>
 		<div class="f"><span>Checked</span><b>${done} / ${n} <span class="muted">(${pct}%)</span></b></div>
 		<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}${a.to_check ? ` <span class="muted">· oldest ${age} day(s)</span>` : ""}</b></div>
@@ -9343,7 +9378,7 @@ async function viewBankUpload(accName) {
 	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, CSV or PDF) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
-		${a.first_date ? ` Statement uploaded: <b>${dt(a.first_date)} – ${dt(a.last_date)}</b>${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
+		${a.any_stmt ? ` FY ${esc(fyLabel())}: statement uploaded ${a.first_date ? `<b>${dt(a.first_date)} – ${dt(a.last_date)}</b>` : "<b>none yet</b>"}${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
 		${gapText(a)}
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx), CSV or PDF — or drop it here</span>

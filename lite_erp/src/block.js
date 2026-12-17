@@ -3836,7 +3836,7 @@ async function viewBankAccounts(mode) {
 				<div class="s">${money(sum("in_open"))} in · ${money(sum("out_open"))} out</div></div>
 			<div class="tile"><div class="l">Checked</div><div class="v">${sum("checked")} / ${sum("n_lines")}</div>
 				<div class="s">${sum("matched")} matched · ${sum("no_invoice")} no invoice</div></div>
-			<div class="tile"><div class="l">Statement days missing</div><div class="v ${sum("missing_days") ? "neg" : ""}">${sum("missing_days")}</div>
+			<div class="tile"><div class="l">Statement days missing · FY ${esc(fyLabel())}</div><div class="v ${sum("missing_days") ? "neg" : ""}">${sum("missing_days")}</div>
 				<div class="s">${list.filter((a) => a.missing_days).length} of ${list.length} accounts</div></div>
 			<div class="tile"><div class="l">Bank balance (statements)</div><div class="v">${sb.length ? money(sb.reduce((s, a) => s + a.stmt_balance, 0)) : "—"}</div>
 				<div class="s">${list.filter((a) => a.difference && Math.abs(a.difference) >= 1).length} account(s) not matching the books</div></div>
@@ -3851,7 +3851,7 @@ async function viewBankAccounts(mode) {
 
 // one account: statement coverage, reconciliation progress, balance against the books
 function bankStatus(a) {
-	if (!a.first_date) return ["Not started", ""];
+	if (!a.any_stmt) return ["Not started", ""];
 	if (a.missing_days) return ["Statement missing", "red"];
 	if (a.to_check) return ["To reconcile", "orange"];
 	if (a.difference !== null && a.difference !== undefined && Math.abs(a.difference) >= 1) return ["Balance differs", "orange"];
@@ -3867,12 +3867,12 @@ function bankCard(a, mode, today) {
 		<div class="n">${esc(a.account_name || a.name)} <span class="pill ${st[1]}">${st[0]}</span></div>
 		<div class="c">${esc(a.bank || "")}${a.bank_account_no ? " · A/c ••" + esc(String(a.bank_account_no).slice(-6)) : ""}${a.acc_type ? " · " + esc(a.acc_type) : ""}</div>
 		${a.purposes ? `<div class="c muted">Used for: ${esc(a.purposes)}</div>` : ""}
-		<div class="bsec">Statement <span class="muted">${a.stmt_template ? "· format saved ✓" : "· format set on first upload"}</span></div>
+		<div class="bsec">Statement · FY ${esc(fyLabel())} <span class="muted">${a.stmt_template ? "· format saved ✓" : "· format set on first upload"}</span></div>
 		<div class="f"><span>From – up to</span><b>${a.first_date ? dt(a.first_date) + " – " + dt(a.last_date) : "—"}</b></div>
-		<div class="f"><span>Missing days <span class="muted">(till yesterday)</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.first_date ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
+		<div class="f"><span>Missing days <span class="muted">(${String((S.fyr || [])[1] || "9") < frappe.datetime.get_today() ? "in the FY" : "this FY, till yesterday"})</span></span><b class="${a.missing_days ? "neg" : "pos"}">${a.any_stmt ? (a.missing_days ? a.missing_days : "0 ✓") : "—"}</b></div>
 		${gapText(a)}
 		<div class="f"><span>Last upload</span><b class="${stale ? "neg" : ""}">${a.last_upload ? dt(a.last_upload) : "never"}</b></div>
-		<div class="bsec">Reconciliation</div>
+		<div class="bsec">Reconciliation · FY ${esc(fyLabel())}</div>
 		<div class="bprog" title="${done} of ${n} entries checked"><i style="width:${pct}%"></i></div>
 		<div class="f"><span>Checked</span><b>${done} / ${n} <span class="muted">(${pct}%)</span></b></div>
 		<div class="f"><span>To check</span><b class="${a.to_check ? "neg" : ""}">${a.to_check || 0}${a.to_check ? ` <span class="muted">· oldest ${age} day(s)</span>` : ""}</b></div>
@@ -4330,7 +4330,7 @@ async function viewBankUpload(accName) {
 	S.bu = { acc: accName, raw: null, tpl: bankTpl(a) };
 	showView(`<h2 class="t">Upload statement — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">Download today’s statement from the bank (Excel .xls / .xlsx, CSV or PDF) and choose it here. Entries already uploaded are skipped, so overlapping dates are fine.
-		${a.first_date ? ` Statement uploaded: <b>${dt(a.first_date)} – ${dt(a.last_date)}</b>${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
+		${a.any_stmt ? ` FY ${esc(fyLabel())}: statement uploaded ${a.first_date ? `<b>${dt(a.first_date)} – ${dt(a.last_date)}</b>` : "<b>none yet</b>"}${a.missing_days ? `, <b class="neg">${a.missing_days} day(s) missing</b>` : ", nothing missing"}.` : ""}</div>
 		${gapText(a)}
 		<div class="upgrid">
 			<label class="drop" for="bu-file">${ICON("upload")}<b>Choose the statement file</b><span>Excel (.xls, .xlsx), CSV or PDF — or drop it here</span>
