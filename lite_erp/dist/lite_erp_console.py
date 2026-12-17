@@ -5535,12 +5535,61 @@ function frameStyle() {
 	} catch (e) { /* not same origin yet */ }
 }
 
+// ERPNext's own breadcrumbs inside the embedded page point to desk workspaces ("Selling / Employee", "Home"):
+// they would take the user out of Lite ERP. Re-point them to the Lite ERP menu the page was opened from.
+function frameCrumbs() {
+	let w;
+	try { w = q("#frame").contentWindow; } catch (e) { return; }
+	if (!w || !w.document || !w.document.body || w.__lx_crumbs) return;
+	w.__lx_crumbs = true;
+	const d = w.document;
+	const slug = (t) => { try { return w.frappe.router.slug(t); } catch (e) { return String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-"); } };
+	const isDoc = (seg) => {
+		if (!seg) return false;
+		try {
+			const r = w.frappe.get_route() || [];
+			if (r[1] && slug(r[1]) === seg) return true;
+			return Object.keys(w.locals.DocType || {}).some((dt) => slug(dt) === seg);
+		} catch (e) { return false; }
+	};
+	const menuOf = () => MENUS.find((m) => m.id === S.menu) || null;
+	const fix = () => {
+		d.querySelectorAll('[id*="breadcrumb"] a, [class*="breadcrumb"] a').forEach((a) => {
+			const href = a.getAttribute("href") || "";
+			if (a.dataset.lx === href + "|" + (S.menu || "")) return;
+			const path = href.split("?")[0].split("#")[0].replace(/\/+$/, "");
+			const seg = decodeURIComponent(path.split("/").pop() || "");
+			const homeLink = !seg || /^\/(app|desk)$/.test(path) || path === "" || !a.textContent.trim();
+			if (!homeLink && isDoc(seg)) { a.dataset.lx = href + "|" + (S.menu || ""); return; }
+			a.dataset.lxGo = homeLink ? "home" : "menu";
+			if (!homeLink) { const m = menuOf(); if (m) a.textContent = m.label; }
+			a.title = homeLink ? "Lite ERP home" : "Back to the Lite ERP menu";
+			a.dataset.lx = href + "|" + (S.menu || "");
+		});
+	};
+	// clicks on those crumbs stay in Lite ERP
+	w.addEventListener("click", (e) => {
+		const a = e.target.closest && e.target.closest("a[data-lx-go]");
+		if (!a) return;
+		e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+		if (a.dataset.lxGo === "home") { leaveGuard(() => go("home", "home")); return; }
+		const back = (S.crumbs || []).slice(0, -1).reverse().find((c) => c[1]);
+		if (back) { leaveGuard(back[1]); return; }
+		const m = menuOf();
+		leaveGuard(() => (m ? go(m.items[0][0], m.id) : go("home", "home")));
+	}, true);
+	let t = 0;
+	new w.MutationObserver(() => { clearTimeout(t); t = setTimeout(fix, 120); }).observe(d.body, { childList: true, subtree: true });
+	fix();
+}
+
 function frameReady() {
 	try {
 		const w = q("#frame").contentWindow;
 		if (w && w.frappe && w.frappe.set_route && w.frappe.model && w.frappe.model.get_new_doc &&
 			w.frappe.boot && w.frappe.boot.user && w.document.readyState === "complete") {
 			frameStyle();
+			frameCrumbs();
 			return w;
 		}
 	} catch (e) { /* loading */ }
@@ -11455,7 +11504,7 @@ function syncTheme() { const lx = q("#lx"); if (lx) lx.classList.toggle("dark", 
 syncTheme();
 try { new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* ignore */ }
 window.addEventListener("resize", fit);
-q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); });
+q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); });
 drawMenu();
 drawPhoneMenu();
 call("init").then((d) => {
