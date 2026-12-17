@@ -108,6 +108,8 @@ out = {"user": user, "is_manager": 1 if is_mgr else 0, "office": OFF, "employee"
 if act == "punch":
     if not emp:
         frappe.throw("Your login is not linked to an active Employee. Ask HR to put your login (User ID) on your Employee record.")
+    if by_hr:
+        frappe.throw("Punching for another employee is not available. Mark their attendance in Lite ERP → HR → Attendance.")
     lt = fd.get("log_type") or ""
     if lt not in ("IN", "OUT"):
         frappe.throw("Choose IN or OUT.")

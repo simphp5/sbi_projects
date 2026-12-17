@@ -427,15 +427,8 @@
 			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
-	function picker() {
-		const d = S.d;
-		if (!d.is_manager) return "";
-		const staff = d.staff || [];
-		return `<div class="sbo-card sbo-pick"><h3>👤 Employee <span class="sbo-mut">HR / owner / Administrator</span></h3>
-			<select id="sbo-as" data-a="as">${d.own_employee ? `<option value="">Me – ${esc(d.own_employee)}</option>` : `<option value="">— choose an employee —</option>`}
-			${staff.map((s) => `<option value="${esc(s.name)}" ${S.asEmp === s.name ? "selected" : ""}>${esc(s.employee_name)}${s.designation ? " · " + esc(s.designation) : ""}</option>`).join("")}</select>
-			${S.asEmp ? `<div class="sbo-mut" style="margin-top:6px">You are punching <b>for this employee</b>. The punch is saved as “by HR” with your name, and the office-area limit does not apply.</div>` : ""}</div>`;
-	}
+	// punching for someone else is not offered: HR marks attendance in Lite ERP → HR → Attendance
+	function picker() { return ""; }
 	function isLateNoPunch() {
 		const d = S.d || {}, o = d.office || {};
 		if (!d.employee || d.is_holiday || d.on_leave || (d.logs || []).length || !o.in_time || S.asEmp) return false;
@@ -445,8 +438,9 @@
 	// first screen: the punch – who, status, the big button, GPS and office times
 	function viewPunch() {
 		const d = S.d, e = d.employee, o = d.office || {};
-		if (!e && d.is_manager) return picker() + `<div class="sbo-card"><div class="sbo-mut">Your own login (${esc(d.user)}) is not linked to an employee, so you cannot punch for yourself.
-			Choose an employee above to punch for them, or open <b>Team</b> to see everyone and change the settings.</div></div>`;
+		if (!e && d.is_manager) return `<div class="sbo-card"><h3>Your login is not linked to an employee</h3><div class="sbo-mut">Your login (${esc(d.user)}) has no Employee record, so there is nothing to punch.
+			Open <b>Team</b> to see everyone's attendance. To mark attendance for someone who could not punch, use <b>Lite ERP → HR → Attendance</b>.</div>
+			<div class="sbo-row"><button class="sbo-btn" data-a="tab" data-t="team">Open Team</button><a class="sbo-btn" href="/desk/lite-erp" style="text-decoration:none">Open Lite ERP</a></div></div>`;
 		if (!e) return `<div class="sbo-card"><h3>Your login is not linked to an employee</h3>
 			<div class="sbo-mut">To punch, HR must open your <b>Employee</b> record and put your login (<b>${esc(d.user)}</b>) in the <b>User ID</b> field. Then reload this app.</div></div>`;
 		const next = d.next || "IN";
@@ -598,7 +592,7 @@
 					<td>${r.user_id ? r.logins : `<span class="sbo-pill a">no login</span>`}</td><td>${r.top_pages.length ? esc(niceRoute(r.top_pages[0].route)) + ` <span class="sbo-mut">×${r.top_pages[0].n}</span>` : "–"}</td></tr>
 					${S.rpOpen === i ? `<tr class="rp-x"><td colspan="10"><div class="rp-d"><div><b>Last login:</b> ${r.last_login ? esc(r.last_login.replace("T", " ")) : "–"} · <b>Pages opened:</b> ${r.page_views}${r.outside ? ` · <b>Punches outside office:</b> ${r.outside}` : ""}</div>
 						${r.top_pages.length ? `<ol>${r.top_pages.map((p) => `<li>${esc(niceRoute(p.route))} <span class="sbo-mut">× ${p.n}</span></li>`).join("")}</ol>` : `<div class="sbo-mut">No pages opened in these dates.</div>`}
-						<button class="sbo-btn sm" data-a="pick" data-e="${esc(r.employee)}">Open ${esc(r.employee_name)} in SBI Office</button></div></td></tr>` : ""}`).join("")}</tbody></table></div>
+						</div></td></tr>` : ""}`).join("")}</tbody></table></div>
 				<div class="sbo-mut" style="margin-top:6px">Present = punched IN or marked present (half day = ½). Absent = working day with no punch, no leave and no approved request. Pages = Lite ERP screens, ERPNext pages and SBI Office opened by the employee's login (kept 400 days).</div>`;
 		}
 		return h + `</div>`;
@@ -646,9 +640,10 @@
 		const inn = team.filter((t) => t.last_type === "IN").length;
 		let h = appBanner() + `<div class="sbo-card"><h3>Team today <span class="sbo-mut">${inn} in · ${team.filter((t) => t.punches).length}/${team.length} punched</span></h3>
 			<table class="sbo-tbl"><thead><tr><th>Name</th><th>In</th><th>Out</th><th>Status</th></tr></thead><tbody>
-			${team.map((t) => `<tr data-a="pick" data-e="${esc(t.employee)}" style="cursor:pointer"><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
+			${team.map((t) => `<tr><td><b>${esc(t.employee_name)}</b><div class="sbo-mut">${esc(t.designation || t.employee)}</div></td><td>${esc(t.first_in || "–")}</td><td>${esc(t.last_out || "–")}</td>
 				<td>${!t.punches ? (t.user_id ? `<span class="sbo-pill">not punched</span>` : `<span class="sbo-pill a">no login</span>`) : t.last_type === "IN" ? `<span class="sbo-pill g">in office</span>` : `<span class="sbo-pill">left</span>`}
-				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+				${t.outside ? ` <span class="sbo-pill r">${t.outside} outside</span>` : ""}</td></tr>`).join("")}</tbody></table>
+			<div class="sbo-mut" style="margin-top:8px">Someone could not punch? Mark their attendance in <a href="/desk/lite-erp">Lite ERP → HR → Attendance</a>.</div></div>`;
 		h += viewReport();
 		h = viewHolidays() + h;
 		h += `<div class="sbo-card"><h3>Office place <span class="sbo-mut">HR / owner</span></h3>
@@ -1545,7 +1540,6 @@
 			setTimeout(() => { try { if (!NATIVE.locPerm()) NATIVE.openSettings("app"); } catch (e) { /* ignore */ } }, 2500);
 		}
 		else if (a === "chk-later") { S.later = {}; appIssues().forEach((x) => { S.later[x.k] = 1; }); const ov = $("#sbo-check"); if (ov) ov.remove(); }
-		else if (a === "pick") { S.asEmp = el.dataset.e; S.chosen = 1; S.tab = "punch"; load().catch((e) => toast(e.message)); }
 		else if (a === "golite") { try { sessionStorage.setItem("sbi_lite_go", el.dataset.k); } catch (e) { /* ignore */ } location.href = "/desk/lite-erp"; }
 		else if (a === "hol-add") holAction("holiday_add", { date: ($("#sbo-hol-d") || {}).value, description: (($("#sbo-hol-n") || {}).value || "").trim() });
 		else if (a === "hol-del") { if (confirm("Remove the holiday on " + dmy(el.dataset.d) + "?")) holAction("holiday_remove", { date: el.dataset.d }); }
@@ -1593,7 +1587,7 @@
 			return;
 		}
 		if (ev.target.id === "sbo-rp-from" || ev.target.id === "sbo-rp-to") { S.rp.preset = "custom"; const sel = $("#sbo-rp-p"); if (sel) sel.value = "custom"; return; }
-		if (ev.target && ev.target.id === "sbo-as") { S.asEmp = ev.target.value; S.chosen = 1; S.month = null; load().catch((e) => toast(e.message)); }
+
 	});
 	window.addEventListener("resize", () => { if ($("#sbo-cam")) viewTransform(); });
 	document.addEventListener("visibilitychange", () => { if (!document.hidden && S.d && !$("#sbo-cam")) load().catch(() => {}); });
