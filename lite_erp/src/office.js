@@ -266,7 +266,15 @@
 	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	// app 1.2+: the phone asks the office server every few minutes and rings new reminders / attendance news itself
-	const PUSH = NATIVE && APP_VER >= "1.2" && typeof NATIVE.startPush === "function";
+	// version numbers compared part by part (so 1.10 is newer than 1.9)
+	function verLt(a, b) {
+		const x = String(a || "0").split(".").map(Number), y = String(b || "0").split(".").map(Number);
+		for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0; }
+		return false;
+	}
+	// an older Android app must be updated before it can be used
+	const NEED_UPDATE = !!NATIVE && verLt(APP_VER, LATEST_APP);
+	const PUSH = NATIVE && !verLt(APP_VER, "1.2") && typeof NATIVE.startPush === "function";
 	function nativeSchedule() {
 		if (PUSH) {
 			// the server sends the punch reminders now: old phone alarms are cleared so nothing rings twice
@@ -321,7 +329,7 @@
 	}
 	async function notify(t) {
 		try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) { /* ignore */ }
-		if (!document.hidden) { if (!NATIVE || APP_VER < "1.1") chime(); toast(t.title + " – " + t.body, "warn"); }
+		if (!document.hidden) { if (!NATIVE || verLt(APP_VER, "1.1")) chime(); toast(t.title + " – " + t.body, "warn"); }
 		if (NATIVE) { try { NATIVE.notify(t.title, t.body); return; } catch (e) { /* fall back */ } }
 		if (!("Notification" in window) || Notification.permission !== "granted") { toast(t.title + " – " + t.body, "info"); return; }
 		const opt = { body: t.body, tag: "sbo-" + t.key, renotify: true, icon: (S.d && S.d.logo) || undefined, data: { url: APP } };
@@ -598,7 +606,7 @@
 	// app update / test notification (punch page and team page)
 	function appBanner() {
 		let h = "";
-		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
+		if (NEED_UPDATE) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
 		if (PUSH || (WEBPUSH && webPushOn())) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
@@ -1310,7 +1318,7 @@
 	function appIssues() {
 		const out = [];
 		if (!NATIVE) return out;
-		if (APP_VER < LATEST_APP) out.push({ k: "upd", t: "New SBI Office app " + LATEST_APP + " is ready", d: "Download it and install it over this one. Your login stays.", b: "Download update", a: "dlapk" });
+		if (NEED_UPDATE) out.push({ k: "upd", t: "New SBI Office app " + LATEST_APP + " is ready", d: "Download it and install it over this one. Your login stays.", b: "Download update", a: "dlapk" });
 		if (typeof NATIVE.notifEnabled === "function") {
 			let n = true, lp = true, lo = true;
 			try { n = NATIVE.notifEnabled(); lp = NATIVE.locPerm(); lo = NATIVE.locOn(); } catch (e) { /* ignore */ }
@@ -1322,9 +1330,23 @@
 		}
 		return out;
 	}
+	// the update screen: covers the whole app until the new version is installed (no "Later")
+	function updateWall() {
+		let ov = $("#sbo-upd");
+		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-upd"; ov.className = "sbo-upd"; document.body.appendChild(ov); }
+		const ck = $("#sbo-check"); if (ck) ck.remove();
+		ov.innerHTML = `<div class="sbo-upd-in"><div class="sbo-upd-logo">📲</div>
+			<h2>Update SBI Office</h2>
+			<p>A new version of the app is needed before you can punch.<br><span>Your version ${esc(APP_VER || "?")} → new version <b>${esc(LATEST_APP)}</b></span></p>
+			<a class="sbo-btn pri big" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Download update</a>
+			<ol><li>Tap <b>Download update</b> – Chrome downloads the app.</li><li>Open the downloaded file (SBI-Office-v${esc(LATEST_APP)}.apk).</li>
+				<li>Tap <b>Install</b> / <b>Update</b>. If asked, allow “Install unknown apps” for Chrome.</li><li>Open SBI Office again. Your login stays.</li></ol>
+			<button class="sbo-btn" data-a="upd-check">I have installed it – open again</button></div>`;
+		document.body.classList.add("sbo-noscroll");
+	}
 	function appCheck() {
 		if (!NATIVE) return;
-		if (APP_VER < LATEST_APP) {
+		if (NEED_UPDATE) {
 			let last = 0;
 			try { last = Number(localStorage.getItem("sbo-upd-note") || 0); } catch (e) { /* ignore */ }
 			if (Date.now() - last > 6 * 3600 * 1000) {
@@ -1334,6 +1356,8 @@
 					else NATIVE.notify("SBI Office update " + LATEST_APP + " is ready", "Open SBI Office and tap Download update.");
 				} catch (e) { /* ignore */ }
 			}
+			updateWall();
+			return;
 		}
 		const list = appIssues().filter((x) => !(S.later || {})[x.k]);
 		let ov = $("#sbo-check");
@@ -1346,6 +1370,7 @@
 	}
 	async function load() {
 		appCheck();
+		if (NEED_UPDATE) return;
 		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
@@ -1422,11 +1447,12 @@
 		const mn = $("#sbo-menu");
 		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
-		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet")) return;
+		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet, .sbo-upd")) return;
 		const a = el.dataset.a;
 		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
 		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
 		else if (a === "logout") logout();
+		else if (a === "upd-check") { location.reload(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();

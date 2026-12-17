@@ -241,3 +241,13 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-sug a { display: block; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #f3f4f6; } .sbo-sug a:hover { background: #fdf2f4; }
 .sbo-sug a b { display: block; font-size: 13px; } .sbo-sug a span { font-size: 11px; color: #6b7280; }
 @media (min-width: 600px) { .sbo-tools { grid-template-columns: 1fr 1fr 1fr; } }
+/* update required: covers the app until the new version is installed */
+.sbo-upd { position: fixed; inset: 0; z-index: 90; background: linear-gradient(160deg, #8f0b20, #c8102e 60%, #e0485e); display: flex; align-items: center; justify-content: center;
+  padding: 20px; font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2937; }
+.sbo-upd-in { width: 100%; max-width: 420px; background: #fff; border-radius: 22px; padding: 24px 20px; text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,.3); }
+.sbo-upd-logo { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 18px; background: #fde2e6; display: grid; place-items: center; font-size: 32px; }
+.sbo-upd h2 { margin: 0 0 6px; font-size: 20px; }
+.sbo-upd p { margin: 0 0 16px; color: #374151; font-size: 14px; line-height: 1.5; } .sbo-upd p span { color: #6b7280; font-size: 12.5px; }
+.sbo-upd .sbo-btn.big { display: block; padding: 14px; font-size: 16px; border-radius: 14px; text-decoration: none; color: #fff; }
+.sbo-upd ol { text-align: left; font-size: 12.5px; color: #4b5563; padding-left: 20px; margin: 16px 0; line-height: 1.6; }
+.sbo-upd button.sbo-btn { width: 100%; }

@@ -12522,7 +12522,17 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-sug { position: absolute; top: 100%; left: 0; right: 0; z-index: 5; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 12px 30px rgba(16,24,40,.18); max-height: 240px; overflow: auto; margin-top: 4px; }
 .sbo-sug a { display: block; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #f3f4f6; } .sbo-sug a:hover { background: #fdf2f4; }
 .sbo-sug a b { display: block; font-size: 13px; } .sbo-sug a span { font-size: 11px; color: #6b7280; }
-@media (min-width: 600px) { .sbo-tools { grid-template-columns: 1fr 1fr 1fr; } }'''
+@media (min-width: 600px) { .sbo-tools { grid-template-columns: 1fr 1fr 1fr; } }
+/* update required: covers the app until the new version is installed */
+.sbo-upd { position: fixed; inset: 0; z-index: 90; background: linear-gradient(160deg, #8f0b20, #c8102e 60%, #e0485e); display: flex; align-items: center; justify-content: center;
+  padding: 20px; font-family: Inter, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2937; }
+.sbo-upd-in { width: 100%; max-width: 420px; background: #fff; border-radius: 22px; padding: 24px 20px; text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,.3); }
+.sbo-upd-logo { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 18px; background: #fde2e6; display: grid; place-items: center; font-size: 32px; }
+.sbo-upd h2 { margin: 0 0 6px; font-size: 20px; }
+.sbo-upd p { margin: 0 0 16px; color: #374151; font-size: 14px; line-height: 1.5; } .sbo-upd p span { color: #6b7280; font-size: 12.5px; }
+.sbo-upd .sbo-btn.big { display: block; padding: 14px; font-size: 16px; border-radius: 14px; text-decoration: none; color: #fff; }
+.sbo-upd ol { text-align: left; font-size: 12.5px; color: #4b5563; padding-left: 20px; margin: 16px 0; line-height: 1.6; }
+.sbo-upd button.sbo-btn { width: 100%; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -12791,7 +12801,15 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	const APP_VER = NATIVE ? (typeof NATIVE.version === "function" ? String(NATIVE.version()) : "1.0") : "";
 	// app 1.2+: the phone asks the office server every few minutes and rings new reminders / attendance news itself
-	const PUSH = NATIVE && APP_VER >= "1.2" && typeof NATIVE.startPush === "function";
+	// version numbers compared part by part (so 1.10 is newer than 1.9)
+	function verLt(a, b) {
+		const x = String(a || "0").split(".").map(Number), y = String(b || "0").split(".").map(Number);
+		for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0; }
+		return false;
+	}
+	// an older Android app must be updated before it can be used
+	const NEED_UPDATE = !!NATIVE && verLt(APP_VER, LATEST_APP);
+	const PUSH = NATIVE && !verLt(APP_VER, "1.2") && typeof NATIVE.startPush === "function";
 	function nativeSchedule() {
 		if (PUSH) {
 			// the server sends the punch reminders now: old phone alarms are cleared so nothing rings twice
@@ -12846,7 +12864,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	async function notify(t) {
 		try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) { /* ignore */ }
-		if (!document.hidden) { if (!NATIVE || APP_VER < "1.1") chime(); toast(t.title + " – " + t.body, "warn"); }
+		if (!document.hidden) { if (!NATIVE || verLt(APP_VER, "1.1")) chime(); toast(t.title + " – " + t.body, "warn"); }
 		if (NATIVE) { try { NATIVE.notify(t.title, t.body); return; } catch (e) { /* fall back */ } }
 		if (!("Notification" in window) || Notification.permission !== "granted") { toast(t.title + " – " + t.body, "info"); return; }
 		const opt = { body: t.body, tag: "sbo-" + t.key, renotify: true, icon: (S.d && S.d.logo) || undefined, data: { url: APP } };
@@ -13123,7 +13141,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	// app update / test notification (punch page and team page)
 	function appBanner() {
 		let h = "";
-		if (NATIVE && APP_VER < LATEST_APP) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
+		if (NEED_UPDATE) h += `<div class="sbo-banner warn">📲 <span><b>New app version ${LATEST_APP}:</b> tapping a reminder opens the punch, tapping the attendance alert opens the report. Download and install it over this one.</span><a class="sbo-btn sm pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Update</a></div>`;
 		if (PUSH || (WEBPUSH && webPushOn())) h += `<div class="sbo-row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="sbo-btn sm" data-a="pushtest">🔔 Test notification</button></div>`;
 		return h;
 	}
@@ -13835,7 +13853,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	function appIssues() {
 		const out = [];
 		if (!NATIVE) return out;
-		if (APP_VER < LATEST_APP) out.push({ k: "upd", t: "New SBI Office app " + LATEST_APP + " is ready", d: "Download it and install it over this one. Your login stays.", b: "Download update", a: "dlapk" });
+		if (NEED_UPDATE) out.push({ k: "upd", t: "New SBI Office app " + LATEST_APP + " is ready", d: "Download it and install it over this one. Your login stays.", b: "Download update", a: "dlapk" });
 		if (typeof NATIVE.notifEnabled === "function") {
 			let n = true, lp = true, lo = true;
 			try { n = NATIVE.notifEnabled(); lp = NATIVE.locPerm(); lo = NATIVE.locOn(); } catch (e) { /* ignore */ }
@@ -13847,9 +13865,23 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		return out;
 	}
+	// the update screen: covers the whole app until the new version is installed (no "Later")
+	function updateWall() {
+		let ov = $("#sbo-upd");
+		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-upd"; ov.className = "sbo-upd"; document.body.appendChild(ov); }
+		const ck = $("#sbo-check"); if (ck) ck.remove();
+		ov.innerHTML = `<div class="sbo-upd-in"><div class="sbo-upd-logo">📲</div>
+			<h2>Update SBI Office</h2>
+			<p>A new version of the app is needed before you can punch.<br><span>Your version ${esc(APP_VER || "?")} → new version <b>${esc(LATEST_APP)}</b></span></p>
+			<a class="sbo-btn pri big" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Download update</a>
+			<ol><li>Tap <b>Download update</b> – Chrome downloads the app.</li><li>Open the downloaded file (SBI-Office-v${esc(LATEST_APP)}.apk).</li>
+				<li>Tap <b>Install</b> / <b>Update</b>. If asked, allow “Install unknown apps” for Chrome.</li><li>Open SBI Office again. Your login stays.</li></ol>
+			<button class="sbo-btn" data-a="upd-check">I have installed it – open again</button></div>`;
+		document.body.classList.add("sbo-noscroll");
+	}
 	function appCheck() {
 		if (!NATIVE) return;
-		if (APP_VER < LATEST_APP) {
+		if (NEED_UPDATE) {
 			let last = 0;
 			try { last = Number(localStorage.getItem("sbo-upd-note") || 0); } catch (e) { /* ignore */ }
 			if (Date.now() - last > 6 * 3600 * 1000) {
@@ -13859,6 +13891,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 					else NATIVE.notify("SBI Office update " + LATEST_APP + " is ready", "Open SBI Office and tap Download update.");
 				} catch (e) { /* ignore */ }
 			}
+			updateWall();
+			return;
 		}
 		const list = appIssues().filter((x) => !(S.later || {})[x.k]);
 		let ov = $("#sbo-check");
@@ -13871,6 +13905,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	}
 	async function load() {
 		appCheck();
+		if (NEED_UPDATE) return;
 		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
 		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
@@ -13947,11 +13982,12 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const mn = $("#sbo-menu");
 		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
-		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet")) return;
+		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet, .sbo-upd")) return;
 		const a = el.dataset.a;
 		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
 		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
 		else if (a === "logout") logout();
+		else if (a === "upd-check") { location.reload(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();
