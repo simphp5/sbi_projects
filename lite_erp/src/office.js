@@ -1541,8 +1541,10 @@
 		if (t === "leave") {
 			const bal = d.leave_balance || [];
 			if (bal.length) h += `<div class="sbo-me-bal">${bal.map((b) => `<div><b>${Number(b.left).toFixed(b.left % 1 ? 1 : 0)}</b><span>${esc(b.leave_type)}</span><i>${Number(b.used)} used of ${Number(b.allocated)}</i></div>`).join("")}</div>`;
-			else h += `<div class="sbo-mut" style="margin-bottom:8px">No leave balance is given to you yet. You can still apply – HR will decide.</div>`;
-			const lt = d.leave_types || [];
+			// only the leave types this person can take: types with a balance, and Leave Without Pay
+			const free = d.leave_types_free || (d.leave_types || []).filter((x) => /without pay/i.test(x));
+			const lt = bal.filter((b) => Number(b.left) > 0).map((b) => b.leave_type).concat(free.filter((x) => !bal.some((b) => b.leave_type === x && Number(b.left) > 0)));
+			if (!bal.some((b) => Number(b.left) > 0)) h += `<div class="sbo-banner warn" style="margin-bottom:6px">You have no paid leave balance yet, so only <b>${esc(free.join(" / ") || "Leave Without Pay")}</b> can be applied. Ask HR to give your yearly leave (Casual / Sick).</div>`;
 			h += `<label class="sbo-lbl">Leave type<select id="me-lt">${lt.map((x) => `<option${/casual/i.test(x) ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
 				<div class="sbo-me-2"><label class="sbo-lbl">From<input id="me-from" type="date" value="${today}"></label><label class="sbo-lbl">To<input id="me-to" type="date" value="${today}"></label></div>
 				<label class="sbo-tick"><input id="me-half" type="checkbox"> Half day (on the From date)</label>
@@ -1590,7 +1592,14 @@
 			S.me.d = await selfApi("me_home");
 			S.me.tab = "list";
 			meDraw();
-		} catch (e) { btn.disabled = false; btn.textContent = lbl; toast(e.message, "warn"); }
+		} catch (e) {
+			btn.disabled = false; btn.textContent = lbl;
+			let m = String(e.message || "");
+			if (/allocation period|Insufficient leave balance|no leave allocation/i.test(m)) m = "You do not have enough " + (($("#me-lt") || {}).value || "leave") + " balance for these days. Choose another leave type, or ask HR to give your leave.";
+			else if (/Holiday List/i.test(m)) m = "The holiday calendar is not set for your company. Please inform HR.";
+			else if (/overlap|already applied|Attendance Request.*exist/i.test(m)) m = "You already have a request for these dates. See “My requests”.";
+			toast(m, "warn");
+		}
 	}
 	async function meWithdraw(btn) {
 		if (!window.confirm("Withdraw this request?")) return;

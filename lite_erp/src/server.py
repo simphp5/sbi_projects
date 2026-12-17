@@ -3805,6 +3805,7 @@ if act in ("me_home", "emp_month"):
     out["slips"] = sql("""select name, start_date, end_date, net_pay, status from `tabSalary Slip` where employee=%s and docstatus=1
         order by start_date desc limit 6""", EMPN, as_dict=1) if frappe.db.exists("DocType", "Salary Slip") else []
     out["leave_types"] = frappe.get_all("Leave Type", pluck="name", order_by="name asc") if frappe.db.exists("DocType", "Leave Type") else []
+    out["leave_types_free"] = frappe.get_all("Leave Type", filters=[["Leave Type", "is_lwp", "=", 1]], pluck="name") + frappe.get_all("Leave Type", filters=[["Leave Type", "allow_negative", "=", 1], ["Leave Type", "is_lwp", "=", 0]], pluck="name") if frappe.db.exists("DocType", "Leave Type") else []
     reasons = []
     rdf = arm.get_field("reason")
     if rdf and rdf.options:
