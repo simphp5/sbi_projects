@@ -78,17 +78,18 @@ for job in jobs:
 
 # ATTENDANCE SUMMARY
 #  10:00 (one hour after office start) to the owner and HR: punched IN / not punched (absent) / leave applied
-#  after office end (10 minutes after) to the owner and the admin (System Manager): present / absent / leave + the day's PO / SO / invoices with values
+#  at office end time (18:00) to the owner and the admin (System Manager): present / absent / leave + the day's PO / SO / invoices with values
 # tapping the notification opens the attendance report in SBI Office
 sum_jobs = []
 if frappe.utils.getdate(today).weekday() != 6:
     if def_hhmm["in"]:
         sum_jobs.append(["IN", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["in"] + ":00"), minutes=60), ["Business Owner", "HR Manager"]])
     if def_hhmm["out"]:
-        sum_jobs.append(["OUT", frappe.utils.add_to_date(frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), minutes=10), ["Business Owner", "System Manager"]])
+        sum_jobs.append(["OUT", frappe.utils.get_datetime(today + " " + def_hhmm["out"] + ":00"), ["Business Owner", "System Manager"]])
 for sj in sum_jobs:
     gap = frappe.utils.time_diff_in_seconds(now, sj[1])
-    if gap < 0 or gap >= 300:
+    # sent once a day (checked below); a late scheduler run up to 30 minutes still sends it
+    if gap < 0 or gap >= 1800:
         continue
     at_txt = str(sj[1])[11:16]
     staff = frappe.db.sql("""select e.name, e.employee_name, e.company, ifnull(e.holiday_list, '') holiday_list,
@@ -130,7 +131,7 @@ for sj in sum_jobs:
             "), invoices " + str(si[0]) + " (Rs " + frappe.utils.fmt_money(si[1], precision=0) + ").")
     subj = subj.strip()
     to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent = u.name and r.parenttype = 'User'
-        where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest') and r.role in %s""", (tuple(sj[2]),))
+        where u.enabled = 1 and u.user_type = 'System User' and u.name != 'Guest' and r.role in %s""", (tuple(sj[2]),))
     for b in to_users:
         if frappe.db.sql("""select name from `tabNotification Log` where for_user=%s and subject like %s and creation >= %s limit 1""",
                 (b[0], key + "%", today + " 00:00:00")):

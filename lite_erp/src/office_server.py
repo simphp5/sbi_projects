@@ -54,9 +54,9 @@ if act == "push":
         and type='Alert' and ifnull(email_content, '') like '%%sbi_office%%' """ + ("and ifnull(sbi_pushed, 0) = 0" if pushed_col else "and `read` = 0") + """
         order by creation desc limit 20""", (user, since), as_dict=1)
     items = []
-    # ring the newest two; older ones that were waiting (phone off, no internet) are only marked as sent
+    # ring only the newest one (one bell); older ones that were waiting (phone off, no internet) are only marked as sent
     for r in rows:
-        if len(items) < 2:
+        if len(items) < 1:
             subj = frappe.utils.strip_html(r.subject or "")
             cut = subj.find(". ")
             # where tapping it goes: /sbi_office#punch (punch now) or #report (attendance report)
