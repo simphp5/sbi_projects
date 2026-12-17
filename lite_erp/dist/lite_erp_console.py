@@ -12813,7 +12813,9 @@ body.sbo-noscroll .sbo-nav { z-index: 47; }
 .sbo-lab-today li:last-child { border-bottom: 0; }
 .sbo-lab-today li img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
 .sbo-lab-today li div { flex: 1; min-width: 0; display: grid; }
-.sbo-lab-today li.hint { display: block; line-height: 1.45; }'''
+.sbo-lab-today li.hint { display: block; line-height: 1.45; }
+.sbo-lab-stage { aspect-ratio: auto; width: min(100%, 520px); height: min(56vh, 125vw); max-height: none; justify-self: center; transition: height .2s ease; }
+.sbo-lab-body.asking .sbo-lab-stage { height: min(30vh, 70vw); }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -14363,6 +14365,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (!a) return;
 		a.innerHTML = html || "";
 		a.classList.toggle("hide", !html);
+		const b = document.querySelector(".sbo-lab-body");
+		if (b) b.classList.toggle("asking", !!html && /sbo-lbl/.test(html));
+		if (html) setTimeout(() => a.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
 	}
 	async function labMatch(desc) {
 		const L = S.lab;

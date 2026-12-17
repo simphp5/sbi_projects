@@ -1547,6 +1547,9 @@
 		if (!a) return;
 		a.innerHTML = html || "";
 		a.classList.toggle("hide", !html);
+		const b = document.querySelector(".sbo-lab-body");
+		if (b) b.classList.toggle("asking", !!html && /sbo-lbl/.test(html));
+		if (html) setTimeout(() => a.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
 	}
 	async function labMatch(desc) {
 		const L = S.lab;
