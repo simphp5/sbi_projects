@@ -1233,11 +1233,12 @@
 			return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash · loading…</div></div>`;
 		}
 		if (C.err) return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash: ${esc(C.err)}</div></div>`;
-		const low = C.balance < 2000;
+		const none = !C.issued && !C.spent;
+		const low = !none && C.balance < 2000;
 		const mv = C.moves || [];
 		return `<div class="sbo-card sbo-wallet ${C.balance < 0 ? "neg" : low ? "low" : ""}">
 			<div class="sbo-w-top"><div><div class="sbo-w-l">👛 Petty cash at site</div><div class="sbo-w-b">${inr(C.balance)}</div>
-				<div class="sbo-w-s">${C.balance < 0 ? "More spent than received – ask the office for cash" : low ? "Running low" : "Cash in hand"}</div></div>
+				<div class="sbo-w-s">${none ? "No cash given to this site yet" : C.balance < 0 ? "More spent than received – ask the office for cash" : low ? "Running low" : "Cash in hand"}</div></div>
 				<div class="sbo-w-k"><div><span>Received</span><b>${inr(C.issued)}</b></div><div><span>Spent</span><b>${inr(C.spent)}</b></div><div><span>This month</span><b>${inr(C.month)}</b></div></div></div>
 			<div class="sbo-row"><button class="sbo-btn pri" data-a="site-open" data-k="exp">＋ Add expense</button><button class="sbo-btn" data-a="cash-ask">Ask office for cash</button>
 				<button class="sbo-btn" data-a="cash-hist">${S.cashHist ? "Hide" : "History"}</button></div>
