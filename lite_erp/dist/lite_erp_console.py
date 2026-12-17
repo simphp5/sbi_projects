@@ -11471,25 +11471,19 @@ call("init").then((d) => {
 	}
 	drawMenu();
 	drawPhoneMenu();
-	if (d.must_change) { viewChangePw(true); return; }
-	// on a phone, Lite ERP is for Administrator and the owner only; staff use the SBI Office app
-	// (from SBI Office they still open their own screens here: apply leave, attendance request, password)
+	// on a phone, Lite ERP is only for Administrator and the owner; everyone else uses the SBI Office app
+	// (punch, leave, attendance request, password and the site tools are all inside SBI Office)
 	const PHONE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || !!window.SBIApp;
 	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
 	if (PHONE && !LITE_ALL) {
-		let gk = "";
-		try { gk = sessionStorage.getItem("sbi_lite_go") || ""; } catch (x) { /* ignore */ }
-		if (gk.indexOf("me-") === 0 && S.me) {
-			q("#lx").classList.add("phone-only");
-			S.phoneOnly = 1;
-		} else {
-			q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
-				<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests and the site tools are all there.</p>
-				<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
-				<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
-			return;
-		}
+		try { sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
+		q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
+			<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests, password and the site tools are all there.</p>
+			<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
+			<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
+		return;
 	}
+	if (d.must_change) { viewChangePw(true); return; }
 	// around office start / end time, staff land on the punch page
 	if (d.punch_window && S.me) {
 		const k = "sbi_punch_auto_" + frappe.datetime.get_today() + "_" + d.punch_window;
@@ -12759,13 +12753,32 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-done-sub { font-size: 16px; opacity: .95; font-weight: 600; }
 .sbo-done-tap { font-size: 12px; opacity: .75; margin-top: 4px; }
 @keyframes sboFade { from { opacity: 0; } to { opacity: 1; } }
-.sbo-done img { max-height: 36vh; }'''
+.sbo-done img { max-height: 36vh; }
+
+/* ---- my leave & requests, password (inside the app) */
+.sbo-quick { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sbo-quick a { font-size: 11.5px; text-align: center; line-height: 1.2; padding: 10px 4px; }
+.sbo-me-load { display: grid; place-items: center; min-height: 160px; }
+.sbo-lbl select { font: inherit; font-size: 14px; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 10px; width: 100%; box-sizing: border-box; color: #1f2937; background: #fff; }
+.sbo-me-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sbo-me-2 .sbo-lbl { margin: 4px 0; }
+.sbo-tick { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: #374151; margin: 8px 0; cursor: pointer; }
+.sbo-tick input { width: 18px; height: 18px; accent-color: #c8102e; }
+.sbo-me-bal { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 6px; }
+.sbo-me-bal > div { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; padding: 8px 10px; display: grid; }
+.sbo-me-bal b { font-size: 20px; color: #166534; } .sbo-me-bal span { font-size: 12px; font-weight: 600; color: #1f2937; } .sbo-me-bal i { font-size: 11px; color: #6b7280; font-style: normal; }
+.sbo-me-req { display: flex; gap: 10px; align-items: flex-start; padding: 10px 2px; border-bottom: 1px solid #f1f2f4; }
+.sbo-me-req b { font-size: 14px; } .sbo-me-ic { font-size: 20px; width: 28px; text-align: center; }
+.sbo-me-why { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sbo-me-st { display: grid; gap: 6px; justify-items: end; }
+.sbo-sheet.forced { z-index: 80; background: rgba(15,23,42,.75); }
+.sbo-empty { text-align: center; color: #6b7280; padding: 24px 8px; font-size: 14px; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.1", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.2", WEB_DATE = "17-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -12797,7 +12810,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		fetch("/api/method/sbi_projects.api.office_auth.login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
 			body: JSON.stringify({ token: dev }) }).then((r) => r.json()).then((j) => {
 			if (j && j.message && j.message.ok) location.reload();
-			else { try { localStorage.removeItem("sbo-dev-token"); } catch (e) { /* ignore */ } toLogin(); }
+			else { try { localStorage.removeItem(DEV_KEY); } catch (e) { /* ignore */ } toLogin(); }
 		}).catch(toLogin);
 		return;
 	}
@@ -12846,6 +12859,17 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		try { j = await r.json(); } catch (e) { /* not json */ }
 		if (!retried && r.status === 400 && /csrf/i.test(JSON.stringify(j))) return call(act, args, true);
 		if (r.status === 401 || (r.status === 403 && /login|guest/i.test(JSON.stringify(j)))) { window.location.href = "/login?redirect-to=" + encodeURIComponent(APP); throw new Error("login"); }
+		if (!r.ok) throw new Error(serverMsg(j));
+		return j.message || {};
+	}
+	// staff self-service (leave, attendance request, password) – the same server rules as Lite ERP "My" screens, shown inside SBI Office
+	async function selfApi(action, args, retried) {
+		const body = new URLSearchParams(Object.assign({ action: action }, args || {}));
+		const r = await fetch("/api/method/sbi_lite_erp", { method: "POST", credentials: "same-origin", body: body,
+			headers: { "Accept": "application/json", "X-Frappe-CSRF-Token": await token(retried), "X-Requested-With": "XMLHttpRequest" } });
+		let j = {};
+		try { j = await r.json(); } catch (e) { /* not json */ }
+		if (!retried && r.status === 400 && /csrf/i.test(JSON.stringify(j))) return selfApi(action, args, true);
 		if (!r.ok) throw new Error(serverMsg(j));
 		return j.message || {};
 	}
@@ -13184,8 +13208,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-clock"><b id="sbo-time"></b><span id="sbo-date"></span></div>
 			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
 			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
-				${d.lite_ok ? `<a href="/desk/lite-erp">Open Lite ERP ›</a>` : ""}<a data-a="golite" data-k="me-leave">Apply leave</a><a data-a="golite" data-k="me-att">Attendance request</a>
-				<a data-a="golite" data-k="me-pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
+				${d.lite_ok ? `<a href="/desk/lite-erp">Open Lite ERP ›</a>` : ""}<a data-a="me" data-k="leave">Apply leave</a><a data-a="me" data-k="att">Attendance request</a><a data-a="me" data-k="list">My leave &amp; requests</a>
+				<a data-a="pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
@@ -13218,8 +13242,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		h += appBanner().replace(/<div class="sbo-row"[^]*?<\/div>/, "");
 		if (isLateNoPunch()) h += `<div class="sbo-card sbo-late"><h3>⏰ You have not punched IN today</h3>
 			<div class="sbo-mut">Office started at <b>${esc(o.in_time)}</b>. If you are at work, punch IN now. If you are on leave today, kindly apply leave.</div>
-			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="golite" data-k="me-leave">Apply leave</button>
-			<button class="sbo-btn" data-a="golite" data-k="me-att">Attendance request</button></div></div>`;
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="open">Punch IN now</button><button class="sbo-btn" data-a="me" data-k="leave">Apply leave</button>
+			<button class="sbo-btn" data-a="me" data-k="att">Attendance request</button></div></div>`;
 		if (!o.set) h += `<div class="sbo-banner warn">The office place is not set yet. ${d.is_manager ? "Open Team → Office place, stand inside the office and press “Set office here”." : "Ask HR to set it."}</div>`;
 		h += `<div class="sbo-card sbo-hero">
 			<div class="sbo-who"><div class="sbo-av">${e.image ? `<img src="${esc(e.image)}" alt="">` : esc(ini)}</div>
@@ -13232,8 +13256,8 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
 				<div><b>${d.month || 0}</b><span>days this month</span></div></div>
 			${e.face_check && !e.face_ready && !S.asEmp ? `<div class="sbo-note sbo-mut">📸 Before the first punch the app records your face once (front, left, right) – 20 seconds.</div>` : ""}</div>`;
-		const quick = [["tab", "month", "📅", "My month"], ["golite", "me-leave", "🌴", "Apply leave"], ["golite", "me-att", "📝", "Attendance request"]];
-		if ((d.sites || []).length) quick.splice(1, 0, ["tab", "site", "🏗", "Site"]);
+		const quick = [["tab", "month", "📅", "My month"], ["me", "leave", "🌴", "Apply leave"], ["me", "att", "📝", "Attendance request"], ["me", "list", "📋", "My requests"]];
+		if ((d.sites || []).length) quick[0] = ["tab", "site", "🏗", "Site"];
 		h += `<div class="sbo-quick">${quick.map((x) => `<a data-a="${x[0]}" ${x[0] === "tab" ? `data-t="${x[1]}"` : `data-k="${x[1]}"`}><span>${x[2]}</span>${esc(x[3])}</a>`).join("")}</div>`;
 		return h + viewToday(true);
 	}
@@ -14258,6 +14282,132 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<div class="sbo-mut" style="margin-top:12px">New screens and features come to every phone by themselves. A new Android app download is asked for only when the phone part of the app changes.</div></div>`;
 		document.body.appendChild(ov);
 	}
+	// ---------------------------------------------------------------- MY LEAVE & REQUESTS (inside the app)
+	async function meOpen(tab) {
+		if (!(S.d || {}).employee) { toast("Your login is not linked to an employee. Ask HR to put your login on your Employee record.", "warn"); return; }
+		const old = $("#sbo-me");
+		if (old) old.remove();
+		S.me = { tab: tab || "leave", d: null };
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-me";
+		ov.innerHTML = `<div class="sbo-sheet-in" id="sbo-me-in"><div class="sbo-me-load"><div class="sbo-spin"></div></div></div>`;
+		document.body.appendChild(ov);
+		try { S.me.d = await selfApi("me_home"); } catch (e) { ov.remove(); toast(e.message, "warn"); return; }
+		meDraw();
+	}
+	function meStatus(r, kind) {
+		if (kind === "leave") {
+			if (r.docstatus === 2 || r.status === "Cancelled") return ["Cancelled", "n"];
+			if (r.status === "Approved") return ["Approved", "g"];
+			if (r.status === "Rejected") return ["Rejected", "r"];
+			return ["Waiting for approval", "a"];
+		}
+		const st = r.sbi_status || (r.docstatus === 1 ? "Approved" : "Pending");
+		return st === "Approved" ? ["Approved", "g"] : st === "Rejected" ? ["Rejected", "r"] : ["Waiting for approval", "a"];
+	}
+	function meDraw() {
+		const box = $("#sbo-me-in");
+		if (!box || !S.me) return;
+		const d = S.me.d || {}, t = S.me.tab, today = ymd(new Date());
+		const tabs = [["leave", "Apply leave"], ["att", "Attendance request"], ["list", "My requests"]];
+		let h = `<div class="sbo-sheet-h"><b>${esc((tabs.find((x) => x[0] === t) || tabs[0])[1])}</b><button data-a="me-close" aria-label="Close">✕</button></div>
+			<div class="sbo-seg">${tabs.map((x) => `<a data-a="me-tab" data-k="${x[0]}" class="${x[0] === t ? "on" : ""}">${esc(x[1])}</a>`).join("")}</div>`;
+		if (t === "leave") {
+			const bal = d.leave_balance || [];
+			if (bal.length) h += `<div class="sbo-me-bal">${bal.map((b) => `<div><b>${Number(b.left).toFixed(b.left % 1 ? 1 : 0)}</b><span>${esc(b.leave_type)}</span><i>${Number(b.used)} used of ${Number(b.allocated)}</i></div>`).join("")}</div>`;
+			else h += `<div class="sbo-mut" style="margin-bottom:8px">No leave balance is given to you yet. You can still apply – HR will decide.</div>`;
+			const lt = d.leave_types || [];
+			h += `<label class="sbo-lbl">Leave type<select id="me-lt">${lt.map((x) => `<option${/casual/i.test(x) ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+				<div class="sbo-me-2"><label class="sbo-lbl">From<input id="me-from" type="date" value="${today}"></label><label class="sbo-lbl">To<input id="me-to" type="date" value="${today}"></label></div>
+				<label class="sbo-tick"><input id="me-half" type="checkbox"> Half day (on the From date)</label>
+				<label class="sbo-lbl">Reason<textarea id="me-why" rows="2" placeholder="e.g. family function, not feeling well"></textarea></label>
+				<div class="sbo-mut">Your leave goes to HR / your leave approver. You get a notification when it is approved.</div>
+				<div class="sbo-row"><button class="sbo-btn pri" data-a="me-send" data-k="leave">Apply leave</button></div>`;
+		} else if (t === "att") {
+			const rs = (d.att_reasons && d.att_reasons.length) ? d.att_reasons : ["On Duty", "Work From Home"];
+			h += `<div class="sbo-mut" style="margin-bottom:8px">Use this when you could not punch – forgot to punch, on duty at a client / site, travel, work from home or a phone problem. HR approves it and your attendance is marked.</div>
+				<label class="sbo-lbl">Type<select id="me-rs">${rs.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
+				<div class="sbo-me-2"><label class="sbo-lbl">From<input id="me-from" type="date" value="${today}"></label><label class="sbo-lbl">To<input id="me-to" type="date" value="${today}"></label></div>
+				<label class="sbo-tick"><input id="me-half" type="checkbox"> Half day (on the From date)</label>
+				<label class="sbo-lbl">Where were you and what work<textarea id="me-why" rows="2" placeholder="e.g. Forgot to punch IN – reached office 9:05. / Site visit at Oragadam with the client."></textarea></label>
+				<div class="sbo-row"><button class="sbo-btn pri" data-a="me-send" data-k="att">Send request</button></div>`;
+		} else {
+			const L = (d.leaves || []).map((r) => Object.assign({ kind: "leave" }, r)).concat((d.att_requests || []).map((r) => Object.assign({ kind: "att" }, r)));
+			L.sort((a, b) => String(b.from_date).localeCompare(String(a.from_date)));
+			if (!L.length) h += `<div class="sbo-empty">No leave or attendance requests yet.</div>`;
+			h += L.map((r) => {
+				const st = meStatus(r, r.kind);
+				const days = r.kind === "leave" ? (Number(r.total_leave_days || 0) + " day" + (Number(r.total_leave_days) === 1 ? "" : "s")) : (r.half_day ? "Half day" : "");
+				const can = r.docstatus === 0 && st[0] === "Waiting for approval";
+				return `<div class="sbo-me-req"><div class="sbo-me-ic">${r.kind === "leave" ? "🌴" : "📝"}</div><div style="flex:1;min-width:0">
+					<b>${esc(r.kind === "leave" ? r.leave_type : "Attendance · " + (r.reason || ""))}</b>
+					<div class="sbo-mut">${esc(dmy(r.from_date))}${r.to_date && String(r.to_date) !== String(r.from_date) ? " to " + esc(dmy(r.to_date)) : ""}${days ? " · " + esc(days) : ""}</div>
+					${(r.description || r.explanation) ? `<div class="sbo-mut sbo-me-why">${esc(r.description || r.explanation)}</div>` : ""}
+					${r.hr_remarks ? `<div class="sbo-mut">HR: ${esc(r.hr_remarks)}</div>` : ""}</div>
+					<div class="sbo-me-st"><span class="sbo-pill ${st[1]}">${esc(st[0])}</span>${can ? `<button class="sbo-btn sm" data-a="me-wd" data-kind="${r.kind}" data-n="${esc(r.name)}">Withdraw</button>` : ""}</div></div>`;
+			}).join("");
+		}
+		box.innerHTML = h;
+	}
+	async function meSend(btn) {
+		const k = btn.dataset.k, f = ($("#me-from") || {}).value, to = ($("#me-to") || {}).value || f, why = (($("#me-why") || {}).value || "").trim(), half = $("#me-half") && $("#me-half").checked ? 1 : 0;
+		if (!f) { toast("Choose the date.", "warn"); return; }
+		if (to < f) { toast("The To date is before the From date.", "warn"); return; }
+		if (!why) { toast(k === "leave" ? "Write the reason for the leave." : "Write where you were and what work.", "warn"); return; }
+		btn.disabled = true;
+		const lbl = btn.textContent;
+		btn.textContent = "Sending…";
+		try {
+			if (k === "leave") await selfApi("me_leave_req", { leave_type: $("#me-lt").value, from_date: f, to_date: to, half_day: half, description: why });
+			else await selfApi("me_att_req", { reason: $("#me-rs").value, from_date: f, to_date: to, half_day: half, explanation: why });
+			toast(k === "leave" ? "Leave applied. HR will approve it – you will get a notification." : "Attendance request sent to HR.", "ok");
+			S.me.d = await selfApi("me_home");
+			S.me.tab = "list";
+			meDraw();
+		} catch (e) { btn.disabled = false; btn.textContent = lbl; toast(e.message, "warn"); }
+	}
+	async function meWithdraw(btn) {
+		if (!window.confirm("Withdraw this request?")) return;
+		btn.disabled = true;
+		try {
+			await selfApi("me_cancel_req", { kind: btn.dataset.kind, name: btn.dataset.n });
+			toast("Request withdrawn.", "ok");
+			S.me.d = await selfApi("me_home");
+			meDraw();
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
+	}
+	// ---------------------------------------------------------------- PASSWORD (inside the app; forced on the first login)
+	function pwSheet(forced) {
+		const old = $("#sbo-pw");
+		if (old) old.remove();
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet" + (forced ? " forced" : "");
+		ov.id = "sbo-pw";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>${forced ? "Set your own password" : "Change password"}</b>${forced ? "" : `<button data-a="pw-close" aria-label="Close">✕</button>`}</div>
+			${forced ? `<div class="sbo-banner warn" style="margin-bottom:10px">You signed in with the starting password. Please set your own password to continue.</div>` : ""}
+			<label class="sbo-lbl">New password<input id="pw-1" type="password" autocomplete="new-password" placeholder="At least 8, letters and numbers"></label>
+			<label class="sbo-lbl">Type it again<input id="pw-2" type="password" autocomplete="new-password"></label>
+			<label class="sbo-tick"><input id="pw-show" type="checkbox" onchange="document.getElementById('pw-1').type=document.getElementById('pw-2').type=this.checked?'text':'password'"> Show password</label>
+			<div class="sbo-mut">Example: Ravi@4521. This phone stays signed in; other phones will need the new password.</div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="pw-save" data-f="${forced ? 1 : 0}">Save password</button>${forced ? `<button class="sbo-btn" data-a="logout">Log out</button>` : ""}</div></div>`;
+		document.body.appendChild(ov);
+		setTimeout(() => { const a = $("#pw-1"); if (a) a.focus(); }, 50);
+	}
+	async function pwSave(btn) {
+		const a = $("#pw-1").value, b = $("#pw-2").value;
+		if (a.length < 8) { toast("The password must have at least 8 letters / numbers.", "warn"); return; }
+		if (a !== b) { toast("The two passwords are not the same.", "warn"); return; }
+		btn.disabled = true;
+		try {
+			await selfApi("set_password", { new_password: a });
+			const o = $("#sbo-pw"); if (o) o.remove();
+			toast("Password changed.", "ok");
+			// the saved phone sign-in is tied to the old password: register this phone again
+			try { localStorage.removeItem(DEV_KEY); } catch (e) { /* ignore */ }
+			if (btn.dataset.f === "1") { load(); } else { deviceRegister(); }
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
+	}
 	// the update screen: covers the whole app until the new version is installed (no "Later")
 	function updateWall() {
 		let ov = $("#sbo-upd");
@@ -14301,7 +14451,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (NEED_UPDATE) return;
 		if (WEBPUSH && Notification.permission === "granted" && !S.wpDone) { S.wpDone = true; webPushSubscribe(true); }
 		S.d = await call("status");
-		if (S.d.must_change) { window.location.href = "/desk/lite-erp"; return; }
+		if (S.d.must_change) { pwSheet(true); return; }
 		deviceRegister();
 		if (!S.d.employee && S.d.is_manager && S.tab === "punch" && !S.chosen) S.tab = "team";
 		render();
@@ -14324,8 +14474,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			const c = [...document.querySelectorAll(".sbo-card h3")].find((x) => /Attendance report/.test(x.textContent));
 			if (c) c.scrollIntoView({ behavior: "smooth", block: "start" });
 		} else if (h === "leave" && S.d.employee) {
-			try { sessionStorage.setItem("sbi_lite_go", "me-leave"); } catch (e) { /* ignore */ }
-			location.href = "/desk/lite-erp";
+			meOpen("leave");
 		} else if (h === "punch" && S.d.employee) {
 			S.tab = "punch";
 			render();
@@ -14376,7 +14525,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		if (mn && !mn.classList.contains("hide") && !ev.target.closest("#sbo-menu, [data-a=menu]")) mn.classList.add("hide");
 		const el = ev.target.closest("[data-a]");
 		if (!el || !el.closest(".sbo, .sbo-cam, .sbo-check, .sbo-frame, .sbo-sheet, .sbo-upd")) return;
-		if (el.classList.contains("sbo-sheet") && ev.target === el) { el.remove(); return; }
+		if (el.classList.contains("sbo-sheet") && ev.target === el && !el.classList.contains("forced")) { el.remove(); return; }
 		const a = el.dataset.a;
 		if (a === "tab") { S.tab = el.dataset.t; if (S.tab === "month") loadMonth(); else render(); window.scrollTo(0, 0); }
 		else if (a === "menu") { const m = $("#sbo-menu"); if (m) m.classList.toggle("hide"); return; }
@@ -14435,7 +14584,13 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			setTimeout(() => { try { if (!NATIVE.locPerm()) NATIVE.openSettings("app"); } catch (e) { /* ignore */ } }, 2500);
 		}
 		else if (a === "chk-later") { S.later = {}; appIssues().forEach((x) => { S.later[x.k] = 1; }); const ov = $("#sbo-check"); if (ov) ov.remove(); }
-		else if (a === "golite") { try { sessionStorage.setItem("sbi_lite_go", el.dataset.k); } catch (e) { /* ignore */ } location.href = "/desk/lite-erp"; }
+		else if (a === "me") meOpen(el.dataset.k);
+		else if (a === "me-tab") { S.me.tab = el.dataset.k; meDraw(); }
+		else if (a === "me-send") meSend(el);
+		else if (a === "me-wd") meWithdraw(el);
+		else if (a === "me-close" || a === "pw-close") { const o = el.closest(".sbo-sheet"); if (o) o.remove(); }
+		else if (a === "pw") pwSheet(false);
+		else if (a === "pw-save") pwSave(el);
 		else if (a === "hol-add") holAction("holiday_add", { date: ($("#sbo-hol-d") || {}).value, description: (($("#sbo-hol-n") || {}).value || "").trim() });
 		else if (a === "hol-del") { if (confirm("Remove the holiday on " + dmy(el.dataset.d) + "?")) holAction("holiday_remove", { date: el.dataset.d }); }
 		else if (a === "hol-week") { if (confirm("Add every " + el.dataset.w + " of this list as a holiday?")) holAction("holiday_weekly", { weekday: el.dataset.w }); }

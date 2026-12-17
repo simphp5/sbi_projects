@@ -6240,25 +6240,19 @@ call("init").then((d) => {
 	}
 	drawMenu();
 	drawPhoneMenu();
-	if (d.must_change) { viewChangePw(true); return; }
-	// on a phone, Lite ERP is for Administrator and the owner only; staff use the SBI Office app
-	// (from SBI Office they still open their own screens here: apply leave, attendance request, password)
+	// on a phone, Lite ERP is only for Administrator and the owner; everyone else uses the SBI Office app
+	// (punch, leave, attendance request, password and the site tools are all inside SBI Office)
 	const PHONE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || !!window.SBIApp;
 	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
 	if (PHONE && !LITE_ALL) {
-		let gk = "";
-		try { gk = sessionStorage.getItem("sbi_lite_go") || ""; } catch (x) { /* ignore */ }
-		if (gk.indexOf("me-") === 0 && S.me) {
-			q("#lx").classList.add("phone-only");
-			S.phoneOnly = 1;
-		} else {
-			q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
-				<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests and the site tools are all there.</p>
-				<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
-				<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
-			return;
-		}
+		try { sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
+		q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
+			<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests, password and the site tools are all there.</p>
+			<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
+			<p class="muted small">Need Lite ERP? Open erp.shiv-bharat.com on a laptop or desktop.</p></div></div>`;
+		return;
 	}
+	if (d.must_change) { viewChangePw(true); return; }
 	// around office start / end time, staff land on the punch page
 	if (d.punch_window && S.me) {
 		const k = "sbi_punch_auto_" + frappe.datetime.get_today() + "_" + d.punch_window;

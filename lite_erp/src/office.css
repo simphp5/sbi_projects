@@ -319,3 +319,22 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-done-tap { font-size: 12px; opacity: .75; margin-top: 4px; }
 @keyframes sboFade { from { opacity: 0; } to { opacity: 1; } }
 .sbo-done img { max-height: 36vh; }
+
+/* ---- my leave & requests, password (inside the app) */
+.sbo-quick { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sbo-quick a { font-size: 11.5px; text-align: center; line-height: 1.2; padding: 10px 4px; }
+.sbo-me-load { display: grid; place-items: center; min-height: 160px; }
+.sbo-lbl select { font: inherit; font-size: 14px; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 10px; width: 100%; box-sizing: border-box; color: #1f2937; background: #fff; }
+.sbo-me-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sbo-me-2 .sbo-lbl { margin: 4px 0; }
+.sbo-tick { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: #374151; margin: 8px 0; cursor: pointer; }
+.sbo-tick input { width: 18px; height: 18px; accent-color: #c8102e; }
+.sbo-me-bal { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 6px; }
+.sbo-me-bal > div { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; padding: 8px 10px; display: grid; }
+.sbo-me-bal b { font-size: 20px; color: #166534; } .sbo-me-bal span { font-size: 12px; font-weight: 600; color: #1f2937; } .sbo-me-bal i { font-size: 11px; color: #6b7280; font-style: normal; }
+.sbo-me-req { display: flex; gap: 10px; align-items: flex-start; padding: 10px 2px; border-bottom: 1px solid #f1f2f4; }
+.sbo-me-req b { font-size: 14px; } .sbo-me-ic { font-size: 20px; width: 28px; text-align: center; }
+.sbo-me-why { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sbo-me-st { display: grid; gap: 6px; justify-items: end; }
+.sbo-sheet.forced { z-index: 80; background: rgba(15,23,42,.75); }
+.sbo-empty { text-align: center; color: #6b7280; padding: 24px 8px; font-size: 14px; }
