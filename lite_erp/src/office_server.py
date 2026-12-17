@@ -675,7 +675,7 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
 
 # ---------------------------------------------------------------- SITE (one app): site in-charge / storekeeper / assigned staff see their sites
 SITE_ALL_ROLES = ["System Manager", "Projects Manager", "Site Cost Approver"]
-if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
+if act in ("status", "sites", "mr_items", "mr_create", "mr_list", "cash", "cash_request"):
     roles_s = my_roles
     own_emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
     pm = frappe.get_meta("Project")
@@ -703,6 +703,54 @@ if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
 
 def site_ok(prj, sites=None):
     return prj in [x.name for x in (sites or [])]
+
+# ---- petty cash wallet of a site: cash given to the site (Site Cash Issue) minus expenses paid from site cash
+if act in ("cash", "cash_request"):
+    prj = fd.get("project") or ""
+    if not site_ok(prj, SITES):
+        frappe.throw("Choose one of your sites.")
+    HAS_CASH = frappe.db.exists("DocType", "Site Cash Issue") and frappe.db.exists("DocType", "Site Expense Entry")
+    if not HAS_CASH:
+        frappe.throw("Petty cash is not set up on this server.")
+    pname = frappe.db.get_value("Project", prj, "project_name") or prj
+if act == "cash":
+    issued = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Cash Issue` where project=%s", prj)[0][0])
+    spent = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash'", prj)[0][0])
+    m1 = frappe.utils.get_first_day(frappe.utils.nowdate())
+    month = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' and entry_date >= %s", (prj, m1))[0][0])
+    today_sp = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' and entry_date = %s", (prj, frappe.utils.nowdate()))[0][0])
+    moves = []
+    for x in frappe.db.sql("""select issue_date d, amount, ifnull(received_by, '') received_by, ifnull(remarks, '') remarks, ifnull(issued_by, '') issued_by, creation
+            from `tabSite Cash Issue` where project=%s order by issue_date desc, creation desc limit 20""", prj, as_dict=1):
+        moves.append({"d": str(x.d or ""), "kind": "in", "amount": frappe.utils.flt(x.amount), "t": "Cash received" + ((" by " + x.received_by) if x.received_by else ""),
+            "m": x.remarks or "", "by": frappe.db.get_value("User", x.issued_by, "full_name") if x.issued_by else "", "c": str(x.creation)})
+    for x in frappe.db.sql("""select entry_date d, amount, ifnull(category, '') category, ifnull(description, '') description, ifnull(party, '') party, creation
+            from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' order by entry_date desc, creation desc limit 30""", prj, as_dict=1):
+        moves.append({"d": str(x.d or ""), "kind": "out", "amount": frappe.utils.flt(x.amount), "t": (x.category or "Expense") + ((" · " + x.party) if x.party else ""),
+            "m": x.description or "", "c": str(x.creation)})
+    moves = sorted(moves, key=lambda z: (z["d"], z["c"]), reverse=True)[:30]
+    out["cash"] = {"project": prj, "project_name": pname, "issued": issued, "spent": spent, "balance": round(issued - spent, 2), "month": month, "today": today_sp, "moves": moves}
+
+if act == "cash_request":
+    amt = frappe.utils.flt(fd.get("amount"))
+    why = (fd.get("reason") or "").strip()
+    if amt <= 0:
+        frappe.throw("Give the amount needed.")
+    if not why:
+        frappe.throw("Say what the cash is for.")
+    who = frappe.db.get_value("User", user, "full_name") or user
+    subj = "Petty cash request: Rs " + frappe.utils.fmt_money(amt, precision=0) + " for site " + pname + " from " + who + " – " + why[:140]
+    to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent=u.name and r.parenttype='User'
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest')
+        and r.role in ('Business Owner', 'Accounts Manager', 'Site Cost Approver')""")
+    for b in to_users:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": b[0], "from_user": user, "type": "Alert", "document_type": "Project", "document_name": prj,
+            "subject": subj, "email_content": subj + "<br>Give the cash in Lite ERP → Cash Flow → Give cash to site."}).insert(ignore_permissions=True)
+    try:
+        frappe.get_doc("Project", prj).add_comment("Comment", subj)
+    except Exception:
+        pass
+    out["sent_to"] = len(to_users)
 
 if act == "mr_items":
     qq = "%" + (fd.get("q") or "").strip() + "%"

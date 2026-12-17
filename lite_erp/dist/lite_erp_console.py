@@ -12211,7 +12211,7 @@ if is_mgr and act in ("status", "punch", "set_office", "save_settings"):
 
 # ---------------------------------------------------------------- SITE (one app): site in-charge / storekeeper / assigned staff see their sites
 SITE_ALL_ROLES = ["System Manager", "Projects Manager", "Site Cost Approver"]
-if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
+if act in ("status", "sites", "mr_items", "mr_create", "mr_list", "cash", "cash_request"):
     roles_s = my_roles
     own_emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
     pm = frappe.get_meta("Project")
@@ -12239,6 +12239,54 @@ if act in ("status", "sites", "mr_items", "mr_create", "mr_list"):
 
 def site_ok(prj, sites=None):
     return prj in [x.name for x in (sites or [])]
+
+# ---- petty cash wallet of a site: cash given to the site (Site Cash Issue) minus expenses paid from site cash
+if act in ("cash", "cash_request"):
+    prj = fd.get("project") or ""
+    if not site_ok(prj, SITES):
+        frappe.throw("Choose one of your sites.")
+    HAS_CASH = frappe.db.exists("DocType", "Site Cash Issue") and frappe.db.exists("DocType", "Site Expense Entry")
+    if not HAS_CASH:
+        frappe.throw("Petty cash is not set up on this server.")
+    pname = frappe.db.get_value("Project", prj, "project_name") or prj
+if act == "cash":
+    issued = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Cash Issue` where project=%s", prj)[0][0])
+    spent = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash'", prj)[0][0])
+    m1 = frappe.utils.get_first_day(frappe.utils.nowdate())
+    month = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' and entry_date >= %s", (prj, m1))[0][0])
+    today_sp = frappe.utils.flt(frappe.db.sql("select ifnull(sum(amount), 0) from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' and entry_date = %s", (prj, frappe.utils.nowdate()))[0][0])
+    moves = []
+    for x in frappe.db.sql("""select issue_date d, amount, ifnull(received_by, '') received_by, ifnull(remarks, '') remarks, ifnull(issued_by, '') issued_by, creation
+            from `tabSite Cash Issue` where project=%s order by issue_date desc, creation desc limit 20""", prj, as_dict=1):
+        moves.append({"d": str(x.d or ""), "kind": "in", "amount": frappe.utils.flt(x.amount), "t": "Cash received" + ((" by " + x.received_by) if x.received_by else ""),
+            "m": x.remarks or "", "by": frappe.db.get_value("User", x.issued_by, "full_name") if x.issued_by else "", "c": str(x.creation)})
+    for x in frappe.db.sql("""select entry_date d, amount, ifnull(category, '') category, ifnull(description, '') description, ifnull(party, '') party, creation
+            from `tabSite Expense Entry` where project=%s and payment_source='Site Cash' order by entry_date desc, creation desc limit 30""", prj, as_dict=1):
+        moves.append({"d": str(x.d or ""), "kind": "out", "amount": frappe.utils.flt(x.amount), "t": (x.category or "Expense") + ((" · " + x.party) if x.party else ""),
+            "m": x.description or "", "c": str(x.creation)})
+    moves = sorted(moves, key=lambda z: (z["d"], z["c"]), reverse=True)[:30]
+    out["cash"] = {"project": prj, "project_name": pname, "issued": issued, "spent": spent, "balance": round(issued - spent, 2), "month": month, "today": today_sp, "moves": moves}
+
+if act == "cash_request":
+    amt = frappe.utils.flt(fd.get("amount"))
+    why = (fd.get("reason") or "").strip()
+    if amt <= 0:
+        frappe.throw("Give the amount needed.")
+    if not why:
+        frappe.throw("Say what the cash is for.")
+    who = frappe.db.get_value("User", user, "full_name") or user
+    subj = "Petty cash request: Rs " + frappe.utils.fmt_money(amt, precision=0) + " for site " + pname + " from " + who + " – " + why[:140]
+    to_users = frappe.db.sql("""select distinct u.name from `tabUser` u join `tabHas Role` r on r.parent=u.name and r.parenttype='User'
+        where u.enabled=1 and u.user_type='System User' and u.name not in ('Administrator', 'Guest')
+        and r.role in ('Business Owner', 'Accounts Manager', 'Site Cost Approver')""")
+    for b in to_users:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": b[0], "from_user": user, "type": "Alert", "document_type": "Project", "document_name": prj,
+            "subject": subj, "email_content": subj + "<br>Give the cash in Lite ERP → Cash Flow → Give cash to site."}).insert(ignore_permissions=True)
+    try:
+        frappe.get_doc("Project", prj).add_comment("Comment", subj)
+    except Exception:
+        pass
+    out["sent_to"] = len(to_users)
 
 if act == "mr_items":
     qq = "%" + (fd.get("q") or "").strip() + "%"
@@ -12588,7 +12636,26 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-sitepick .ic { width: 40px; height: 40px; border-radius: 12px; background: #fde2e6; display: grid; place-items: center; font-size: 20px; flex: none; }
 .sbo-sitepick > span:nth-child(2) { flex: 1; min-width: 0; display: grid; } .sbo-sitepick b { font-size: 14px; }
 .sbo-sitepick i { font-style: normal; color: var(--red); font-weight: 800; font-size: 18px; }
-.sbo-site-head .sbo-btn { flex: none; align-self: center; }'''
+.sbo-site-head .sbo-btn { flex: none; align-self: center; }
+/* petty cash wallet */
+.sbo-wallet { background: linear-gradient(135deg, #0f5132, #198754); color: #fff; border: 0; }
+.sbo-wallet.low { background: linear-gradient(135deg, #8a5a00, #d97706); }
+.sbo-wallet.neg { background: linear-gradient(135deg, #8f0b20, #c8102e); }
+.sbo-wallet .sbo-mut { color: rgba(255,255,255,.8); }
+.sbo-w-top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.sbo-w-l { font-size: 12.5px; opacity: .9; } .sbo-w-b { font-size: 28px; font-weight: 800; letter-spacing: .3px; font-variant-numeric: tabular-nums; }
+.sbo-w-s { font-size: 12px; opacity: .85; }
+.sbo-w-k { display: grid; gap: 4px; text-align: right; font-size: 12px; } .sbo-w-k span { opacity: .8; margin-right: 6px; } .sbo-w-k b { font-variant-numeric: tabular-nums; }
+.sbo-wallet .sbo-row { margin-top: 12px; flex-wrap: wrap; }
+.sbo-wallet .sbo-btn { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.35); color: #fff; }
+.sbo-wallet .sbo-btn.pri { background: #fff; color: #0f5132; border-color: #fff; }
+.sbo-wallet.low .sbo-btn.pri { color: #8a5a00; } .sbo-wallet.neg .sbo-btn.pri { color: #8f0b20; }
+.sbo-cashl { list-style: none; margin: 12px 0 0; padding: 0; background: #fff; border-radius: 12px; color: #1f2937; }
+.sbo-cashl li { display: flex; gap: 10px; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid #f3f4f6; }
+.sbo-cashl li:last-child { border-bottom: 0; }
+.sbo-cashl li div { display: grid; min-width: 0; } .sbo-cashl li b { font-size: 13px; } .sbo-cashl .sbo-mut { color: #6b7280; font-size: 11.5px; }
+.sbo-cashl em { font-style: normal; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sbo-cashl li.in em { color: #15803d; } .sbo-cashl li.out em { color: #b91c1c; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
@@ -13804,6 +13871,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>
 			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div>
 			${sites.length > 1 ? `<button class="sbo-btn sm" data-a="site-change">Change site</button>` : ""}</div>`;
+		h += cashCard(s);
 		h += `<div class="sbo-tools">${SITE_TOOLS.map((t) => `<a class="sbo-tool" data-a="site-open" data-k="${t.k}"><span class="ic">${t.ic}</span><b>${esc(t.t)}</b><span class="sbo-mut">${esc(t.d)}</span></a>`).join("")}
 			<a class="sbo-tool hot" data-a="mr-new"><span class="ic">📝</span><b>Request material / equipment</b><span class="sbo-mut">Goes to purchase for RFQ and PO</span></a></div>`;
 		const R = S.reqs;
@@ -13813,6 +13881,48 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		else h += `<ul class="sbo-req">${R.map((r) => `<li><div><b>${esc(r.name)}</b> <span class="sbo-pill ${/Ordered|Received/.test(r.status) ? "g" : /Cancel|Stopped/.test(r.status) ? "r" : "a"}">${esc(mrStatus(r))}</span></div>
 			<div class="sbo-mut">${esc(r.items || "")}</div><div class="sbo-mut">Asked ${esc(dmy(String(r.transaction_date)))} · needed by ${esc(dmy(String(r.schedule_date)))}</div></li>`).join("")}</ul>`;
 		return h + `</div>`;
+	}
+	// petty cash wallet of the site: balance, cash received, spent from site cash, history; add expense / ask for cash
+	const inr = (v) => "₹ " + Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+	function cashCard(s) {
+		const C = S.cash && S.cash.project === s.name ? S.cash : null;
+		if (!C) {
+			if (!S.cashBusy) { S.cashBusy = 1; call("cash", { project: s.name }).then((r) => { S.cash = r.cash; S.cashBusy = 0; if (S.tab === "site") render(); }).catch((e) => { S.cashBusy = 0; S.cash = { project: s.name, err: e.message }; if (S.tab === "site") render(); }); }
+			return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash · loading…</div></div>`;
+		}
+		if (C.err) return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash: ${esc(C.err)}</div></div>`;
+		const low = C.balance < 2000;
+		const mv = C.moves || [];
+		return `<div class="sbo-card sbo-wallet ${C.balance < 0 ? "neg" : low ? "low" : ""}">
+			<div class="sbo-w-top"><div><div class="sbo-w-l">👛 Petty cash at site</div><div class="sbo-w-b">${inr(C.balance)}</div>
+				<div class="sbo-w-s">${C.balance < 0 ? "More spent than received – ask the office for cash" : low ? "Running low" : "Cash in hand"}</div></div>
+				<div class="sbo-w-k"><div><span>Received</span><b>${inr(C.issued)}</b></div><div><span>Spent</span><b>${inr(C.spent)}</b></div><div><span>This month</span><b>${inr(C.month)}</b></div></div></div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="site-open" data-k="exp">＋ Add expense</button><button class="sbo-btn" data-a="cash-ask">Ask office for cash</button>
+				<button class="sbo-btn" data-a="cash-hist">${S.cashHist ? "Hide" : "History"}</button></div>
+			${S.cashHist ? (mv.length ? `<ul class="sbo-cashl">${mv.map((m) => `<li class="${m.kind}"><div><b>${esc(m.t)}</b><span class="sbo-mut">${esc(dmy(m.d))}${m.by ? " · by " + esc(m.by) : ""}</span>${m.m ? `<span class="sbo-mut">${esc(m.m)}</span>` : ""}</div>
+				<em>${m.kind === "in" ? "+" : "−"} ${inr(m.amount)}</em></li>`).join("")}</ul>` : `<div class="sbo-mut" style="margin-top:8px">No cash received or spent yet.</div>`) : ""}</div>`;
+	}
+	function cashAsk() {
+		const s = curSite();
+		if (!s) return;
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-cashask";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Ask for petty cash · ${esc(s.project_name || s.name)}</b><button data-a="cash-close" aria-label="Close">✕</button></div>
+			<label class="sbo-lbl">Amount needed (₹)<input id="sbo-ca-amt" type="number" min="0" inputmode="numeric" placeholder="e.g. 10000"></label>
+			<label class="sbo-lbl">For what<textarea id="sbo-ca-why" rows="2" placeholder="e.g. labour advance, diesel for JCB, small tools"></textarea></label>
+			<div class="sbo-mut">The owner and accounts get a notification. When they give the cash (Lite ERP → Cash Flow → Give cash to site), it shows here as received.</div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="cash-send">Send request</button></div></div>`;
+		document.body.appendChild(ov);
+		setTimeout(() => { const a = $("#sbo-ca-amt"); if (a) a.focus(); }, 50);
+	}
+	async function cashSend(btn) {
+		btn.disabled = true;
+		try {
+			const r = await call("cash_request", { project: curSite().name, amount: $("#sbo-ca-amt").value, reason: $("#sbo-ca-why").value });
+			const o = $("#sbo-cashask"); if (o) o.remove();
+			toast("Cash request sent" + (r.sent_to ? " to " + r.sent_to + " person(s)" : "") + ".", "ok");
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
 	}
 	function mrStatus(r) {
 		const p = Number(r.per_ordered || 0);
@@ -13848,7 +13958,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		const f = document.querySelector(".sbo-frame");
 		if (f) f.remove();
 		document.body.classList.remove("sbo-noscroll");
-		if (S.tab === "site") { S.reqs = null; render(); }
+		if (S.tab === "site") { S.reqs = null; S.cash = null; render(); }
 	}
 	// ---- request material / equipment from the site: becomes a Material Request; purchase makes the RFQ / PO
 	function mrForm() {
@@ -14102,9 +14212,13 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		else if (a === "about") { const m = $("#sbo-menu"); if (m) m.classList.add("hide"); about(); }
 		else if (a === "about-close") { const o = $("#sbo-about"); if (o) o.remove(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "cash-ask") cashAsk();
+		else if (a === "cash-close") { const o = $("#sbo-cashask"); if (o) o.remove(); }
+		else if (a === "cash-send") cashSend(el);
+		else if (a === "cash-hist") { S.cashHist = !S.cashHist; render(); }
 		else if (a === "site-change") { S.sitePick = 1; render(); window.scrollTo(0, 0); }
 		else if (a === "site-cancel") { S.sitePick = 0; render(); }
-		else if (a === "site-pick") { S.site = el.dataset.s; S.sitePick = 0; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); window.scrollTo(0, 0); toast("Site set: " + ((((S.d || {}).sites || []).find((x) => x.name === S.site) || {}).project_name || S.site), "ok"); }
+		else if (a === "site-pick") { S.site = el.dataset.s; S.sitePick = 0; S.cash = null; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); window.scrollTo(0, 0); toast("Site set: " + ((((S.d || {}).sites || []).find((x) => x.name === S.site) || {}).project_name || S.site), "ok"); }
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();
 		else if (a === "mr-close") { const o = $("#sbo-mr"); if (o) o.remove(); }

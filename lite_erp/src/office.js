@@ -1213,6 +1213,7 @@
 			<b class="sbo-site-n">${esc(s.project_name || s.name)}</b>
 			<div class="sbo-mut">${esc(s.name)}${s.mine ? " · you are the site in-charge" : ""}</div></div>
 			${sites.length > 1 ? `<button class="sbo-btn sm" data-a="site-change">Change site</button>` : ""}</div>`;
+		h += cashCard(s);
 		h += `<div class="sbo-tools">${SITE_TOOLS.map((t) => `<a class="sbo-tool" data-a="site-open" data-k="${t.k}"><span class="ic">${t.ic}</span><b>${esc(t.t)}</b><span class="sbo-mut">${esc(t.d)}</span></a>`).join("")}
 			<a class="sbo-tool hot" data-a="mr-new"><span class="ic">📝</span><b>Request material / equipment</b><span class="sbo-mut">Goes to purchase for RFQ and PO</span></a></div>`;
 		const R = S.reqs;
@@ -1222,6 +1223,48 @@
 		else h += `<ul class="sbo-req">${R.map((r) => `<li><div><b>${esc(r.name)}</b> <span class="sbo-pill ${/Ordered|Received/.test(r.status) ? "g" : /Cancel|Stopped/.test(r.status) ? "r" : "a"}">${esc(mrStatus(r))}</span></div>
 			<div class="sbo-mut">${esc(r.items || "")}</div><div class="sbo-mut">Asked ${esc(dmy(String(r.transaction_date)))} · needed by ${esc(dmy(String(r.schedule_date)))}</div></li>`).join("")}</ul>`;
 		return h + `</div>`;
+	}
+	// petty cash wallet of the site: balance, cash received, spent from site cash, history; add expense / ask for cash
+	const inr = (v) => "₹ " + Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+	function cashCard(s) {
+		const C = S.cash && S.cash.project === s.name ? S.cash : null;
+		if (!C) {
+			if (!S.cashBusy) { S.cashBusy = 1; call("cash", { project: s.name }).then((r) => { S.cash = r.cash; S.cashBusy = 0; if (S.tab === "site") render(); }).catch((e) => { S.cashBusy = 0; S.cash = { project: s.name, err: e.message }; if (S.tab === "site") render(); }); }
+			return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash · loading…</div></div>`;
+		}
+		if (C.err) return `<div class="sbo-card sbo-wallet"><div class="sbo-mut">Petty cash: ${esc(C.err)}</div></div>`;
+		const low = C.balance < 2000;
+		const mv = C.moves || [];
+		return `<div class="sbo-card sbo-wallet ${C.balance < 0 ? "neg" : low ? "low" : ""}">
+			<div class="sbo-w-top"><div><div class="sbo-w-l">👛 Petty cash at site</div><div class="sbo-w-b">${inr(C.balance)}</div>
+				<div class="sbo-w-s">${C.balance < 0 ? "More spent than received – ask the office for cash" : low ? "Running low" : "Cash in hand"}</div></div>
+				<div class="sbo-w-k"><div><span>Received</span><b>${inr(C.issued)}</b></div><div><span>Spent</span><b>${inr(C.spent)}</b></div><div><span>This month</span><b>${inr(C.month)}</b></div></div></div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="site-open" data-k="exp">＋ Add expense</button><button class="sbo-btn" data-a="cash-ask">Ask office for cash</button>
+				<button class="sbo-btn" data-a="cash-hist">${S.cashHist ? "Hide" : "History"}</button></div>
+			${S.cashHist ? (mv.length ? `<ul class="sbo-cashl">${mv.map((m) => `<li class="${m.kind}"><div><b>${esc(m.t)}</b><span class="sbo-mut">${esc(dmy(m.d))}${m.by ? " · by " + esc(m.by) : ""}</span>${m.m ? `<span class="sbo-mut">${esc(m.m)}</span>` : ""}</div>
+				<em>${m.kind === "in" ? "+" : "−"} ${inr(m.amount)}</em></li>`).join("")}</ul>` : `<div class="sbo-mut" style="margin-top:8px">No cash received or spent yet.</div>`) : ""}</div>`;
+	}
+	function cashAsk() {
+		const s = curSite();
+		if (!s) return;
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-cashask";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Ask for petty cash · ${esc(s.project_name || s.name)}</b><button data-a="cash-close" aria-label="Close">✕</button></div>
+			<label class="sbo-lbl">Amount needed (₹)<input id="sbo-ca-amt" type="number" min="0" inputmode="numeric" placeholder="e.g. 10000"></label>
+			<label class="sbo-lbl">For what<textarea id="sbo-ca-why" rows="2" placeholder="e.g. labour advance, diesel for JCB, small tools"></textarea></label>
+			<div class="sbo-mut">The owner and accounts get a notification. When they give the cash (Lite ERP → Cash Flow → Give cash to site), it shows here as received.</div>
+			<div class="sbo-row"><button class="sbo-btn pri" data-a="cash-send">Send request</button></div></div>`;
+		document.body.appendChild(ov);
+		setTimeout(() => { const a = $("#sbo-ca-amt"); if (a) a.focus(); }, 50);
+	}
+	async function cashSend(btn) {
+		btn.disabled = true;
+		try {
+			const r = await call("cash_request", { project: curSite().name, amount: $("#sbo-ca-amt").value, reason: $("#sbo-ca-why").value });
+			const o = $("#sbo-cashask"); if (o) o.remove();
+			toast("Cash request sent" + (r.sent_to ? " to " + r.sent_to + " person(s)" : "") + ".", "ok");
+		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
 	}
 	function mrStatus(r) {
 		const p = Number(r.per_ordered || 0);
@@ -1257,7 +1300,7 @@
 		const f = document.querySelector(".sbo-frame");
 		if (f) f.remove();
 		document.body.classList.remove("sbo-noscroll");
-		if (S.tab === "site") { S.reqs = null; render(); }
+		if (S.tab === "site") { S.reqs = null; S.cash = null; render(); }
 	}
 	// ---- request material / equipment from the site: becomes a Material Request; purchase makes the RFQ / PO
 	function mrForm() {
@@ -1511,9 +1554,13 @@
 		else if (a === "about") { const m = $("#sbo-menu"); if (m) m.classList.add("hide"); about(); }
 		else if (a === "about-close") { const o = $("#sbo-about"); if (o) o.remove(); }
 		else if (a === "site-open") siteOpen(el.dataset.k);
+		else if (a === "cash-ask") cashAsk();
+		else if (a === "cash-close") { const o = $("#sbo-cashask"); if (o) o.remove(); }
+		else if (a === "cash-send") cashSend(el);
+		else if (a === "cash-hist") { S.cashHist = !S.cashHist; render(); }
 		else if (a === "site-change") { S.sitePick = 1; render(); window.scrollTo(0, 0); }
 		else if (a === "site-cancel") { S.sitePick = 0; render(); }
-		else if (a === "site-pick") { S.site = el.dataset.s; S.sitePick = 0; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); window.scrollTo(0, 0); toast("Site set: " + ((((S.d || {}).sites || []).find((x) => x.name === S.site) || {}).project_name || S.site), "ok"); }
+		else if (a === "site-pick") { S.site = el.dataset.s; S.sitePick = 0; S.cash = null; try { localStorage.setItem("sbo-site", S.site); } catch (e) { /* ignore */ } S.reqs = null; render(); window.scrollTo(0, 0); toast("Site set: " + ((((S.d || {}).sites || []).find((x) => x.name === S.site) || {}).project_name || S.site), "ok"); }
 		else if (a === "frame-close") frameClose();
 		else if (a === "mr-new") mrForm();
 		else if (a === "mr-close") { const o = $("#sbo-mr"); if (o) o.remove(); }
