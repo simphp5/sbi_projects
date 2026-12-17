@@ -474,7 +474,7 @@
 			<div class="sbo-gps" data-gps></div>
 			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
 				<div><b>${d.month || 0}</b><span>days this month</span></div></div>
-			${e.face_check && !e.face_ready ? `<div class="sbo-note sbo-mut">📸 Before the first punch the app records your face once (front, left, right) – 20 seconds.</div>` : ""}</div>`;
+			${e.face_check && !e.face_ready && !S.asEmp ? `<div class="sbo-note sbo-mut">📸 Before the first punch the app records your face once (front, left, right) – 20 seconds.</div>` : ""}</div>`;
 		const quick = [["tab", "today", "🕘", "Today's punches"], ["tab", "month", "📅", "My month"], ["golite", "me-leave", "🌴", "Apply leave"], ["golite", "me-att", "📝", "Attendance request"]];
 		if ((d.sites || []).length) quick.splice(2, 0, ["tab", "site", "🏗", "Site"]);
 		h += `<div class="sbo-quick">${quick.map((x) => `<a data-a="${x[0]}" ${x[0] === "tab" ? `data-t="${x[1]}"` : `data-k="${x[1]}"`}><span>${x[2]}</span>${esc(x[3])}</a>`).join("")}</div>`;
