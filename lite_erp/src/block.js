@@ -423,7 +423,9 @@ function maskAmountsIn(doc) {
 	const walk = doc.createTreeWalker(doc.body, 4);
 	const nodes = [];
 	while (walk.nextNode()) nodes.push(walk.currentNode);
-	nodes.forEach((n) => { const t = n.nodeValue; const x = t.replace(MONEY, "—").replace(WORDS, "—"); if (x !== t) n.nodeValue = x; });
+	// any figure written like money (1,24,342.40 or 98098.00) – not percentages
+	const DEC = /(?<![\d.,])\d+(?:,\d{2,3})*\.\d{2}(?![\d%]|\s?%)/g;
+	nodes.forEach((n) => { const t = n.nodeValue; const x = t.replace(MONEY, "—").replace(WORDS, "—").replace(DEC, "—"); if (x !== t) n.nodeValue = x; });
 	// table columns named rate / amount / total / tax …: plain numbers there are amounts too
 	doc.querySelectorAll("table").forEach((tb) => {
 		const head = tb.querySelector("thead tr") || tb.querySelector("tr");
