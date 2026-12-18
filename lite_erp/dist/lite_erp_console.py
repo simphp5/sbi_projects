@@ -16545,7 +16545,6 @@ if frappe.db.exists("DocType", "Purchase Order"):
     if not frappe.db.exists("Custom Field", "Purchase Order-sbi_po_terms_btns"):
         frappe.get_doc({"doctype": "Custom Field", "dt": "Purchase Order", "fieldname": "sbi_po_terms_btns", "label": "Add terms", "fieldtype": "HTML",
             "insert_after": "sbi_po_s7"}).insert(ignore_permissions=True)
-    frappe.clear_cache(doctype="Purchase Order")
     pom = frappe.get_meta("Purchase Order")
     have = [f.fieldname for f in pom.fields]
     want = []
@@ -16564,7 +16563,6 @@ if frappe.db.exists("DocType", "Purchase Order"):
     else:
         frappe.get_doc({"doctype": "Property Setter", "doctype_or_field": "DocType", "doc_type": "Purchase Order", "property": "field_order",
             "property_type": "Data", "value": order}).insert(ignore_permissions=True)
-    frappe.clear_cache(doctype="Purchase Order")
     log("purchase order form: 8 numbered parts (" + str(len(want)) + " boxes in order)")
 
 # web push (iPhone Home Screen app / browsers): the site's key pair and each browser's subscription
