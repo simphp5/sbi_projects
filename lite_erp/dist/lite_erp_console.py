@@ -1796,6 +1796,51 @@ if act == "tally_bills":
     out = {"free": free[:400], "mine": mine, "count": len(free)}
     done = True
 
+# search every bill imported from Tally (all suppliers) by supplier bill no. / amount / date
+if act == "tally_search":
+    tq_bill = (fd.get("bill") or "").strip()
+    tq_amt = frappe.utils.flt((fd.get("amt") or "").replace(",", "").replace("₹", "").strip())
+    tq_date = (fd.get("date") or "").strip().replace("/", "-").replace(".", "-")
+    if not (tq_bill or tq_amt or tq_date):
+        frappe.throw("Type a supplier bill no., an amount or a date.")
+    tq_cond = ["pi.docstatus < 2", "(ifnull(pi.tally_voucher, '')!='' or pi.owner like 'tally.%%')"]
+    tq_args = []
+    if tq_bill:
+        tq_cond.append("(pi.bill_no like %s or pi.name like %s)")
+        tq_args.append("%" + tq_bill + "%")
+        tq_args.append("%" + tq_bill + "%")
+    if tq_amt:
+        tq_cond.append("abs(pi.grand_total - %s) <= 1")
+        tq_args.append(tq_amt)
+    if tq_date:
+        tq_p = [x for x in tq_date.split("-") if x]
+        tq_d = ""
+        tq_m = ""
+        if len(tq_p) == 3 and len(tq_p[0]) == 4:
+            tq_d = tq_p[0] + "-" + tq_p[1].zfill(2) + "-" + tq_p[2].zfill(2)
+        elif len(tq_p) == 3:
+            tq_d = tq_p[2] + "-" + tq_p[1].zfill(2) + "-" + tq_p[0].zfill(2)
+        elif len(tq_p) == 2 and len(tq_p[1]) == 4:
+            tq_m = tq_p[1] + "-" + tq_p[0].zfill(2) + "-%"
+        else:
+            frappe.throw("Type the date like 10-11-2026, or the month like 11-2026.")
+        if tq_d:
+            tq_cond.append("(pi.bill_date = %s or pi.posting_date = %s)")
+            tq_args.append(tq_d)
+            tq_args.append(tq_d)
+        else:
+            tq_cond.append("(cast(pi.bill_date as char) like %s or cast(pi.posting_date as char) like %s)")
+            tq_args.append(tq_m)
+            tq_args.append(tq_m)
+    tq_src = ("ifnull(pi." + TB_SRC + ", '')") if TB_SRC else "''"
+    rows = sql("""select pi.name, pi.supplier, pi.company, pi.bill_no, pi.bill_date, pi.posting_date, pi.grand_total, pi.docstatus, ifnull(pi.project, '') project, """ + tq_src + """ linked_po,
+        (select group_concat(distinct pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name and ifnull(pii.purchase_order, '')!='') item_po
+        from `tabPurchase Invoice` pi where """ + " and ".join(tq_cond) + """ order by pi.posting_date desc limit 101""", tuple(tq_args), as_dict=1)
+    for r in rows:
+        r["linked"] = r.linked_po or r.item_po or ""
+    out = {"rows": rows[:100], "more": 1 if len(rows) > 100 else 0}
+    done = True
+
 if act == "tally_link":
     pin = fd.get("pi") or ""
     pon = fd.get("po") or ""
@@ -4736,7 +4781,7 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
                     todo.append(v)
     return root
 
-PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_link", "pi_dup_check", "tc_new"]
+PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_search", "tally_link", "pi_dup_check", "tc_new"]
 PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
 PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
 if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
@@ -6105,15 +6150,17 @@ function frameForms() {
 		dlg.fields_dict.h.$wrapper.html(
 			((r.mine || []).length ? `<div class="alert alert-info">This order already has its Tally bill: ${(r.mine || []).map((x) => esc(x.name + " (" + (x.bill_no || "") + ")")).join(", ")}. Do not make another invoice for the same bill.</div>` : "") +
 			((r.free || []).length ? `<p>Bills of this supplier imported from Tally and <b>not tied to any order</b> (the one whose amount matches this order is first).
-				${canUse ? "If the supplier's bill is here, click <b>Use for this order</b> – no new invoice is needed." : "Save the order first, then you can use one of these bills for it."}</p>
-				<div class="row" style="margin:0 -6px 8px">
+				${canUse ? "If the supplier's bill is here, click <b>Use for this order</b> – no new invoice is needed." : "Save the order first, then you can use one of these bills for it."}</p>`
+				: `<div class="alert alert-success" data-lx-free>No bill of ${esc(frm.doc.supplier)} from Tally is waiting. You can still search all Tally bills below; if nothing is found, make the invoice with “Create purchase tax invoice”.</div>`) +
+			`<div class="row" style="margin:0 -6px 8px">
 					<div class="col-sm-5" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="bill" placeholder="Search supplier bill no. (e.g. NOV-26/204)"></div>
 					<div class="col-sm-3" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="amt" inputmode="decimal" placeholder="Amount (e.g. 41536)"></div>
 					<div class="col-sm-3" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="date" placeholder="Date (e.g. 10-11-2026 or 11-2026)"></div>
 					<div class="col-sm-1 text-muted small" style="padding:6px 6px 0" data-lx-cnt></div></div>
-				<table class="table table-bordered table-sm"><thead><tr><th>Supplier bill no.</th><th>Date</th><th>Amount</th><th>Project</th><th></th></tr></thead>
-				<tbody>${(r.mine || []).map((x) => row(x, true)).join("")}${(r.free || []).map((x) => row(x, false)).join("")}</tbody></table>`
-				: `<div class="alert alert-success">No bill of ${esc(frm.doc.supplier)} from Tally is waiting. Make the invoice with “Create purchase tax invoice”.</div>`));
+				<label style="font-weight:normal;margin:0 0 8px"><input type="checkbox" data-lx-all${(r.free || []).length ? "" : " checked"}> Search <b>all Tally bills</b> (every supplier – finds the bill even if Tally has the supplier under another name)</label>
+				<div data-lx-allres></div>` +
+			((r.free || []).length || (r.mine || []).length ? `<table class="table table-bordered table-sm" data-lx-free><thead><tr><th>Supplier bill no.</th><th>Date</th><th>Amount</th><th>Project</th><th></th></tr></thead>
+				<tbody>${(r.mine || []).map((x) => row(x, true)).join("")}${(r.free || []).map((x) => row(x, false)).join("")}</tbody></table>` : ""));
 		// search by bill no. / amount / date
 		const filt = () => {
 			const v = (k) => String(dlg.$wrapper.find(`[data-lx-f="${k}"]`).val() || "").trim().toLowerCase();
@@ -6132,7 +6179,41 @@ function frameForms() {
 			if (!nm.length) { nm = w.$(`<tr data-lx-none="1"><td colspan="5" class="text-muted">No Tally bill matches this search – the bill is not in Tally yet. Make the invoice with “Create purchase tax invoice”.</td></tr>`); dlg.$wrapper.find("tbody").append(nm); }
 			nm.toggle(!shown && all > 0);
 		};
-		dlg.$wrapper.on("input", "[data-lx-f]", filt);
+		// all suppliers: ask the server
+		let allT = null, allSeq = 0;
+		const allSearch = async () => {
+			const box = dlg.$wrapper.find("[data-lx-allres]");
+			const v = (k) => String(dlg.$wrapper.find(`[data-lx-f="${k}"]`).val() || "").trim();
+			if (!v("bill") && !v("amt") && !v("date")) { box.html(`<div class="text-muted small" style="margin-bottom:8px">Type a supplier bill no., amount or date above.</div>`); return; }
+			const seq = ++allSeq;
+			box.html(`<div class="text-muted small" style="margin-bottom:8px">Searching all Tally bills…</div>`);
+			let r;
+			try { r = await call("tally_search", { kind: "purchase", bill: v("bill"), amt: v("amt"), date: v("date") }); } catch (e) { box.html(""); return; }
+			if (seq !== allSeq) return;
+			const rows = r.rows || [];
+			const same = (x) => x.supplier === frm.doc.supplier;
+			box.html(rows.length ? `<table class="table table-bordered table-sm"><thead><tr><th>Supplier bill no.</th><th>Supplier</th><th>Date</th><th>Amount</th><th>Tied to</th><th></th></tr></thead><tbody>${rows.map((x) => `<tr>
+				<td><b>${esc(x.bill_no || "–")}</b><div class="text-muted small">${esc(x.name)}</div></td>
+				<td>${esc(x.supplier)}${same(x) ? "" : `<div><span class="indicator-pill orange">different supplier</span></div>`}<div class="text-muted small">${esc(x.company || "")}</div></td>
+				<td>${esc(frappe.datetime.str_to_user(x.bill_date || x.posting_date))}</td><td style="text-align:right">${money(x.grand_total)}</td>
+				<td>${x.linked ? esc(x.linked) : `<span class="text-muted">no order</span>`}<div class="text-muted small">${x.docstatus === 1 ? "submitted" : "draft"}</div></td>
+				<td style="white-space:nowrap"><a class="btn btn-xs btn-default" href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}" data-lx-open="1">Open</a>
+					${same(x) && !x.linked && canUse ? ` <button class="btn btn-xs btn-primary" data-lx-use="${esc(x.name)}">Use for this order</button>` : ""}</td></tr>`).join("")}</tbody></table>
+				${r.more ? `<div class="text-muted small">Showing the first 100 – type more of the bill no. to narrow it.</div>` : ""}
+				${rows.some((x) => !same(x)) ? `<div class="alert alert-warning small">A bill under a <b>different supplier</b> may be the same company with another name in Tally. Do not make a new invoice for it – ask accounts to correct the supplier on that bill first.</div>` : ""}`
+				: `<div class="alert alert-success small">No bill in Tally matches this search (all suppliers). The bill is not in Tally yet – make it with “Create purchase tax invoice”.</div>`);
+		};
+		const onInput = () => {
+			if (!dlg.$wrapper.find("[data-lx-all]").prop("checked")) return filt();
+			clearTimeout(allT); allT = setTimeout(allSearch, 500);
+		};
+		dlg.$wrapper.on("change", "[data-lx-all]", (ev) => {
+			const on = ev.currentTarget.checked;
+			dlg.$wrapper.find("table[data-lx-free]").toggle(!on);
+			dlg.$wrapper.find("[data-lx-cnt]").toggle(!on);
+			if (on) allSearch(); else { dlg.$wrapper.find("[data-lx-allres]").html(""); filt(); }
+		});
+		dlg.$wrapper.on("input", "[data-lx-f]", onInput);
 		dlg.$wrapper.on("click", "[data-lx-open]", () => dlg.hide());
 		dlg.$wrapper.on("click", "[data-lx-use]", async (ev) => {
 			const pin = ev.currentTarget.dataset.lxUse;
@@ -6145,7 +6226,7 @@ function frameForms() {
 			} catch (e) { /* message shown */ }
 		});
 		dlg.show();
-		filt();
+		if (dlg.$wrapper.find("[data-lx-all]").prop("checked")) { dlg.$wrapper.find("[data-lx-cnt]").hide(); allSearch(); } else filt();
 		setTimeout(() => dlg.$wrapper.find('[data-lx-f="bill"]').trigger("focus"), 300);
 	};
 	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => {

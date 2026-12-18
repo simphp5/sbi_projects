@@ -1770,6 +1770,51 @@ if act == "tally_bills":
     out = {"free": free[:400], "mine": mine, "count": len(free)}
     done = True
 
+# search every bill imported from Tally (all suppliers) by supplier bill no. / amount / date
+if act == "tally_search":
+    tq_bill = (fd.get("bill") or "").strip()
+    tq_amt = frappe.utils.flt((fd.get("amt") or "").replace(",", "").replace("₹", "").strip())
+    tq_date = (fd.get("date") or "").strip().replace("/", "-").replace(".", "-")
+    if not (tq_bill or tq_amt or tq_date):
+        frappe.throw("Type a supplier bill no., an amount or a date.")
+    tq_cond = ["pi.docstatus < 2", "(ifnull(pi.tally_voucher, '')!='' or pi.owner like 'tally.%%')"]
+    tq_args = []
+    if tq_bill:
+        tq_cond.append("(pi.bill_no like %s or pi.name like %s)")
+        tq_args.append("%" + tq_bill + "%")
+        tq_args.append("%" + tq_bill + "%")
+    if tq_amt:
+        tq_cond.append("abs(pi.grand_total - %s) <= 1")
+        tq_args.append(tq_amt)
+    if tq_date:
+        tq_p = [x for x in tq_date.split("-") if x]
+        tq_d = ""
+        tq_m = ""
+        if len(tq_p) == 3 and len(tq_p[0]) == 4:
+            tq_d = tq_p[0] + "-" + tq_p[1].zfill(2) + "-" + tq_p[2].zfill(2)
+        elif len(tq_p) == 3:
+            tq_d = tq_p[2] + "-" + tq_p[1].zfill(2) + "-" + tq_p[0].zfill(2)
+        elif len(tq_p) == 2 and len(tq_p[1]) == 4:
+            tq_m = tq_p[1] + "-" + tq_p[0].zfill(2) + "-%"
+        else:
+            frappe.throw("Type the date like 10-11-2026, or the month like 11-2026.")
+        if tq_d:
+            tq_cond.append("(pi.bill_date = %s or pi.posting_date = %s)")
+            tq_args.append(tq_d)
+            tq_args.append(tq_d)
+        else:
+            tq_cond.append("(cast(pi.bill_date as char) like %s or cast(pi.posting_date as char) like %s)")
+            tq_args.append(tq_m)
+            tq_args.append(tq_m)
+    tq_src = ("ifnull(pi." + TB_SRC + ", '')") if TB_SRC else "''"
+    rows = sql("""select pi.name, pi.supplier, pi.company, pi.bill_no, pi.bill_date, pi.posting_date, pi.grand_total, pi.docstatus, ifnull(pi.project, '') project, """ + tq_src + """ linked_po,
+        (select group_concat(distinct pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name and ifnull(pii.purchase_order, '')!='') item_po
+        from `tabPurchase Invoice` pi where """ + " and ".join(tq_cond) + """ order by pi.posting_date desc limit 101""", tuple(tq_args), as_dict=1)
+    for r in rows:
+        r["linked"] = r.linked_po or r.item_po or ""
+    out = {"rows": rows[:100], "more": 1 if len(rows) > 100 else 0}
+    done = True
+
 if act == "tally_link":
     pin = fd.get("pi") or ""
     pon = fd.get("po") or ""
@@ -4710,7 +4755,7 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
                     todo.append(v)
     return root
 
-PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_link", "pi_dup_check", "tc_new"]
+PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_search", "tally_link", "pi_dup_check", "tc_new"]
 PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
 PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
 if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
