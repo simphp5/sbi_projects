@@ -964,11 +964,12 @@ function pfProjects() {
 	const list = P.projects || [];
 	box.classList.remove("hide");
 	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
-		${list.length ? `<div class="muted small">Projects of this ${P.kind === "purchase" ? "supplier" : "customer"} – the latest is chosen:</div>
-			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}" ${i === 0 ? "checked" : ""}>
+		<div class="opts"><label class="opt"><input type="radio" name="pf-p" value="__later" checked><b>I will add the project later</b><span>The ${esc(P.word)} opens now; fill the Project field when you know it</span></label></div>
+		${list.length ? `<div class="muted small">Or choose a project of this ${P.kind === "purchase" ? "supplier" : "customer"}:</div>
+			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}">
 				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}`
 			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div><div class="opts">`}
-		<label class="opt"><input type="radio" name="pf-p" value="__other" ${list.length ? "" : "checked"}><b>Another project…</b><span>Choose from all projects</span></label>
+		<label class="opt"><input type="radio" name="pf-p" value="__other"><b>Another project…</b><span>Choose from all projects</span></label>
 		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label></div>
 		<div class="bar"><button class="btn pri big" data-act="pf-go">Next: ${esc(P.word)} details →</button></div>`;
 }
@@ -980,6 +981,10 @@ function pfGo() {
 	if (!v) { frappe.msgprint(__("Choose the project, or tick “No project”.")); return; }
 	S.prefParty = { kind: P.kind, party: P.party, t: Date.now() };
 	if (v === "__none") return P.noProject(P.party);
+	if (v === "__later") {
+		frappe.show_alert({ message: __("Project left empty – add it later in the Project field of this {0}.", [P.word]), indicator: "orange" }, 8);
+		return P.noProject(P.party);
+	}
 	if (v === "__other") return pickProject("New " + P.word, "Pick the project.", P.back, (p) => P.withProject(p));
 	const p = findProject(v);
 	if (!p) { frappe.msgprint(__("This project is not in your list for {0}. Choose the company at the top first.", [S.company])); return; }
