@@ -1,9 +1,9 @@
 // SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
-	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
+	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.6.apk", LATEST_APP = "1.6";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.7", WEB_DATE = "18-12-2026";
+	const WEB_VER = "2.8", WEB_DATE = "18-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -287,6 +287,8 @@
 	}
 	// an older Android app must be updated before it can be used
 	const NEED_UPDATE = !!NATIVE && verLt(APP_VER, LATEST_APP);
+	// 1.6 is signed with a new key: an older app must be uninstalled before installing it
+	const NEW_KEY = !!NATIVE && verLt(APP_VER, "1.6");
 	const PUSH = NATIVE && !verLt(APP_VER, "1.2") && typeof NATIVE.startPush === "function";
 	function nativeSchedule() {
 		if (PUSH) {
@@ -2037,9 +2039,14 @@
 			<h2>Update SBI Office</h2>
 			<p>A new version of the app is needed before you can punch.<br><span>Your version ${esc(APP_VER || "?")} → new version <b>${esc(LATEST_APP)}</b></span></p>
 			<a class="sbo-btn pri big" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">Download update</a>
-			<ol><li>Tap <b>Download update</b> – Chrome downloads the app.</li><li>Open the downloaded file (SBI-Office-v${esc(LATEST_APP)}.apk).</li>
+			${NEW_KEY ? `<ol><li>Tap <b>Download update</b> – Chrome downloads the app. Wait until it finishes.</li>
+				<li><b>Remove the old app once:</b> long-press the SBI Office icon → <b>Uninstall</b> (or App info → Uninstall).</li>
+				<li>Open Chrome → ⋮ → <b>Downloads</b> → tap <b>SBI-Office-v${esc(LATEST_APP)}.apk</b> → <b>Install</b>. If asked, allow “Install unknown apps” for Chrome.</li>
+				<li>Open SBI Office, sign in again and allow camera, location and notifications.</li></ol>
+				<p class="sbo-mut">This one time the old app must be removed first – otherwise the phone says “App not installed”. Your punches and records are safe on the server.</p>`
+			: `<ol><li>Tap <b>Download update</b> – Chrome downloads the app.</li><li>Open the downloaded file (SBI-Office-v${esc(LATEST_APP)}.apk).</li>
 				<li>Tap <b>Install</b> / <b>Update</b>. If asked, allow “Install unknown apps” for Chrome.</li><li>Open SBI Office again. Your login stays.</li></ol>
-			<button class="sbo-btn" data-a="upd-check">I have installed it – open again</button></div>`;
+			<button class="sbo-btn" data-a="upd-check">I have installed it – open again</button>`}</div>`;
 		document.body.classList.add("sbo-noscroll");
 	}
 	function appCheck() {
@@ -2050,7 +2057,7 @@
 			if (Date.now() - last > 6 * 3600 * 1000) {
 				try { localStorage.setItem("sbo-upd-note", String(Date.now())); } catch (e) { /* ignore */ }
 				try {
-					if (typeof NATIVE.notifyLink === "function") NATIVE.notifyLink("SBI Office update " + LATEST_APP, "Tap here to download the new app, then open the downloaded file and install it.", APK_EXT);
+					if (typeof NATIVE.notifyLink === "function") NATIVE.notifyLink("SBI Office update " + LATEST_APP, NEW_KEY ? "Tap to download. Then uninstall the old SBI Office once and install the downloaded file." : "Tap here to download the new app, then open the downloaded file and install it.", APK_EXT);
 					else NATIVE.notify("SBI Office update " + LATEST_APP + " is ready", "Open SBI Office and tap Download update.");
 				} catch (e) { /* ignore */ }
 			}
