@@ -441,7 +441,7 @@ function frameForms() {
 			if (keep.indexOf(df.fieldname) >= 0) {
 				if (tab) tabKeep[tab] = 1;
 				// a kept box inside a section that is hidden by default (project sits in "Accounting dimensions")
-				if (sec && sec.hidden) { frm.__lx_secs = frm.__lx_secs || {}; if (!frm.__lx_secs[sec.fieldname]) { frm.__lx_secs[sec.fieldname] = 1; frm.set_df_property(sec.fieldname, "hidden", 0); } }
+				if (sec && sec.hidden) { frm.__lx_secs = frm.__lx_secs || {}; if (!frm.__lx_secs[frm.docname + "|" + sec.fieldname]) { frm.__lx_secs[frm.docname + "|" + sec.fieldname] = 1; frm.set_df_property(sec.fieldname, "hidden", 0); } }
 			}
 		});
 		(frm.meta.fields || []).forEach((df) => {
@@ -453,7 +453,7 @@ function frameForms() {
 			if (df.reqd && !frm.doc[df.fieldname]) return;
 			frm.toggle_display(df.fieldname, show);
 		});
-		if (!frm.__lx_labels) { frm.__lx_labels = 1; Object.keys(cfg.labels || {}).forEach((f) => { if (frm.fields_dict[f]) frm.set_df_property(f, "label", cfg.labels[f]); }); }
+		if (frm.__lx_labels !== frm.docname) { frm.__lx_labels = frm.docname; Object.keys(cfg.labels || {}).forEach((f) => { if (frm.fields_dict[f]) frm.set_df_property(f, "label", cfg.labels[f]); }); }
 		// "Show all fields" / "Short form" link on top of the form
 		const wrap = frm.layout && frm.layout.wrapper ? (frm.layout.wrapper.get ? frm.layout.wrapper.get(0) : frm.layout.wrapper) : null;
 		if (wrap) {
@@ -484,8 +484,8 @@ function frameForms() {
 			if (b && b.addClass) b.addClass("btn-primary");
 		}
 		// a purchase invoice made from an order: remind about the supplier's bill number
-		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && !frm.__lx_billhint) {
-			frm.__lx_billhint = 1;
+		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && frm.__lx_billhint !== frm.docname) {
+			frm.__lx_billhint = frm.docname;
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
 		}
 	};
