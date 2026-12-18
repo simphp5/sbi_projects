@@ -32,7 +32,8 @@ user = frappe.session.user
 act = fd.get("action") or "init"
 sql = frappe.db.sql
 
-allowed = ("System Manager", "Accounts Manager", "Accounts User", "Business Owner")
+# only Administrator and the owner (Business Owner role) see every menu and every amount
+allowed = ("Business Owner",)
 hr_roles = ("HR Manager", "HR User")
 ROLE_AREAS = {"HR Manager": ["hr", "requests"], "HR User": ["hr", "requests"], "Sales User": ["sales", "crm"], "Sales Manager": ["sales", "crm"],
     "SBI CRM": ["crm"], "Purchase User": ["purchase"], "Purchase Manager": ["purchase"], "Projects User": ["projects", "site"], "Projects Manager": ["projects", "site"]}
@@ -49,8 +50,6 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
     for ar in ROLE_AREAS.get(r[0], []):
         if ar not in AREAS:
             AREAS.append(ar)
-if "SBI CRM" in MY_ROLES and "Sales Manager" not in MY_ROLES and "sales" in AREAS:
-    AREAS.remove("sales")  # CRM-only login: Sales User gives the rights, but Lite ERP shows only the CRM menu
 if ok:
     AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
 # the admin's test employee: seen only by Administrator, never counted for anyone else
@@ -60,17 +59,30 @@ NO_TEST_E = " and ifnull(e.sbi_test_employee, 0)=0" if NO_TEST else ""
 NO_TEST_EMP = " and employee not in (select name from `tabEmployee` where sbi_test_employee=1)" if NO_TEST else ""
 ME = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"},
     ["name", "employee_name", "company", "image", "designation", "department"], as_dict=1) if user != "Guest" else None
+STAFF_AREAS = ["projects", "crm", "sales", "purchase", "site"]
+STAFF_ROLES = ["Employee", "SBI Staff", "Sales User", "Purchase User", "Projects User", "Stock User", "Accounts User"]
+if not ok and (ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES):
+    for ar in STAFF_AREAS:
+        if ar not in AREAS:
+            AREAS.append(ar)
 if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
     AREAS.append("me")
+# amounts: hidden for everyone except Administrator and the owner (a figure in a document the user made stays visible to that user)
+HIDE_AMT = not ok
+# Administrator can look at the screens the way staff see them (amounts hidden): Lite ERP opened with ?staff_view=1
+if user == "Administrator" and fd.get("preview_staff") in ("1", 1):
+    HIDE_AMT = True
+if HIDE_AMT and act in ("ms_save", "ms_set_save", "ms_set_delete", "boq_save"):
+    frappe.throw("Only the owner or Administrator can change milestone / BOQ amounts.")
 if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr_login_suggest", "hr_bulk_login", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -83,7 +95,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -126,6 +138,7 @@ if act == "init":
     out["logo"] = frappe.db.get_single_value("Navbar Settings", "app_logo") or ""
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
+    out["hide_amounts"] = 1 if HIDE_AMT else 0
     out["me"] = ME
     out["must_change"] = 1 if (frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password")) else 0
     # open the punch page by itself around office start / end time (30 minutes before or after)
@@ -1731,6 +1744,51 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+if act == "party_find":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    nmf = "customer_name" if PDT == "Customer" else "supplier_name"
+    qq = (fd.get("q") or "").strip()
+    pick = fd.get("party") or ""
+    has_g = frappe.get_meta(PDT).has_field("gstin")
+    gcol = "ifnull(gstin, '')" if has_g else "''"
+    rows = []
+    if pick:
+        rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where name=%s", pick, as_dict=1)
+    elif qq:
+        qg = qq.upper().replace(" ", "")
+        if has_g and len(qg) == 15:
+            rows = sql("select name, " + nmf + " pname, gstin from `tab" + PDT + "` where disabled=0 and upper(gstin)=%s", qg, as_dict=1)
+            if not rows:
+                rows = sql("""select a.link_name name, p.""" + nmf + """ pname, ad.gstin from `tabAddress` ad
+                    join `tabDynamic Link` a on a.parent = ad.name and a.parenttype = 'Address' and a.link_doctype = %s
+                    join `tab""" + PDT + """` p on p.name = a.link_name where upper(ifnull(ad.gstin, ''))=%s limit 5""", (PDT, qg), as_dict=1)
+        if not rows:
+            lk = "%" + qq + "%"
+            rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where disabled=0 and (name like %s or " + nmf + " like %s" +
+                (" or gstin like %s" if has_g else "") + ") order by modified desc limit 12", (lk, lk, lk) if has_g else (lk, lk), as_dict=1)
+    out = {"kind": KIND, "doctype": PDT, "rows": rows, "projects": []}
+    if len(rows) == 1 or pick:
+        pn = rows[0].name if rows else pick
+        if PDT == "Customer":
+            prj = sql("""select name, project_name, status, company, modified from `tabProject` where customer=%s
+                union select p.name, p.project_name, p.status, p.company, p.modified from `tabProject` p join `tabSales Order` so on so.project = p.name
+                where so.customer=%s and so.docstatus < 2""", (pn, pn), as_dict=1)
+        else:
+            prj = sql("""select p.name, p.project_name, p.status, p.company, max(x.creation) modified from `tabProject` p join (
+                select poi.project, po.creation from `tabPurchase Order Item` poi join `tabPurchase Order` po on po.name = poi.parent where po.supplier=%s and po.docstatus < 2
+                union all select pi.project, pi.creation from `tabPurchase Invoice` pi where pi.supplier=%s and pi.docstatus < 2) x on x.project = p.name
+                group by p.name, p.project_name, p.status, p.company""", (pn, pn), as_dict=1)
+        seen = []
+        keep = []
+        prj = sorted(sorted(prj, key=lambda x: str(x.modified or ""), reverse=True), key=lambda x: 0 if x.status == "Open" else 1)
+        for r in prj:
+            if r.name in seen:
+                continue
+            seen.append(r.name)
+            keep.append({"name": r.name, "project_name": r.project_name, "status": r.status, "company": r.company})
+        out["projects"] = keep
+    done = True
+
 if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     pco = fd.get("company") or company
@@ -3018,7 +3076,7 @@ if act == "project_create":
         "sbi_consignee_address": made.get("consignee") or None, "sbi_site_address_name": made.get("site") or None,
         "sbi_site_address": site_txt or None, "sbi_site_gps_link": (data.get("gps_link") or "").strip() or None,
         "sbi_site_latitude": data.get("lat") or None, "sbi_site_longitude": data.get("lng") or None,
-        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or None, "sbi_site_incharge": data.get("incharge") or None,
+        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or (frappe.utils.flt(frappe.db.get_value("Sales Order", data.get("sales_order"), "rounded_total") or frappe.db.get_value("Sales Order", data.get("sales_order"), "grand_total")) if data.get("sales_order") and frappe.db.exists("Sales Order", data.get("sales_order")) else 0) or None, "sbi_site_incharge": data.get("incharge") or None,
         "sbi_lead": data.get("lead") or None, "sbi_project_template": data.get("template") or None}
     for k in sets:
         if sets[k] is not None and p.meta.has_field(k):
@@ -3115,7 +3173,7 @@ if act == "nonms_bill":
     done = True
 
 # ================================================================== files attached to a document (customer PO, quotation, drawings, other)
-FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"]
+FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"]
 if act in ("doc_files", "doc_file_cat", "doc_file_del"):
     fdt = fd.get("doctype") or ""
     fnm = fd.get("name") or ""
@@ -3585,7 +3643,7 @@ if act == "tally_list":
     done = True
 
 # ================================================================== STAFF (my attendance, my requests, my details) + HR employees / approvals
-DEFAULT_PW = "SBI@2026"
+DEFAULT_PW = "Sbi@123"
 MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "crm": ["SBI CRM", "Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
     "accounts": ["Accounts User"], "attendance": []}
 # staff with no login: suggest a user id each, then give them an "Attendance only" login (SBI Office punch app) in one go
@@ -3667,7 +3725,7 @@ if act == "hr_bulk_login":
                 frappe.throw("Login " + lu + " already belongs to employee " + other + ".")
             uu = frappe.get_doc("User", lu)
             have = [x.role for x in uu.get("roles") or []]
-            add = [rl for rl in ["Employee", "SBI Staff"] if rl not in have and frappe.db.exists("Role", rl)]
+            add = [rl for rl in STAFF_ROLES if rl not in have and frappe.db.exists("Role", rl)]
             if add:
                 for rl in add:
                     uu.append("roles", {"role": rl})
@@ -3693,7 +3751,7 @@ if act == "hr_bulk_login":
         u.new_password = DEFAULT_PW
         if u.meta.has_field("sbi_must_change_password"):
             u.sbi_must_change_password = 1
-        for rl in ["Employee", "SBI Staff"]:
+        for rl in STAFF_ROLES:
             if frappe.db.exists("Role", rl):
                 u.append("roles", {"role": rl})
         u.flags.ignore_password_policy = True
@@ -4029,6 +4087,42 @@ if act == "emp_list":
         "change": frappe.db.count(CR_DT, {"status": "Pending"}) if frappe.db.exists("DocType", CR_DT) else 0}
     done = True
 
+# HR: reset a staff login to the default password; the person must set a new one at the next login
+if act == "emp_reset_pw":
+    en = fd.get("employee") or ""
+    uid = frappe.db.get_value("Employee", en, "user_id") if en else ""
+    if not uid or not frappe.db.exists("User", uid):
+        frappe.throw("This employee has no login yet. Give a login first (Login section, then Save employee).")
+    if uid in ("Administrator", "Guest"):
+        frappe.throw("This login cannot be reset here.")
+    if "Business Owner" in [x[0] for x in sql("select role from `tabHas Role` where parenttype='User' and parent=%s", uid)] and not ok:
+        frappe.throw("Only Administrator can reset the owner's password.")
+    u = frappe.get_doc("User", uid)
+    u.enabled = 1
+    u.new_password = DEFAULT_PW
+    if u.meta.has_field("sbi_must_change_password"):
+        u.sbi_must_change_password = 1
+    if not u.username:
+        base = "".join([ch for ch in (u.first_name or "staff").lower() if ch.isalnum()]) or "staff"
+        un = base
+        k = 1
+        while frappe.db.get_value("User", {"username": un, "name": ["!=", u.name]}, "name"):
+            k = k + 1
+            un = base + str(k)
+        u.username = un
+    have = [x.role for x in u.get("roles") or []]
+    for rl in STAFF_ROLES:
+        if rl not in have and frappe.db.exists("Role", rl):
+            u.append("roles", {"role": rl})
+    if frappe.db.exists("Workspace", "Lite ERP") and u.meta.has_field("default_workspace"):
+        u.default_workspace = "Lite ERP"
+    u.flags.ignore_password_policy = True
+    u.flags.ignore_permissions = True
+    u.save(ignore_permissions=True)
+    u.add_comment("Info", "Password reset to the default by " + user + " (Lite ERP HR)")
+    out = {"user": u.name, "username": u.username, "password": DEFAULT_PW}
+    done = True
+
 if act == "emp_get":
     en = fd.get("employee") or ""
     flds = []
@@ -4042,6 +4136,7 @@ if act == "emp_get":
     out["departments"] = frappe.get_all("Department", pluck="name", order_by="name asc", limit_page_length=500)
     out["genders"] = frappe.get_all("Gender", pluck="name")
     out["login"] = {}
+    out["default_pw"] = DEFAULT_PW
     if en and out["employee"] and out["employee"].user_id:
         uid = out["employee"].user_id
         roles = [r[0] for r in sql("select role from `tabHas Role` where parenttype='User' and parent=%s", uid)]
@@ -4078,6 +4173,8 @@ if act == "emp_save":
         emp.status = "Active"
     for k in HR_FIELDS:
         if k == "status" and not v.get(k):
+            continue
+        if k == "ctc" and HIDE_AMT:
             continue
         if k in v and EMETA.has_field(k):
             emp.set(k, v.get(k) if v.get(k) not in ("",) else None)
@@ -4131,7 +4228,9 @@ if act == "emp_save":
             u.new_password = DEFAULT_PW
             if u.meta.has_field("sbi_must_change_password"):
                 u.sbi_must_change_password = 1
-        want = ["Employee", "SBI Staff"]
+        want = []
+        for rl in STAFF_ROLES:
+            want.append(rl)
         for m in mods:
             for rl in MOD_ROLES.get(m, []):
                 if rl not in want:
@@ -4481,6 +4580,8 @@ if act == "crm_board":
     for o in out["orders"]:
         ov = ov + frappe.utils.flt(o.grand_total)
     out["totals"] = {"opps": pv, "quotes": qv, "orders": ov}
+    if HIDE_AMT:
+        out["totals"] = {"opps": None, "quotes": None, "orders": None}
     out["has_project_link"] = 1 if (has_lp and has_op and has_qp) else 0
     if cproj:
         out["project"] = frappe.db.get_value("Project", cproj, ["name", "project_name", "customer", "company"], as_dict=1)
@@ -4489,6 +4590,52 @@ if act == "crm_board":
 
 if not done:
     frappe.throw("Unknown action: " + str(act))
+
+MASK_WORDS = ["amount", "amt", "total", "value", "rate", "balance", "paid", "outstanding", "price", "budget", "cost", "spent", "billed", "due",
+    "receivable", "payable", "received", "receive", "cash", "income", "expense", "revenue", "profit", "ctc", "salary", "advance", "invoiced",
+    "debit", "credit", "opening", "closing", "tax", "gst", "cess", "net", "gross", "fund", "wallet", "pay", "sales", "purchase", "turnover",
+    "margin", "collect", "bank", "contract", "money"]
+MASK_SKIP = ["per_", "percent", "pct", "qty", "count", "sqft", "_days", "days_", "leave", "idx", "docstatus", "lat", "lng", "distance", "width",
+    "length", "height", "area_", "weight", "score", "sl_no", "hour", "minute", "_no", "number", "is_", "has_", "seq", "year", "month"]
+MASK_KEEP_ACTS = ["init", "me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password", "emp_month",
+    "hr_mark_att", "hr_office", "hr_site", "req_list", "req_action", "hr_settings_save", "hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "party_find"]
+
+def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
+    todo = [root]
+    while todo:
+        o = todo.pop()
+        if isinstance(o, dict):
+            if o.get("owner") == me:
+                continue
+            for k in list(o.keys()):
+                v = o[k]
+                if isinstance(v, dict) or isinstance(v, list):
+                    todo.append(v)
+                    continue
+                if isinstance(v, bool) or not (isinstance(v, int) or isinstance(v, float)):
+                    continue
+                kl = str(k).lower()
+                bad = False
+                for w in skip:
+                    if w in kl:
+                        bad = True
+                        break
+                if bad:
+                    continue
+                for w in words:
+                    if w in kl:
+                        o[k] = None
+                        break
+        elif isinstance(o, list):
+            for v in o:
+                if isinstance(v, dict) or isinstance(v, list):
+                    todo.append(v)
+    return root
+
+if HIDE_AMT and act not in MASK_KEEP_ACTS:
+    out = mask_amounts(out)
+    if isinstance(out, dict):
+        out["hide_amounts"] = 1
 
 frappe.response["message"] = out'''
 
@@ -5251,6 +5398,8 @@ const BASE = window.location.pathname.indexOf("/app") === 0 ? "/app" : "/desk";
 // ------------------------------------------------------------------ helpers
 const esc = (v) => frappe.utils.escape_html(v === null || v === undefined ? "" : String(v));
 const money = (v) => {
+	// amounts are hidden for everyone except Administrator and the owner: the server sends none, so show a dash
+	if (typeof S !== "undefined" && S.hideAmt && (v === null || v === undefined || !Number(v))) return "—";
 	const n = Number(v || 0);
 	return (n < 0 ? "-" : "") + "₹ " + Math.abs(Math.round(n)).toLocaleString("en-IN");
 };
@@ -5261,8 +5410,11 @@ const num = (v) => {
 const dt = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
 const slug = (doctype) => doctype.toLowerCase().replace(/ /g, "-");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Administrator: ?staff_view=1 shows Lite ERP the way staff see it (amounts hidden) until the tab is closed
+try { if (/[?&]staff_view=1/.test(window.location.search)) sessionStorage.setItem("sbi_lite_staff_view", "1"); if (/[?&]staff_view=0/.test(window.location.search)) sessionStorage.removeItem("sbi_lite_staff_view"); } catch (e) { /* ignore */ }
+const STAFF_VIEW = (() => { try { return sessionStorage.getItem("sbi_lite_staff_view") === "1"; } catch (e) { return false; } })();
 const call = (action, args) =>
-	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company, fy: S.fy || "", fy_from: (S.fyr || [])[0] || "", fy_to: (S.fyr || [])[1] || "" }, args || {}) })
+	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company, fy: S.fy || "", fy_from: (S.fyr || [])[0] || "", fy_to: (S.fyr || [])[1] || "" }, STAFF_VIEW ? { preview_staff: 1 } : {}, args || {}) })
 		.then((r) => (r && r.message) || {});
 const statusPill = (s, docstatus) => {
 	if (docstatus === 0) return `<span class="pill orange">Draft</span>`;
@@ -5585,6 +5737,108 @@ function frameCrumbs() {
 	fix();
 }
 
+// amounts inside the embedded desk (forms, lists, reports): hidden for everyone except Administrator and the owner,
+// unless the document was made by this user (a new document, or one they created)
+function frameAmounts() {
+	if (!S.hideAmt) return;
+	let w;
+	try { w = q("#frame").contentWindow; } catch (e) { return; }
+	if (!w || !w.frappe || !w.frappe.form || !w.frappe.form.formatters || w.__lx_amt) return;
+	w.__lx_amt = true;
+	const me = frappe.session.user;
+	const own = (doc) => {
+		try {
+			if (!doc) return false;
+			if (doc.__islocal || doc.owner === me) return true;
+			const c = w.cur_frm;
+			if (c && c.doc && (c.doc.__islocal || c.doc.owner === me) && (doc.parent === c.doc.name || doc.name === c.doc.name)) return true;
+		} catch (e) { /* ignore */ }
+		return false;
+	};
+	const F = w.frappe.form.formatters;
+	const orig = F.Currency;
+	if (orig) {
+		F.Currency = function (value, df, options, doc) {
+			if (own(doc)) return orig.apply(this, arguments);
+			return value === null || value === undefined || value === "" ? "" : `<span class="text-muted" title="Amount hidden">—</span>`;
+		};
+	}
+	// someone else's document: amount boxes become read-only, so they show the dash too
+	const lock = (frm) => {
+		try {
+			if (!frm || !frm.doc || own(frm.doc)) return;
+			(frm.meta.fields || []).forEach((df) => {
+				if (df.fieldtype === "Currency") frm.set_df_property(df.fieldname, "read_only", 1);
+				if (df.fieldtype === "Table" && frm.fields_dict[df.fieldname] && frm.fields_dict[df.fieldname].grid) {
+					const cm = w.frappe.get_meta(df.options);
+					(cm ? cm.fields : []).forEach((cf) => { if (cf.fieldtype === "Currency") frm.fields_dict[df.fieldname].grid.update_docfield_property(cf.fieldname, "read_only", 1); });
+				}
+			});
+		} catch (e) { /* ignore */ }
+	};
+	if (w.$) w.$(w.document).on("form-refresh", (e, frm) => lock(frm || w.cur_frm));
+	lock(w.cur_frm);
+	// the desk's own print screen would print the amounts: use Lite ERP's print (amounts hidden) instead
+	try {
+		w.frappe.router.on("change", () => {
+			const r = w.frappe.get_route() || [];
+			if (r[0] === "print" && r[1] && r[2]) {
+				const c = w.cur_frm;
+				if (c && c.doc && c.doc.name === r[2] && own(c.doc)) return;
+				w.frappe.set_route("Form", r[1], r[2]);
+				setTimeout(() => docPrint(), 900);
+			}
+		});
+	} catch (e) { /* ignore */ }
+}
+// is the document open in the embedded desk this user's own?
+function frameDocMine() {
+	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal)); } catch (e) { return false; }
+}
+// a print without amounts: the desk's print page, amounts replaced by a dash
+function maskAmountsIn(doc) {
+	const MONEY = /(₹|Rs\.?|INR)\s?-?\(?[\d,]+(\.\d+)?\)?/g;
+	const WORDS = /\b(Rupees|INR)\b[^<>]{3,}?\bOnly\b/gi;
+	const walk = doc.createTreeWalker(doc.body, 4);
+	const nodes = [];
+	while (walk.nextNode()) nodes.push(walk.currentNode);
+	nodes.forEach((n) => { const t = n.nodeValue; const x = t.replace(MONEY, "—").replace(WORDS, "—"); if (x !== t) n.nodeValue = x; });
+	// table columns named rate / amount / total / tax …: plain numbers there are amounts too
+	doc.querySelectorAll("table").forEach((tb) => {
+		const head = tb.querySelector("thead tr") || tb.querySelector("tr");
+		if (!head) return;
+		const cols = [];
+		Array.from(head.children).forEach((th, i) => { if (/rate|amount|amt|total|value|price|tax|gst|cess|discount|net/i.test(th.textContent || "")) cols.push(i); });
+		if (!cols.length) return;
+		tb.querySelectorAll("tr").forEach((tr) => {
+			if (tr === head) return;
+			cols.forEach((i) => { const td = tr.children[i]; if (td && /^[\s₹,.\d()-]+$/.test(td.textContent || "") && /\d/.test(td.textContent || "")) td.textContent = "—"; });
+		});
+	});
+	// "Grand Total 1,23,456.00" style lines outside tables
+	doc.querySelectorAll(".data-field, .value, td, div").forEach((el) => {
+		if (el.children.length) return;
+		const prev = el.previousElementSibling;
+		if (prev && /total|amount|tax|gst|balance|outstanding|paid|rate/i.test(prev.textContent || "") && /^[\s,.\d()-]+$/.test(el.textContent || "") && /\d/.test(el.textContent || "")) el.textContent = "—";
+	});
+}
+async function maskedPrint(p, how) {
+	p.set("trigger_print", 0);
+	const html = await fetch("/printview?" + p.toString(), { credentials: "same-origin" }).then((r) => r.text());
+	const doc = new DOMParser().parseFromString(html, "text/html");
+	maskAmountsIn(doc);
+	const base = doc.createElement("base");
+	base.href = window.location.origin + "/";
+	doc.head.insertBefore(base, doc.head.firstChild);
+	doc.querySelectorAll("script").forEach((x) => x.remove());
+	if (how === "print") { const sc = doc.createElement("script"); sc.textContent = "window.addEventListener('load', function () { setTimeout(function () { window.print(); }, 500); });"; doc.body.appendChild(sc); }
+	const win = window.open("", "_blank");
+	if (!win) { frappe.msgprint(__("Allow pop-ups for this site to print.")); return; }
+	win.document.open();
+	win.document.write("<!DOCTYPE html>" + doc.documentElement.outerHTML);
+	win.document.close();
+}
+
 function frameReady() {
 	try {
 		const w = q("#frame").contentWindow;
@@ -5592,6 +5846,7 @@ function frameReady() {
 			w.frappe.boot && w.frappe.boot.user && w.document.readyState === "complete") {
 			frameStyle();
 			frameCrumbs();
+			frameAmounts();
 			return w;
 		}
 	} catch (e) { /* loading */ }
@@ -5615,7 +5870,7 @@ function openTabLink() {
 	setTimeout(syncDocTools, 300);
 	return `<span class="dtools hide"><a data-act="doc-print" title="Print or download this document as PDF">🖨 Print</a>
 		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a>
-		<a data-act="doc-files" title="Customer PO, quotation, drawings and other files – can be locked with a password">📎 Files</a></span>
+		<a data-act="doc-files" title="Scanned invoice copy, customer PO, quotation, drawings and other files – can be locked with a password">📎 Files / scan</a></span>
 		<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
 }
 // the document open in the embedded desk: [doctype, name] of a saved form, or null
@@ -5679,10 +5934,17 @@ async function docPrint() {
 }
 function docPrintGo(d, v, how) {
 	v = v || {};
+	const hide = S.hideAmt && !frameDocMine();
 	try { localStorage.setItem("sbi_lite_pf_" + d[0], v.format || ""); localStorage.setItem("sbi_lite_lh", v.letterhead || ""); } catch (x) { /* ignore */ }
 	const noLh = !v.letterhead || v.letterhead === __("No letter head");
 	const p = new URLSearchParams({ doctype: d[0], name: d[1], format: v.format || "Standard", no_letterhead: noLh ? 1 : 0, _lang: frappe.boot.lang || "en" });
 	if (!noLh) p.set("letterhead", v.letterhead);
+	if (hide) {
+		if (S.printDlg) S.printDlg.hide();
+		if (how === "pdf") frappe.show_alert({ message: __("Amounts are hidden on this print. In the print window choose “Save as PDF”."), indicator: "blue" }, 7);
+		maskedPrint(p, how === "view" ? "view" : "print");
+		return;
+	}
 	if (how === "pdf") {
 		window.open("/api/method/frappe.utils.print_format.download_pdf?" + p.toString(), "_blank");
 		return;
@@ -5694,7 +5956,7 @@ function docPrintGo(d, v, how) {
 // ------------------------------------------------------------------ documents on a record: customer PO, quotation, drawings, other – optionally locked with a password
 // A locked file is encrypted here in the browser (AES-GCM 256, key from the password by PBKDF2-SHA256) before it is uploaded;
 // the server keeps only the scrambled file and the salt / iv. Without the password nobody – not even an administrator – can open it.
-const FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"];
+const FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"];
 const LOCK_IT = 250000;
 const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -6015,6 +6277,92 @@ function findProject(name) {
 	return S.projects.find((p) => p.name === name) || { name: name, project_name: name };
 }
 
+// ------------------------------------------------------------------ new order / bill: customer or supplier first (GSTIN or name), then the project
+// the party picked here fills the next screen (once, within a few minutes)
+function prefParty(kind) {
+	const x = S.prefParty;
+	return x && x.kind === kind && Date.now() - x.t < 15 * 60000 ? x.party : "";
+}
+function partyFirst(kind, word, back, withProject, noProject) {
+	const who = kind === "purchase" ? "supplier" : "customer";
+	S.pf = { kind: kind, word: word, back: back, withProject: withProject, noProject: noProject, party: null, projects: [] };
+	crumbs(back.concat([["New " + word, null]]));
+	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${who}. Type the GSTIN or the name.</div>
+		<div class="fm"><div class="t"><span class="num">1</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
+			<div class="g g2"><label>GSTIN or ${who} name<input id="pf-q" placeholder="e.g. 33AABCS1234Q1Z5 or ABC Builders" autocomplete="off" autocapitalize="characters"></label>
+				<div style="align-self:end"><button class="btn" data-act="pf-find">Find</button></div></div>
+			<div id="pf-res"></div></div>
+		<div class="fm hide" id="pf-proj"></div>`);
+	const inp = q("#pf-q");
+	inp.focus();
+	let t = 0;
+	inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => pfFind(), 450); });
+	inp.addEventListener("keydown", (e) => { if (e.key === "Enter") pfFind(); });
+}
+async function pfFind(party) {
+	const P = S.pf;
+	if (!P) return;
+	const qv = (val("#pf-q") || "").trim();
+	if (!party && qv.length < 2) { q("#pf-res").innerHTML = ""; return; }
+	const r = await call("party_find", { kind: P.kind, q: qv, party: party || "" });
+	if (S.pf !== P) return;
+	const who = P.kind === "purchase" ? "supplier" : "customer";
+	const rows = r.rows || [];
+	const gin = qv.toUpperCase().replace(/\s/g, "");
+	const isGin = /^\d{2}[A-Z0-9]{13}$/.test(gin);
+	if (rows.length === 1 || party) {
+		P.party = rows[0] ? rows[0].name : party;
+		P.projects = r.projects || [];
+		q("#pf-res").innerHTML = `<div class="hint ok">✔ <b>${esc(rows[0] ? rows[0].pname || rows[0].name : party)}</b>${rows[0] && rows[0].gstin ? " · GSTIN " + esc(rows[0].gstin) : " · no GSTIN"}
+			<a data-act="pf-change">change</a></div>`;
+		pfProjects();
+		return;
+	}
+	P.party = null;
+	q("#pf-proj").classList.add("hide");
+	q("#pf-res").innerHTML = (rows.length ? `<div class="muted small">Choose one:</div><div class="cards">${rows.map((x) => `<div class="card" data-act="pf-pick" data-n="${esc(x.name)}">
+			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
+		`<div class="g g3" style="margin-top:8px"><label>New ${who} name<input id="pf-new" value="${isGin ? "" : esc(qv)}" placeholder="Name as on the GST certificate"></label>
+			<label>GSTIN (if registered)<input id="pf-gin" value="${isGin ? esc(gin) : ""}" placeholder="15 letters / numbers"></label>
+			<div style="align-self:end"><button class="btn" data-act="pf-new">+ Add new ${who}</button></div></div>`;
+}
+async function pfNew() {
+	const P = S.pf;
+	const nm = (val("#pf-new") || "").trim(), gin = (val("#pf-gin") || "").trim().toUpperCase();
+	if (!nm) { frappe.msgprint(__("Type the name.")); return; }
+	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company });
+	const made = r.party || r.name || nm;
+	frappe.show_alert({ message: __("{0} added.", [made]), indicator: "green" }, 4);
+	pfFind(made);
+}
+function pfProjects() {
+	const P = S.pf;
+	const box = q("#pf-proj");
+	const list = P.projects || [];
+	box.classList.remove("hide");
+	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
+		${list.length ? `<div class="muted small">Projects of this ${P.kind === "purchase" ? "supplier" : "customer"} – the latest is chosen:</div>
+			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}" ${i === 0 ? "checked" : ""}>
+				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}</div>`
+			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div>`}
+		<label class="opt"><input type="radio" name="pf-p" value="__other" ${list.length ? "" : "checked"}><b>Another project…</b><span>Choose from all projects</span></label>
+		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label>
+		<div class="bar"><button class="btn pri big" data-act="pf-go">Next: ${esc(P.word)} details →</button></div>`;
+}
+function pfGo() {
+	const P = S.pf;
+	if (!P || !P.party) return;
+	const sel = R.querySelector("input[name=pf-p]:checked");
+	const v = sel ? sel.value : "";
+	if (!v) { frappe.msgprint(__("Choose the project, or tick “No project”.")); return; }
+	S.prefParty = { kind: P.kind, party: P.party, t: Date.now() };
+	if (v === "__none") return P.noProject(P.party);
+	if (v === "__other") return pickProject("New " + P.word, "Pick the project.", P.back, (p) => P.withProject(p));
+	const p = findProject(v);
+	if (!p) { frappe.msgprint(__("This project is not in your list for {0}. Choose the company at the top first.", [S.company])); return; }
+	return P.withProject(p);
+}
+
 function pickProject(title, sub, back, next) {
 	crumbs(back.concat([["Pick a project", null]]));
 	const list = projectsForCompany().slice().sort((a, b) => (a.status === "Open" ? 0 : 1) - (b.status === "Open" ? 0 : 1));
@@ -6126,16 +6474,19 @@ function go(key, menuId) {
 		"cash-tally": viewTally,
 		sales: () => pickProject("Bill a milestone", "Pick the project to bill.", [["Sales", () => go("sales", "sales")]], (p) => viewOrders(p, "sales", "ms")),
 		"sales-nonms": () => pickProject("Non-MS bill", "Pick the project.", [["Sales", () => go("sales-nonms", "sales")]], (p) => viewOrders(p, "sales", "nonms")),
-		"so-new": () => pickProject("New sales order", "Pick the project for the sales order.", [["Sales", () => go("sales", "sales")]], (p) => viewOrderForm(p, "sales")),
+		"so-new": () => partyFirst("sales", "sales order", [["Sales", () => go("sales", "sales")]],
+			(p) => viewOrderForm(p, "sales"), (party) => frameNew("Sales Order", { company: S.company, customer: party }, null, [["Sales", () => go("sales", "sales")]])),
 		"po-bill": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
 		"po-nonms": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
 		"po-tally": () => viewTallySend(),
-		"po-new": () => pickProject("New purchase order", "Pick the project for the purchase order.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewOrderForm(p, "purchase")),
-		"sales-direct": () => pickProject("Direct invoice", "Pick the project. The invoice opens with the project filled in.", [["Sales", () => go("sales", "sales")]],
-			(p) => directSales(p)),
+		"po-new": () => partyFirst("purchase", "purchase order", [["Purchase", () => go("po-bill", "purchase")]],
+			(p) => viewOrderForm(p, "purchase"), (party) => frameNew("Purchase Order", { company: S.company, supplier: party }, null, [["Purchase", () => go("po-bill", "purchase")]])),
+		"sales-direct": () => partyFirst("sales", "invoice", [["Sales", () => go("sales", "sales")]],
+			(p) => directSales(p), (party) => frameNew("Sales Invoice", { company: S.company, customer: party, sbi_direct_invoice: 1 }, null, [["Sales", () => go("sales", "sales")]])),
 		receive: () => frameNew("Payment Entry", { payment_type: "Receive", company: S.company }, null, [["Sales", () => go("sales", "sales")]]),
 		purchase: () => pickProject("Purchase Invoice", "Pick the project you are buying for.", [["Purchase", () => go("purchase", "purchase")]], (p) => viewStages(p, false)),
-		"purchase-direct": () => pickProject("Direct purchase bill", "Pick the project, then the stage.", [["Purchase", () => go("purchase", "purchase")]], (p) => viewStages(p, true)),
+		"purchase-direct": () => partyFirst("purchase", "purchase bill", [["Purchase", () => go("purchase", "purchase")]],
+			(p) => viewStages(p, true), (party) => frameNew("Purchase Invoice", { company: S.company, supplier: party }, null, [["Purchase", () => go("purchase", "purchase")]])),
 		pay: () => frameNew("Payment Entry", { payment_type: "Pay", company: S.company }, null, [["Purchase", () => go("purchase", "purchase")]]),
 		"cash-give": () => pickProject("Give cash to site", "Pick the site.", [["Cash Flow", () => go("cash-give", "cash")]], (p) => viewCash(p, "give")),
 		"cash-expense": () => pickProject("Site expense", "Pick the site.", [["Cash Flow", () => go("cash-give", "cash")]], (p) => viewCash(p, "expense")),
@@ -6162,7 +6513,7 @@ function viewMilestones(p) { return viewOrders(p, "sales", "ms"); }
 
 function directSales(p) {
 	setMenu("sales");
-	return frameNew("Sales Invoice", { company: p.company || S.company, project: p.name, sbi_direct_invoice: 1 }, null, ordersBack(p, "sales", "ms"));
+	return frameNew("Sales Invoice", { company: p.company || S.company, project: p.name, sbi_direct_invoice: 1, customer: prefParty("sales") }, null, ordersBack(p, "sales", "ms"));
 }
 
 async function viewOrders(p, kind, mode) {
@@ -6829,6 +7180,8 @@ async function viewOrderForm(p, kind) {
 	setTimeout(() => partyInfo(!draft && !mem.tax), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
+	const pp = prefParty(kind);
+	if (pp && (d.parties || []).indexOf(pp) >= 0) d.default_party = pp;
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
 	const itemOpts = (d.items || []).map((i) => `<option value="${esc(i.name)}" ${i.name === d.default_item ? "selected" : ""}>${esc(i.item_name || i.name)}${i.hsn ? " · HSN " + esc(i.hsn) : ""}</option>`).join("");
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
@@ -7612,7 +7965,7 @@ function boqTotal() {
 }
 
 function purchaseValues(p, stage, company) {
-	const v = { company: company || p.company || S.company, project: p.name, sbi_stage: stage };
+	const v = { company: company || p.company || S.company, project: p.name, sbi_stage: stage, supplier: prefParty("purchase") };
 	return v;
 }
 
@@ -8525,7 +8878,7 @@ function viewChangePw(first) {
 		<label>Type it again<input type="password" id="pw2" autocomplete="new-password"></label>
 		<label class="chk"><input type="checkbox" id="pw-show"> Show password</label></div>
 		<div class="bar"><button class="btn pri big" data-act="pw-save">Save new password</button></div>
-		<div class="muted small">Use letters and numbers, for example Ravi@4521. Do not use SBI@2026 again.</div></div>`;
+		<div class="muted small">Use letters and numbers, for example Ravi@4521. Do not use the default password again.</div></div>`;
 	if (first) {
 		q("#lx").insertAdjacentHTML("beforeend", `<div class="pw-cover" id="pw-cover">${html}</div>`);
 	} else showView(html);
@@ -8645,22 +8998,35 @@ async function viewEmpForm(name) {
 		<div class="fm"><div class="t"><span class="num">2</span> Address, contact &amp; bank</div><div class="g g3">
 			${ta("current_address", "Current address")}${ta("permanent_address", "Permanent address")}${sel("blood_group", ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"], "Blood group")}
 			${inp("person_to_be_contacted", "Emergency contact name")}${inp("emergency_phone_number", "Emergency phone", "tel")}${inp("relation", "Relation")}
-			${inp("bank_name", "Bank name")}${inp("bank_ac_no", "Bank A/c No.")}${inp("ifsc_code", "IFSC")}${inp("ctc", "CTC (yearly)", "number")}</div></div>
+			${inp("bank_name", "Bank name")}${inp("bank_ac_no", "Bank A/c No.")}${inp("ifsc_code", "IFSC")}${S.hideAmt ? "" : inp("ctc", "CTC (yearly)", "number")}</div></div>
 		<div class="fm"><div class="t"><span class="num">3</span> Login for Lite ERP and SBI Office</div>
 			${L.user ? `<div class="hint">Login: <b>${esc(L.username || L.user)}</b> ${L.enabled ? `<span class="pill green">active</span>` : `<span class="pill red">disabled</span>`}
-				${L.must_change ? `<span class="pill orange">must change password at next login</span>` : ""}</div>` : ""}
+				${L.must_change ? `<span class="pill orange">must change password at next login</span>` : ""}
+				<button class="btn sm" data-act="emp-reset-pw" data-e="${esc(name)}" title="Set the default password again; the person sets a new one at the next login">🔑 Reset password</button></div>` : ""}
 			<label class="chk"><input type="checkbox" id="ef-login" ${L.user ? "checked" : ""}> ${L.user ? "Keep / update the login" : "Give this employee a login"}</label>
 			<div id="ef-login-box" class="${L.user ? "" : "hide"}"><div class="g g4"><label>User id * <input id="ef-uname" value="${esc(L.username || "")}" placeholder="e.g. ravi or sbi045" autocapitalize="off"></label>
-				<label>Password<input disabled value="${L.user ? "unchanged" : "SBI@2026 (first login only)"}"></label>
-				${L.user ? `<label class="chk"><input type="checkbox" id="ef-reset"> Reset password to SBI@2026</label><label class="chk"><input type="checkbox" id="ef-disable"> Disable login</label>` : ""}</div>
+				<label>Password<input disabled value="${L.user ? "unchanged" : esc(d.default_pw || "") + " (first login only)"}"></label>
+				${L.user ? `<label class="chk"><input type="checkbox" id="ef-disable"> Disable login</label>` : ""}</div>
 				<div class="t" style="margin-top:8px">Allowed areas * <span class="muted small">choose at least one</span></div>
 				<div class="opts">${mods.map((m) => `<label class="opt"><input type="checkbox" class="ef-mod" value="${m[0]}" ${m[0] === "attendance" ? "checked disabled" : on.indexOf(m[0]) >= 0 ? "checked" : ""}><b>${m[1]}</b><span>${m[2]}</span></label>`).join("")}</div>
-				<div class="muted small">The person logs in with the user id (not e-mail) and SBI@2026, must set a new password, then logs in again. Lite ERP opens by itself.</div></div></div>
+				<div class="muted small">The person logs in with the user id (not e-mail) and the default password ${esc(d.default_pw || "")}, must set a new password, then logs in again. Lite ERP opens by itself.</div></div></div>
 		<div class="bar"><button class="btn pri big" data-act="emp-save" data-e="${esc(name || "")}">Save employee</button>
 			${name ? `<button class="btn" data-act="letter" data-f="SBI Appointment Order" data-e="${esc(name)}">Appointment order</button>
 			<button class="btn" data-act="letter" data-f="SBI Relieving Order" data-e="${esc(name)}">Relieving order</button>
 			<button class="btn" data-act="emp-month" data-e="${esc(name)}">Month attendance</button>
 			<button class="btn" data-act="open" data-dt="Employee" data-name="${esc(name)}">Full employee form</button>` : ""}</div>`);
+}
+function empResetPw(btn) {
+	const name = btn.dataset.e;
+	frappe.confirm(__("Reset this employee's password to the default? They must set a new password at the next login, and the SBI Office app on their phone asks them to sign in again."), async () => {
+		btn.disabled = true;
+		try {
+			const r = await call("emp_reset_pw", { employee: name });
+			frappe.msgprint({ title: __("Password reset"), indicator: "green", message: `User id: <b>${esc(r.username)}</b><br>Password: <b>${esc(r.password)}</b><br>
+				Site: ${esc(window.location.origin)}<br><br>They log in with the user id (or e-mail) and this password, then set their own password.` });
+			viewEmpForm(name);
+		} catch (e) { btn.disabled = false; }
+	});
 }
 async function empSave(btn) {
 	const name = btn.dataset.e || "";
@@ -10874,7 +11240,7 @@ const HELP = {
 			["Could not punch?", "Use “Attendance request”: forgot to punch, on duty, client / site visit, travel, work from home, phone problem or other. Write where you were. HR approves it."],
 			["Leave", "Use “Leave request”. You see how much leave is left. You can withdraw a request until HR approves it."],
 			["Your details", "“My details” – change phone, address, bank or photo. The change happens only after HR approves."],
-			["Password", "The first login uses SBI@2026. You must set your own password, then log in again with your user id and the new password."]],
+			["Password", "The first login uses the default password HR gives you. You must set your own password, then log in again with your user id and the new password."]],
 		example: "On Monday you went straight to the Velachery site. Open “Attendance request”, choose “Client / Site Visit”, write “Velachery site – slab casting”, and send. When HR approves, Monday counts as present.",
 		words: [["Attendance request", "Asking HR to mark you present for a day you could not punch."], ["Withdraw", "Take back a request before HR answers it."]],
 		links: [["me", "My attendance"], ["punch", "Punch IN / OUT"], ["me-att", "Attendance request"], ["me-leave", "Leave request"]] },
@@ -10888,7 +11254,7 @@ const HELP = {
 			["Check the office list", "The Office staff table shows IN time, OUT time and hours. Red “outside” means they punched away from the office. Click a name to see every punch with photo and map."],
 			["Mark attendance and pay salary", "At month end, choose This salary month and click “Mark staff attendance from punches”. Then click “Run payroll” – the month dates fill in by themselves."],
 			["HR dashboard", "HR → “HR dashboard” shows total employees, present, late, on leave and not punched today. Tap a box to filter, tap a name to see the month with every punch photo and GPS place, leave and requests."],
-			["Add an employee and a login", "HR → “Add / edit employee”: Employee ID No., name, photo and dates. Tick “Give this employee a login”, type a user id (not e-mail) and tick the allowed areas. The password is SBI@2026 for the first login only."],
+			["Add an employee and a login", "HR → “Add / edit employee”: Employee ID No., name, photo and dates. Tick “Give this employee a login”, type a user id (not e-mail) and tick the allowed areas. The default password is for the first login only; “🔑 Reset password” sets it again if someone forgets theirs."],
 			["Approve requests", "HR → “Requests to approve” has three tabs: attendance requests, leave and detail changes. Approve, or write a remark and Reject."],
 			["Letters", "HR → “Appointment order” or “Relieving order”, pick the employee, and print. For a relieving order first set Status = Left and the relieving date."]],
 		example: "Salary month starts on the 26th. On 25 November choose “This salary month” (26 Oct – 25 Nov). Priya has 24 days, 2 of them half days. Click “Mark staff attendance from punches”, then “Run payroll for 26-10-2026 – 25-11-2026”.",
@@ -11211,6 +11577,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "emp-edit") { e.stopPropagation(); viewEmpForm(el.dataset.e); }
 	else if (a === "emp-new") viewEmpForm("");
 	else if (a === "emp-save") empSave(el);
+	else if (a === "pf-find") pfFind();
+	else if (a === "pf-pick") pfFind(el.dataset.n);
+	else if (a === "pf-new") pfNew();
+	else if (a === "pf-go") pfGo();
+	else if (a === "pf-change") { if (S.pf) { S.pf.party = null; q("#pf-res").innerHTML = ""; q("#pf-proj").classList.add("hide"); q("#pf-q").focus(); } }
+	else if (a === "emp-reset-pw") empResetPw(el);
 	else if (a === "req-tab") viewReqs(el.dataset.t);
 	else if (a === "req-do") reqDo(el);
 	else if (a === "pe-pick") { if (S.onEmp) S.onEmp(el.dataset.e); }
@@ -11506,12 +11878,13 @@ function syncTheme() { const lx = q("#lx"); if (lx) lx.classList.toggle("dark", 
 syncTheme();
 try { new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* ignore */ }
 window.addEventListener("resize", fit);
-q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); });
+q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); });
 drawMenu();
 drawPhoneMenu();
 call("init").then((d) => {
 	S.scope = d.scope || "all";
 	S.areas = d.areas || [];
+	S.hideAmt = !!d.hide_amounts;
 	S.me = d.me || null;
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
@@ -11529,6 +11902,7 @@ call("init").then((d) => {
 	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
 	if (PHONE && !LITE_ALL) {
 		try { sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
+		setTimeout(() => { window.location.replace("/sbi_office"); }, 1200);
 		q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
 			<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests, password and the site tools are all there.</p>
 			<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
@@ -12866,13 +13240,25 @@ body.sbo-noscroll .sbo-nav { z-index: 47; }
 .sbo-lab-today li div { flex: 1; min-width: 0; display: grid; }
 .sbo-lab-today li.hint { display: block; line-height: 1.45; }
 .sbo-lab-stage { aspect-ratio: auto; width: min(100%, 520px); height: min(56vh, 125vw); max-height: none; justify-self: center; transition: height .2s ease; }
-.sbo-lab-body.asking .sbo-lab-stage { height: min(30vh, 70vw); }'''
+.sbo-lab-body.asking .sbo-lab-stage { height: min(30vh, 70vw); }
+
+/* ---- settings */
+.sbo-set-row { display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-bottom: 1px solid #f1f2f4; }
+.sbo-set-row > div:first-child { flex: 1; min-width: 0; }
+.sbo-set-row b { font-size: 15px; }
+.sbo-switch { position: relative; width: 50px; height: 28px; flex: none; }
+.sbo-switch input { opacity: 0; width: 0; height: 0; }
+.sbo-switch span { position: absolute; inset: 0; background: #d1d5db; border-radius: 28px; transition: background .2s; cursor: pointer; }
+.sbo-switch span::before { content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: transform .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.sbo-switch input:checked + span { background: #15803d; }
+.sbo-switch input:checked + span::before { transform: translateX(22px); }
+#sbo-set .sbo-btn.pri { width: 100%; justify-content: center; margin: 4px 0 6px; }'''
 OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). Punch IN / OUT with GPS + selfie, reminders before office time.
 (function () {
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.5", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.6", WEB_DATE = "18-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -13193,7 +13579,9 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 	}
 	// short alarm tone, played when a reminder comes while the app is open
+	function soundOn() { try { return localStorage.getItem("sbo-sound") !== "off"; } catch (e) { return true; } }
 	function chime() {
+		if (!soundOn()) return;
 		try {
 			const AC = window.AudioContext || window.webkitAudioContext;
 			if (!AC) return;
@@ -13313,7 +13701,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
 			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
 				${d.lite_ok ? `<a href="/desk/lite-erp">Open Lite ERP ›</a>` : ""}<a data-a="me" data-k="leave">Apply leave</a><a data-a="me" data-k="att">Attendance request</a><a data-a="me" data-k="list">My leave &amp; requests</a>
-				<a data-a="pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
+				<a data-a="pw">Change password</a><a data-a="settings">Settings</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
@@ -14690,6 +15078,33 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		}
 		return out;
 	}
+	// Settings: sound on / off, and the phone's notification and location status
+	function settings() {
+		const old = $("#sbo-set");
+		if (old) old.remove();
+		let n = null, lp = null, lo = null;
+		if (NATIVE && typeof NATIVE.notifEnabled === "function") { try { n = NATIVE.notifEnabled(); lp = NATIVE.locPerm(); lo = NATIVE.locOn(); } catch (e) { /* ignore */ } }
+		else if ("Notification" in window) n = Notification.permission === "granted";
+		const st = (v) => v === null ? `<span class="sbo-pill n">–</span>` : v ? `<span class="sbo-pill g">On</span>` : `<span class="sbo-pill r">Off</span>`;
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-set";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Settings</b><button data-a="set-close" aria-label="Close">✕</button></div>
+			<div class="sbo-set-row"><div><b>Notification sound</b><div class="sbo-mut">One short ding when a reminder or alert comes. Vibration stays on.</div></div>
+				<label class="sbo-switch"><input type="checkbox" id="set-sound" ${soundOn() ? "checked" : ""}><span></span></label></div>
+			${NATIVE ? `<div class="sbo-mut" style="margin:-4px 0 8px">When SBI Office is closed, Android plays its own alert sound. To switch that off too: <a data-a="set-notif">Phone sound settings ›</a></div>` : ""}
+			<div class="sbo-set-row"><div><b>Notifications</b><div class="sbo-mut">Needed for punch reminders and alerts.</div></div>${st(n)}</div>
+			${n === false ? `<button class="sbo-btn pri" data-a="${NATIVE ? "set-notif" : "ask-notif-web"}">Turn on notifications</button>` : ""}
+			<div class="sbo-set-row"><div><b>Location (GPS)</b><div class="sbo-mut">Needed to punch IN / OUT.</div></div>${st(lp === null ? (S.gpsErr ? false : (S.pos ? true : null)) : (lp && lo))}</div>
+			${lp === false ? `<button class="sbo-btn pri" data-a="ask-perm">Allow location</button>` : lo === false ? `<button class="sbo-btn pri" data-a="set-loc">Turn on GPS</button>` : ""}
+			<div class="sbo-set-row"><div><b>Test</b><div class="sbo-mut">Play the sound and vibrate once.</div></div><button class="sbo-btn" data-a="set-test">Test</button></div></div>`;
+		document.body.appendChild(ov);
+		ov.querySelector("#set-sound").addEventListener("change", (e) => {
+			try { localStorage.setItem("sbo-sound", e.target.checked ? "on" : "off"); } catch (x) { /* ignore */ }
+			toast(e.target.checked ? "Sound on" : "Sound off – only vibration", "ok");
+			if (e.target.checked) chime();
+		});
+	}
 	// About: which app is installed, which version of the screens is running, is it the latest
 	function about() {
 		const d = S.d || {};
@@ -14849,6 +15264,25 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			if (btn.dataset.f === "1") { load(); } else { deviceRegister(); }
 		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
 	}
+	function webCheck() {
+		const PH = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+		if (!PH) return;
+		const list = [];
+		const canNotif = "Notification" in window && !(IOS && !STANDALONE);
+		if (canNotif && Notification.permission !== "granted") {
+			list.push(Notification.permission === "denied"
+				? { k: "notif", t: "Notifications are blocked", d: "Open the browser's site settings for this page → Notifications → Allow, then come back.", b: "", a: "" }
+				: { k: "notif", t: "Notifications are off", d: "Punch reminders and alerts need notifications.", b: "Turn on notifications", a: "ask-notif-web" });
+		}
+		if (S.gpsErr && /blocked|denied|not allowed/i.test(S.gpsErr)) list.push({ k: "locp", t: "Location is blocked", d: "Allow location for this site (browser site settings → Location → Allow), then come back.", b: "", a: "" });
+		let ov = $("#sbo-check");
+		if (!list.length) { if (ov) { ov.remove(); document.body.classList.remove("sbo-noscroll"); } return; }
+		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-check"; ov.className = "sbo-check"; document.body.appendChild(ov); }
+		ov.innerHTML = `<div class="sbo-card"><h3>Before you start</h3>
+			${list.map((x) => `<div class="sbo-chk"><b>⚠️ ${esc(x.t)}</b><div class="sbo-mut">${esc(x.d)}</div>${x.a ? `<button class="sbo-btn pri" data-a="${x.a}">${esc(x.b)}</button>` : ""}</div>`).join("")}
+			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-again">Check again</button></div></div>`;
+		document.body.classList.add("sbo-noscroll");
+	}
 	// the update screen: covers the whole app until the new version is installed (no "Later")
 	function updateWall() {
 		let ov = $("#sbo-upd");
@@ -14864,7 +15298,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		document.body.classList.add("sbo-noscroll");
 	}
 	function appCheck() {
-		if (!NATIVE) return;
+		if (!NATIVE) { webCheck(); return; }
 		if (NEED_UPDATE) {
 			let last = 0;
 			try { last = Number(localStorage.getItem("sbo-upd-note") || 0); } catch (e) { /* ignore */ }
@@ -14878,14 +15312,16 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			updateWall();
 			return;
 		}
-		const list = appIssues().filter((x) => !(S.later || {})[x.k]);
+		const list = appIssues();
 		let ov = $("#sbo-check");
-		if (!list.length) { if (ov) { ov.remove(); toast("All set: notifications and GPS are on.", "ok"); } return; }
+		if (!list.length) { if (ov) { ov.remove(); document.body.classList.remove("sbo-noscroll"); toast("All set: notifications and GPS are on.", "ok"); } return; }
 		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-check"; ov.className = "sbo-check"; document.body.appendChild(ov); }
 		ov.innerHTML = `<div class="sbo-card"><h3>Before you start</h3>
 			${list.map((x) => `<div class="sbo-chk ${x.k === "upd" ? "upd" : ""}"><b>${x.k === "upd" ? "📲" : "⚠️"} ${esc(x.t)}</b><div class="sbo-mut">${esc(x.d)}</div>
 				${x.a === "dlapk" ? `<a class="sbo-btn pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">${esc(x.b)}</a>` : x.a ? `<button class="sbo-btn pri" data-a="${x.a}">${esc(x.b)}</button>` : ""}</div>`).join("")}
-			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-later">Later</button></div></div>`;
+			<div class="sbo-mut" style="margin-top:6px">SBI Office needs both to work. After turning them on, come back here.</div>
+			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-again">I have turned them on – check again</button></div></div>`;
+		document.body.classList.add("sbo-noscroll");
 	}
 	async function load() {
 		appCheck();
@@ -15032,6 +15468,11 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			// asked before and "don't ask again": no dialog comes, so open the app's settings page
 			setTimeout(() => { try { if (!NATIVE.locPerm()) NATIVE.openSettings("app"); } catch (e) { /* ignore */ } }, 2500);
 		}
+		else if (a === "settings") settings();
+		else if (a === "set-close") { const o = $("#sbo-set"); if (o) o.remove(); }
+		else if (a === "set-test") { chime(); try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (x) { /* ignore */ } }
+		else if (a === "ask-notif-web") { if ("Notification" in window) Notification.requestPermission().then(() => { appCheck(); const o = $("#sbo-set"); if (o) settings(); }); }
+		else if (a === "chk-again") appCheck();
 		else if (a === "chk-later") { S.later = {}; appIssues().forEach((x) => { S.later[x.k] = 1; }); const ov = $("#sbo-check"); if (ov) ov.remove(); }
 		else if (a === "me") meOpen(el.dataset.k);
 		else if (a === "me-tab") { S.me.tab = el.dataset.k; meDraw(); }

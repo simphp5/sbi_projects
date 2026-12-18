@@ -6,7 +6,8 @@ user = frappe.session.user
 act = fd.get("action") or "init"
 sql = frappe.db.sql
 
-allowed = ("System Manager", "Accounts Manager", "Accounts User", "Business Owner")
+# only Administrator and the owner (Business Owner role) see every menu and every amount
+allowed = ("Business Owner",)
 hr_roles = ("HR Manager", "HR User")
 ROLE_AREAS = {"HR Manager": ["hr", "requests"], "HR User": ["hr", "requests"], "Sales User": ["sales", "crm"], "Sales Manager": ["sales", "crm"],
     "SBI CRM": ["crm"], "Purchase User": ["purchase"], "Purchase Manager": ["purchase"], "Projects User": ["projects", "site"], "Projects Manager": ["projects", "site"]}
@@ -23,8 +24,6 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
     for ar in ROLE_AREAS.get(r[0], []):
         if ar not in AREAS:
             AREAS.append(ar)
-if "SBI CRM" in MY_ROLES and "Sales Manager" not in MY_ROLES and "sales" in AREAS:
-    AREAS.remove("sales")  # CRM-only login: Sales User gives the rights, but Lite ERP shows only the CRM menu
 if ok:
     AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
 # the admin's test employee: seen only by Administrator, never counted for anyone else
@@ -34,17 +33,30 @@ NO_TEST_E = " and ifnull(e.sbi_test_employee, 0)=0" if NO_TEST else ""
 NO_TEST_EMP = " and employee not in (select name from `tabEmployee` where sbi_test_employee=1)" if NO_TEST else ""
 ME = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"},
     ["name", "employee_name", "company", "image", "designation", "department"], as_dict=1) if user != "Guest" else None
+STAFF_AREAS = ["projects", "crm", "sales", "purchase", "site"]
+STAFF_ROLES = ["Employee", "SBI Staff", "Sales User", "Purchase User", "Projects User", "Stock User", "Accounts User"]
+if not ok and (ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES):
+    for ar in STAFF_AREAS:
+        if ar not in AREAS:
+            AREAS.append(ar)
 if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
     AREAS.append("me")
+# amounts: hidden for everyone except Administrator and the owner (a figure in a document the user made stays visible to that user)
+HIDE_AMT = not ok
+# Administrator can look at the screens the way staff see them (amounts hidden): Lite ERP opened with ?staff_view=1
+if user == "Administrator" and fd.get("preview_staff") in ("1", 1):
+    HIDE_AMT = True
+if HIDE_AMT and act in ("ms_save", "ms_set_save", "ms_set_delete", "boq_save"):
+    frappe.throw("Only the owner or Administrator can change milestone / BOQ amounts.")
 if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr_login_suggest", "hr_bulk_login", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -57,7 +69,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -100,6 +112,7 @@ if act == "init":
     out["logo"] = frappe.db.get_single_value("Navbar Settings", "app_logo") or ""
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
+    out["hide_amounts"] = 1 if HIDE_AMT else 0
     out["me"] = ME
     out["must_change"] = 1 if (frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password")) else 0
     # open the punch page by itself around office start / end time (30 minutes before or after)
@@ -1705,6 +1718,51 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+if act == "party_find":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    nmf = "customer_name" if PDT == "Customer" else "supplier_name"
+    qq = (fd.get("q") or "").strip()
+    pick = fd.get("party") or ""
+    has_g = frappe.get_meta(PDT).has_field("gstin")
+    gcol = "ifnull(gstin, '')" if has_g else "''"
+    rows = []
+    if pick:
+        rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where name=%s", pick, as_dict=1)
+    elif qq:
+        qg = qq.upper().replace(" ", "")
+        if has_g and len(qg) == 15:
+            rows = sql("select name, " + nmf + " pname, gstin from `tab" + PDT + "` where disabled=0 and upper(gstin)=%s", qg, as_dict=1)
+            if not rows:
+                rows = sql("""select a.link_name name, p.""" + nmf + """ pname, ad.gstin from `tabAddress` ad
+                    join `tabDynamic Link` a on a.parent = ad.name and a.parenttype = 'Address' and a.link_doctype = %s
+                    join `tab""" + PDT + """` p on p.name = a.link_name where upper(ifnull(ad.gstin, ''))=%s limit 5""", (PDT, qg), as_dict=1)
+        if not rows:
+            lk = "%" + qq + "%"
+            rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where disabled=0 and (name like %s or " + nmf + " like %s" +
+                (" or gstin like %s" if has_g else "") + ") order by modified desc limit 12", (lk, lk, lk) if has_g else (lk, lk), as_dict=1)
+    out = {"kind": KIND, "doctype": PDT, "rows": rows, "projects": []}
+    if len(rows) == 1 or pick:
+        pn = rows[0].name if rows else pick
+        if PDT == "Customer":
+            prj = sql("""select name, project_name, status, company, modified from `tabProject` where customer=%s
+                union select p.name, p.project_name, p.status, p.company, p.modified from `tabProject` p join `tabSales Order` so on so.project = p.name
+                where so.customer=%s and so.docstatus < 2""", (pn, pn), as_dict=1)
+        else:
+            prj = sql("""select p.name, p.project_name, p.status, p.company, max(x.creation) modified from `tabProject` p join (
+                select poi.project, po.creation from `tabPurchase Order Item` poi join `tabPurchase Order` po on po.name = poi.parent where po.supplier=%s and po.docstatus < 2
+                union all select pi.project, pi.creation from `tabPurchase Invoice` pi where pi.supplier=%s and pi.docstatus < 2) x on x.project = p.name
+                group by p.name, p.project_name, p.status, p.company""", (pn, pn), as_dict=1)
+        seen = []
+        keep = []
+        prj = sorted(sorted(prj, key=lambda x: str(x.modified or ""), reverse=True), key=lambda x: 0 if x.status == "Open" else 1)
+        for r in prj:
+            if r.name in seen:
+                continue
+            seen.append(r.name)
+            keep.append({"name": r.name, "project_name": r.project_name, "status": r.status, "company": r.company})
+        out["projects"] = keep
+    done = True
+
 if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     pco = fd.get("company") or company
@@ -2992,7 +3050,7 @@ if act == "project_create":
         "sbi_consignee_address": made.get("consignee") or None, "sbi_site_address_name": made.get("site") or None,
         "sbi_site_address": site_txt or None, "sbi_site_gps_link": (data.get("gps_link") or "").strip() or None,
         "sbi_site_latitude": data.get("lat") or None, "sbi_site_longitude": data.get("lng") or None,
-        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or None, "sbi_site_incharge": data.get("incharge") or None,
+        "sbi_contract_value": frappe.utils.flt(data.get("contract")) or (frappe.utils.flt(frappe.db.get_value("Sales Order", data.get("sales_order"), "rounded_total") or frappe.db.get_value("Sales Order", data.get("sales_order"), "grand_total")) if data.get("sales_order") and frappe.db.exists("Sales Order", data.get("sales_order")) else 0) or None, "sbi_site_incharge": data.get("incharge") or None,
         "sbi_lead": data.get("lead") or None, "sbi_project_template": data.get("template") or None}
     for k in sets:
         if sets[k] is not None and p.meta.has_field(k):
@@ -3089,7 +3147,7 @@ if act == "nonms_bill":
     done = True
 
 # ================================================================== files attached to a document (customer PO, quotation, drawings, other)
-FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"]
+FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"]
 if act in ("doc_files", "doc_file_cat", "doc_file_del"):
     fdt = fd.get("doctype") or ""
     fnm = fd.get("name") or ""
@@ -3559,7 +3617,7 @@ if act == "tally_list":
     done = True
 
 # ================================================================== STAFF (my attendance, my requests, my details) + HR employees / approvals
-DEFAULT_PW = "SBI@2026"
+DEFAULT_PW = "Sbi@123"
 MOD_ROLES = {"hr": ["HR User"], "sales": ["Sales User"], "crm": ["SBI CRM", "Sales User"], "purchase": ["Purchase User"], "projects": ["Projects User"],
     "accounts": ["Accounts User"], "attendance": []}
 # staff with no login: suggest a user id each, then give them an "Attendance only" login (SBI Office punch app) in one go
@@ -3641,7 +3699,7 @@ if act == "hr_bulk_login":
                 frappe.throw("Login " + lu + " already belongs to employee " + other + ".")
             uu = frappe.get_doc("User", lu)
             have = [x.role for x in uu.get("roles") or []]
-            add = [rl for rl in ["Employee", "SBI Staff"] if rl not in have and frappe.db.exists("Role", rl)]
+            add = [rl for rl in STAFF_ROLES if rl not in have and frappe.db.exists("Role", rl)]
             if add:
                 for rl in add:
                     uu.append("roles", {"role": rl})
@@ -3667,7 +3725,7 @@ if act == "hr_bulk_login":
         u.new_password = DEFAULT_PW
         if u.meta.has_field("sbi_must_change_password"):
             u.sbi_must_change_password = 1
-        for rl in ["Employee", "SBI Staff"]:
+        for rl in STAFF_ROLES:
             if frappe.db.exists("Role", rl):
                 u.append("roles", {"role": rl})
         u.flags.ignore_password_policy = True
@@ -4003,6 +4061,42 @@ if act == "emp_list":
         "change": frappe.db.count(CR_DT, {"status": "Pending"}) if frappe.db.exists("DocType", CR_DT) else 0}
     done = True
 
+# HR: reset a staff login to the default password; the person must set a new one at the next login
+if act == "emp_reset_pw":
+    en = fd.get("employee") or ""
+    uid = frappe.db.get_value("Employee", en, "user_id") if en else ""
+    if not uid or not frappe.db.exists("User", uid):
+        frappe.throw("This employee has no login yet. Give a login first (Login section, then Save employee).")
+    if uid in ("Administrator", "Guest"):
+        frappe.throw("This login cannot be reset here.")
+    if "Business Owner" in [x[0] for x in sql("select role from `tabHas Role` where parenttype='User' and parent=%s", uid)] and not ok:
+        frappe.throw("Only Administrator can reset the owner's password.")
+    u = frappe.get_doc("User", uid)
+    u.enabled = 1
+    u.new_password = DEFAULT_PW
+    if u.meta.has_field("sbi_must_change_password"):
+        u.sbi_must_change_password = 1
+    if not u.username:
+        base = "".join([ch for ch in (u.first_name or "staff").lower() if ch.isalnum()]) or "staff"
+        un = base
+        k = 1
+        while frappe.db.get_value("User", {"username": un, "name": ["!=", u.name]}, "name"):
+            k = k + 1
+            un = base + str(k)
+        u.username = un
+    have = [x.role for x in u.get("roles") or []]
+    for rl in STAFF_ROLES:
+        if rl not in have and frappe.db.exists("Role", rl):
+            u.append("roles", {"role": rl})
+    if frappe.db.exists("Workspace", "Lite ERP") and u.meta.has_field("default_workspace"):
+        u.default_workspace = "Lite ERP"
+    u.flags.ignore_password_policy = True
+    u.flags.ignore_permissions = True
+    u.save(ignore_permissions=True)
+    u.add_comment("Info", "Password reset to the default by " + user + " (Lite ERP HR)")
+    out = {"user": u.name, "username": u.username, "password": DEFAULT_PW}
+    done = True
+
 if act == "emp_get":
     en = fd.get("employee") or ""
     flds = []
@@ -4016,6 +4110,7 @@ if act == "emp_get":
     out["departments"] = frappe.get_all("Department", pluck="name", order_by="name asc", limit_page_length=500)
     out["genders"] = frappe.get_all("Gender", pluck="name")
     out["login"] = {}
+    out["default_pw"] = DEFAULT_PW
     if en and out["employee"] and out["employee"].user_id:
         uid = out["employee"].user_id
         roles = [r[0] for r in sql("select role from `tabHas Role` where parenttype='User' and parent=%s", uid)]
@@ -4052,6 +4147,8 @@ if act == "emp_save":
         emp.status = "Active"
     for k in HR_FIELDS:
         if k == "status" and not v.get(k):
+            continue
+        if k == "ctc" and HIDE_AMT:
             continue
         if k in v and EMETA.has_field(k):
             emp.set(k, v.get(k) if v.get(k) not in ("",) else None)
@@ -4105,7 +4202,9 @@ if act == "emp_save":
             u.new_password = DEFAULT_PW
             if u.meta.has_field("sbi_must_change_password"):
                 u.sbi_must_change_password = 1
-        want = ["Employee", "SBI Staff"]
+        want = []
+        for rl in STAFF_ROLES:
+            want.append(rl)
         for m in mods:
             for rl in MOD_ROLES.get(m, []):
                 if rl not in want:
@@ -4455,6 +4554,8 @@ if act == "crm_board":
     for o in out["orders"]:
         ov = ov + frappe.utils.flt(o.grand_total)
     out["totals"] = {"opps": pv, "quotes": qv, "orders": ov}
+    if HIDE_AMT:
+        out["totals"] = {"opps": None, "quotes": None, "orders": None}
     out["has_project_link"] = 1 if (has_lp and has_op and has_qp) else 0
     if cproj:
         out["project"] = frappe.db.get_value("Project", cproj, ["name", "project_name", "customer", "company"], as_dict=1)
@@ -4463,5 +4564,51 @@ if act == "crm_board":
 
 if not done:
     frappe.throw("Unknown action: " + str(act))
+
+MASK_WORDS = ["amount", "amt", "total", "value", "rate", "balance", "paid", "outstanding", "price", "budget", "cost", "spent", "billed", "due",
+    "receivable", "payable", "received", "receive", "cash", "income", "expense", "revenue", "profit", "ctc", "salary", "advance", "invoiced",
+    "debit", "credit", "opening", "closing", "tax", "gst", "cess", "net", "gross", "fund", "wallet", "pay", "sales", "purchase", "turnover",
+    "margin", "collect", "bank", "contract", "money"]
+MASK_SKIP = ["per_", "percent", "pct", "qty", "count", "sqft", "_days", "days_", "leave", "idx", "docstatus", "lat", "lng", "distance", "width",
+    "length", "height", "area_", "weight", "score", "sl_no", "hour", "minute", "_no", "number", "is_", "has_", "seq", "year", "month"]
+MASK_KEEP_ACTS = ["init", "me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password", "emp_month",
+    "hr_mark_att", "hr_office", "hr_site", "req_list", "req_action", "hr_settings_save", "hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "party_find"]
+
+def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
+    todo = [root]
+    while todo:
+        o = todo.pop()
+        if isinstance(o, dict):
+            if o.get("owner") == me:
+                continue
+            for k in list(o.keys()):
+                v = o[k]
+                if isinstance(v, dict) or isinstance(v, list):
+                    todo.append(v)
+                    continue
+                if isinstance(v, bool) or not (isinstance(v, int) or isinstance(v, float)):
+                    continue
+                kl = str(k).lower()
+                bad = False
+                for w in skip:
+                    if w in kl:
+                        bad = True
+                        break
+                if bad:
+                    continue
+                for w in words:
+                    if w in kl:
+                        o[k] = None
+                        break
+        elif isinstance(o, list):
+            for v in o:
+                if isinstance(v, dict) or isinstance(v, list):
+                    todo.append(v)
+    return root
+
+if HIDE_AMT and act not in MASK_KEEP_ACTS:
+    out = mask_amounts(out)
+    if isinstance(out, dict):
+        out["hide_amounts"] = 1
 
 frappe.response["message"] = out

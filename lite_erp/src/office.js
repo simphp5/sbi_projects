@@ -3,7 +3,7 @@
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.5", WEB_DATE = "17-12-2026";
+	const WEB_VER = "2.6", WEB_DATE = "18-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -324,7 +324,9 @@
 		}
 	}
 	// short alarm tone, played when a reminder comes while the app is open
+	function soundOn() { try { return localStorage.getItem("sbo-sound") !== "off"; } catch (e) { return true; } }
 	function chime() {
+		if (!soundOn()) return;
 		try {
 			const AC = window.AudioContext || window.webkitAudioContext;
 			if (!AC) return;
@@ -444,7 +446,7 @@
 			<button class="sbo-menu-b" data-a="menu" aria-label="Menu">⋮</button></div>
 			<div class="sbo-menu hide" id="sbo-menu"><div class="sbo-menu-u"><b>${esc((d.employee || {}).employee_name || d.user || "")}</b><span>${esc(d.user || "")}</span></div>
 				${d.lite_ok ? `<a href="/desk/lite-erp">Open Lite ERP ›</a>` : ""}<a data-a="me" data-k="leave">Apply leave</a><a data-a="me" data-k="att">Attendance request</a><a data-a="me" data-k="list">My leave &amp; requests</a>
-				<a data-a="pw">Change password</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
+				<a data-a="pw">Change password</a><a data-a="settings">Settings</a><a data-a="about">About SBI Office</a><a data-a="logout" class="r">Log out</a></div>
 			<div class="sbo-wrap">${inner}<div class="sbo-ver" data-a="about">SBI Office ${NATIVE ? "app " + esc(APP_VER) + " · " : ""}version ${WEB_VER} · ${WEB_DATE}</div></div>
 			<nav class="sbo-nav">${tabs.map((t) => `<a data-a="tab" data-t="${t[0]}" class="${S.tab === t[0] ? "on" : ""}">${t[2]}${t[1]}</a>`).join("")}</nav>`;
 	}
@@ -1821,6 +1823,33 @@
 		}
 		return out;
 	}
+	// Settings: sound on / off, and the phone's notification and location status
+	function settings() {
+		const old = $("#sbo-set");
+		if (old) old.remove();
+		let n = null, lp = null, lo = null;
+		if (NATIVE && typeof NATIVE.notifEnabled === "function") { try { n = NATIVE.notifEnabled(); lp = NATIVE.locPerm(); lo = NATIVE.locOn(); } catch (e) { /* ignore */ } }
+		else if ("Notification" in window) n = Notification.permission === "granted";
+		const st = (v) => v === null ? `<span class="sbo-pill n">–</span>` : v ? `<span class="sbo-pill g">On</span>` : `<span class="sbo-pill r">Off</span>`;
+		const ov = document.createElement("div");
+		ov.className = "sbo-sheet";
+		ov.id = "sbo-set";
+		ov.innerHTML = `<div class="sbo-sheet-in"><div class="sbo-sheet-h"><b>Settings</b><button data-a="set-close" aria-label="Close">✕</button></div>
+			<div class="sbo-set-row"><div><b>Notification sound</b><div class="sbo-mut">One short ding when a reminder or alert comes. Vibration stays on.</div></div>
+				<label class="sbo-switch"><input type="checkbox" id="set-sound" ${soundOn() ? "checked" : ""}><span></span></label></div>
+			${NATIVE ? `<div class="sbo-mut" style="margin:-4px 0 8px">When SBI Office is closed, Android plays its own alert sound. To switch that off too: <a data-a="set-notif">Phone sound settings ›</a></div>` : ""}
+			<div class="sbo-set-row"><div><b>Notifications</b><div class="sbo-mut">Needed for punch reminders and alerts.</div></div>${st(n)}</div>
+			${n === false ? `<button class="sbo-btn pri" data-a="${NATIVE ? "set-notif" : "ask-notif-web"}">Turn on notifications</button>` : ""}
+			<div class="sbo-set-row"><div><b>Location (GPS)</b><div class="sbo-mut">Needed to punch IN / OUT.</div></div>${st(lp === null ? (S.gpsErr ? false : (S.pos ? true : null)) : (lp && lo))}</div>
+			${lp === false ? `<button class="sbo-btn pri" data-a="ask-perm">Allow location</button>` : lo === false ? `<button class="sbo-btn pri" data-a="set-loc">Turn on GPS</button>` : ""}
+			<div class="sbo-set-row"><div><b>Test</b><div class="sbo-mut">Play the sound and vibrate once.</div></div><button class="sbo-btn" data-a="set-test">Test</button></div></div>`;
+		document.body.appendChild(ov);
+		ov.querySelector("#set-sound").addEventListener("change", (e) => {
+			try { localStorage.setItem("sbo-sound", e.target.checked ? "on" : "off"); } catch (x) { /* ignore */ }
+			toast(e.target.checked ? "Sound on" : "Sound off – only vibration", "ok");
+			if (e.target.checked) chime();
+		});
+	}
 	// About: which app is installed, which version of the screens is running, is it the latest
 	function about() {
 		const d = S.d || {};
@@ -1980,6 +2009,25 @@
 			if (btn.dataset.f === "1") { load(); } else { deviceRegister(); }
 		} catch (e) { btn.disabled = false; toast(e.message, "warn"); }
 	}
+	function webCheck() {
+		const PH = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+		if (!PH) return;
+		const list = [];
+		const canNotif = "Notification" in window && !(IOS && !STANDALONE);
+		if (canNotif && Notification.permission !== "granted") {
+			list.push(Notification.permission === "denied"
+				? { k: "notif", t: "Notifications are blocked", d: "Open the browser's site settings for this page → Notifications → Allow, then come back.", b: "", a: "" }
+				: { k: "notif", t: "Notifications are off", d: "Punch reminders and alerts need notifications.", b: "Turn on notifications", a: "ask-notif-web" });
+		}
+		if (S.gpsErr && /blocked|denied|not allowed/i.test(S.gpsErr)) list.push({ k: "locp", t: "Location is blocked", d: "Allow location for this site (browser site settings → Location → Allow), then come back.", b: "", a: "" });
+		let ov = $("#sbo-check");
+		if (!list.length) { if (ov) { ov.remove(); document.body.classList.remove("sbo-noscroll"); } return; }
+		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-check"; ov.className = "sbo-check"; document.body.appendChild(ov); }
+		ov.innerHTML = `<div class="sbo-card"><h3>Before you start</h3>
+			${list.map((x) => `<div class="sbo-chk"><b>⚠️ ${esc(x.t)}</b><div class="sbo-mut">${esc(x.d)}</div>${x.a ? `<button class="sbo-btn pri" data-a="${x.a}">${esc(x.b)}</button>` : ""}</div>`).join("")}
+			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-again">Check again</button></div></div>`;
+		document.body.classList.add("sbo-noscroll");
+	}
 	// the update screen: covers the whole app until the new version is installed (no "Later")
 	function updateWall() {
 		let ov = $("#sbo-upd");
@@ -1995,7 +2043,7 @@
 		document.body.classList.add("sbo-noscroll");
 	}
 	function appCheck() {
-		if (!NATIVE) return;
+		if (!NATIVE) { webCheck(); return; }
 		if (NEED_UPDATE) {
 			let last = 0;
 			try { last = Number(localStorage.getItem("sbo-upd-note") || 0); } catch (e) { /* ignore */ }
@@ -2009,14 +2057,16 @@
 			updateWall();
 			return;
 		}
-		const list = appIssues().filter((x) => !(S.later || {})[x.k]);
+		const list = appIssues();
 		let ov = $("#sbo-check");
-		if (!list.length) { if (ov) { ov.remove(); toast("All set: notifications and GPS are on.", "ok"); } return; }
+		if (!list.length) { if (ov) { ov.remove(); document.body.classList.remove("sbo-noscroll"); toast("All set: notifications and GPS are on.", "ok"); } return; }
 		if (!ov) { ov = document.createElement("div"); ov.id = "sbo-check"; ov.className = "sbo-check"; document.body.appendChild(ov); }
 		ov.innerHTML = `<div class="sbo-card"><h3>Before you start</h3>
 			${list.map((x) => `<div class="sbo-chk ${x.k === "upd" ? "upd" : ""}"><b>${x.k === "upd" ? "📲" : "⚠️"} ${esc(x.t)}</b><div class="sbo-mut">${esc(x.d)}</div>
 				${x.a === "dlapk" ? `<a class="sbo-btn pri" href="${APK_EXT}" target="_blank" rel="noopener" data-a="dlapk">${esc(x.b)}</a>` : x.a ? `<button class="sbo-btn pri" data-a="${x.a}">${esc(x.b)}</button>` : ""}</div>`).join("")}
-			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-later">Later</button></div></div>`;
+			<div class="sbo-mut" style="margin-top:6px">SBI Office needs both to work. After turning them on, come back here.</div>
+			<div class="sbo-row" style="justify-content:flex-end"><button class="sbo-btn" data-a="chk-again">I have turned them on – check again</button></div></div>`;
+		document.body.classList.add("sbo-noscroll");
 	}
 	async function load() {
 		appCheck();
@@ -2163,6 +2213,11 @@
 			// asked before and "don't ask again": no dialog comes, so open the app's settings page
 			setTimeout(() => { try { if (!NATIVE.locPerm()) NATIVE.openSettings("app"); } catch (e) { /* ignore */ } }, 2500);
 		}
+		else if (a === "settings") settings();
+		else if (a === "set-close") { const o = $("#sbo-set"); if (o) o.remove(); }
+		else if (a === "set-test") { chime(); try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 400]); } catch (x) { /* ignore */ } }
+		else if (a === "ask-notif-web") { if ("Notification" in window) Notification.requestPermission().then(() => { appCheck(); const o = $("#sbo-set"); if (o) settings(); }); }
+		else if (a === "chk-again") appCheck();
 		else if (a === "chk-later") { S.later = {}; appIssues().forEach((x) => { S.later[x.k] = 1; }); const ov = $("#sbo-check"); if (ov) ov.remove(); }
 		else if (a === "me") meOpen(el.dataset.k);
 		else if (a === "me-tab") { S.me.tab = el.dataset.k; meDraw(); }

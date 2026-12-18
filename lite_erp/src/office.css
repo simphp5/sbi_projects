@@ -380,3 +380,15 @@ body.sbo-noscroll .sbo-nav { z-index: 47; }
 .sbo-lab-today li.hint { display: block; line-height: 1.45; }
 .sbo-lab-stage { aspect-ratio: auto; width: min(100%, 520px); height: min(56vh, 125vw); max-height: none; justify-self: center; transition: height .2s ease; }
 .sbo-lab-body.asking .sbo-lab-stage { height: min(30vh, 70vw); }
+
+/* ---- settings */
+.sbo-set-row { display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-bottom: 1px solid #f1f2f4; }
+.sbo-set-row > div:first-child { flex: 1; min-width: 0; }
+.sbo-set-row b { font-size: 15px; }
+.sbo-switch { position: relative; width: 50px; height: 28px; flex: none; }
+.sbo-switch input { opacity: 0; width: 0; height: 0; }
+.sbo-switch span { position: absolute; inset: 0; background: #d1d5db; border-radius: 28px; transition: background .2s; cursor: pointer; }
+.sbo-switch span::before { content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: transform .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.sbo-switch input:checked + span { background: #15803d; }
+.sbo-switch input:checked + span::before { transform: translateX(22px); }
+#sbo-set .sbo-btn.pri { width: 100%; justify-content: center; margin: 4px 0 6px; }

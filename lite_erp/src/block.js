@@ -19,6 +19,8 @@ const BASE = window.location.pathname.indexOf("/app") === 0 ? "/app" : "/desk";
 // ------------------------------------------------------------------ helpers
 const esc = (v) => frappe.utils.escape_html(v === null || v === undefined ? "" : String(v));
 const money = (v) => {
+	// amounts are hidden for everyone except Administrator and the owner: the server sends none, so show a dash
+	if (typeof S !== "undefined" && S.hideAmt && (v === null || v === undefined || !Number(v))) return "—";
 	const n = Number(v || 0);
 	return (n < 0 ? "-" : "") + "₹ " + Math.abs(Math.round(n)).toLocaleString("en-IN");
 };
@@ -29,8 +31,11 @@ const num = (v) => {
 const dt = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
 const slug = (doctype) => doctype.toLowerCase().replace(/ /g, "-");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Administrator: ?staff_view=1 shows Lite ERP the way staff see it (amounts hidden) until the tab is closed
+try { if (/[?&]staff_view=1/.test(window.location.search)) sessionStorage.setItem("sbi_lite_staff_view", "1"); if (/[?&]staff_view=0/.test(window.location.search)) sessionStorage.removeItem("sbi_lite_staff_view"); } catch (e) { /* ignore */ }
+const STAFF_VIEW = (() => { try { return sessionStorage.getItem("sbi_lite_staff_view") === "1"; } catch (e) { return false; } })();
 const call = (action, args) =>
-	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company, fy: S.fy || "", fy_from: (S.fyr || [])[0] || "", fy_to: (S.fyr || [])[1] || "" }, args || {}) })
+	frappe.call({ method: API, args: Object.assign({ action: action, company: S.company, fy: S.fy || "", fy_from: (S.fyr || [])[0] || "", fy_to: (S.fyr || [])[1] || "" }, STAFF_VIEW ? { preview_staff: 1 } : {}, args || {}) })
 		.then((r) => (r && r.message) || {});
 const statusPill = (s, docstatus) => {
 	if (docstatus === 0) return `<span class="pill orange">Draft</span>`;
@@ -353,6 +358,108 @@ function frameCrumbs() {
 	fix();
 }
 
+// amounts inside the embedded desk (forms, lists, reports): hidden for everyone except Administrator and the owner,
+// unless the document was made by this user (a new document, or one they created)
+function frameAmounts() {
+	if (!S.hideAmt) return;
+	let w;
+	try { w = q("#frame").contentWindow; } catch (e) { return; }
+	if (!w || !w.frappe || !w.frappe.form || !w.frappe.form.formatters || w.__lx_amt) return;
+	w.__lx_amt = true;
+	const me = frappe.session.user;
+	const own = (doc) => {
+		try {
+			if (!doc) return false;
+			if (doc.__islocal || doc.owner === me) return true;
+			const c = w.cur_frm;
+			if (c && c.doc && (c.doc.__islocal || c.doc.owner === me) && (doc.parent === c.doc.name || doc.name === c.doc.name)) return true;
+		} catch (e) { /* ignore */ }
+		return false;
+	};
+	const F = w.frappe.form.formatters;
+	const orig = F.Currency;
+	if (orig) {
+		F.Currency = function (value, df, options, doc) {
+			if (own(doc)) return orig.apply(this, arguments);
+			return value === null || value === undefined || value === "" ? "" : `<span class="text-muted" title="Amount hidden">—</span>`;
+		};
+	}
+	// someone else's document: amount boxes become read-only, so they show the dash too
+	const lock = (frm) => {
+		try {
+			if (!frm || !frm.doc || own(frm.doc)) return;
+			(frm.meta.fields || []).forEach((df) => {
+				if (df.fieldtype === "Currency") frm.set_df_property(df.fieldname, "read_only", 1);
+				if (df.fieldtype === "Table" && frm.fields_dict[df.fieldname] && frm.fields_dict[df.fieldname].grid) {
+					const cm = w.frappe.get_meta(df.options);
+					(cm ? cm.fields : []).forEach((cf) => { if (cf.fieldtype === "Currency") frm.fields_dict[df.fieldname].grid.update_docfield_property(cf.fieldname, "read_only", 1); });
+				}
+			});
+		} catch (e) { /* ignore */ }
+	};
+	if (w.$) w.$(w.document).on("form-refresh", (e, frm) => lock(frm || w.cur_frm));
+	lock(w.cur_frm);
+	// the desk's own print screen would print the amounts: use Lite ERP's print (amounts hidden) instead
+	try {
+		w.frappe.router.on("change", () => {
+			const r = w.frappe.get_route() || [];
+			if (r[0] === "print" && r[1] && r[2]) {
+				const c = w.cur_frm;
+				if (c && c.doc && c.doc.name === r[2] && own(c.doc)) return;
+				w.frappe.set_route("Form", r[1], r[2]);
+				setTimeout(() => docPrint(), 900);
+			}
+		});
+	} catch (e) { /* ignore */ }
+}
+// is the document open in the embedded desk this user's own?
+function frameDocMine() {
+	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal)); } catch (e) { return false; }
+}
+// a print without amounts: the desk's print page, amounts replaced by a dash
+function maskAmountsIn(doc) {
+	const MONEY = /(₹|Rs\.?|INR)\s?-?\(?[\d,]+(\.\d+)?\)?/g;
+	const WORDS = /\b(Rupees|INR)\b[^<>]{3,}?\bOnly\b/gi;
+	const walk = doc.createTreeWalker(doc.body, 4);
+	const nodes = [];
+	while (walk.nextNode()) nodes.push(walk.currentNode);
+	nodes.forEach((n) => { const t = n.nodeValue; const x = t.replace(MONEY, "—").replace(WORDS, "—"); if (x !== t) n.nodeValue = x; });
+	// table columns named rate / amount / total / tax …: plain numbers there are amounts too
+	doc.querySelectorAll("table").forEach((tb) => {
+		const head = tb.querySelector("thead tr") || tb.querySelector("tr");
+		if (!head) return;
+		const cols = [];
+		Array.from(head.children).forEach((th, i) => { if (/rate|amount|amt|total|value|price|tax|gst|cess|discount|net/i.test(th.textContent || "")) cols.push(i); });
+		if (!cols.length) return;
+		tb.querySelectorAll("tr").forEach((tr) => {
+			if (tr === head) return;
+			cols.forEach((i) => { const td = tr.children[i]; if (td && /^[\s₹,.\d()-]+$/.test(td.textContent || "") && /\d/.test(td.textContent || "")) td.textContent = "—"; });
+		});
+	});
+	// "Grand Total 1,23,456.00" style lines outside tables
+	doc.querySelectorAll(".data-field, .value, td, div").forEach((el) => {
+		if (el.children.length) return;
+		const prev = el.previousElementSibling;
+		if (prev && /total|amount|tax|gst|balance|outstanding|paid|rate/i.test(prev.textContent || "") && /^[\s,.\d()-]+$/.test(el.textContent || "") && /\d/.test(el.textContent || "")) el.textContent = "—";
+	});
+}
+async function maskedPrint(p, how) {
+	p.set("trigger_print", 0);
+	const html = await fetch("/printview?" + p.toString(), { credentials: "same-origin" }).then((r) => r.text());
+	const doc = new DOMParser().parseFromString(html, "text/html");
+	maskAmountsIn(doc);
+	const base = doc.createElement("base");
+	base.href = window.location.origin + "/";
+	doc.head.insertBefore(base, doc.head.firstChild);
+	doc.querySelectorAll("script").forEach((x) => x.remove());
+	if (how === "print") { const sc = doc.createElement("script"); sc.textContent = "window.addEventListener('load', function () { setTimeout(function () { window.print(); }, 500); });"; doc.body.appendChild(sc); }
+	const win = window.open("", "_blank");
+	if (!win) { frappe.msgprint(__("Allow pop-ups for this site to print.")); return; }
+	win.document.open();
+	win.document.write("<!DOCTYPE html>" + doc.documentElement.outerHTML);
+	win.document.close();
+}
+
 function frameReady() {
 	try {
 		const w = q("#frame").contentWindow;
@@ -360,6 +467,7 @@ function frameReady() {
 			w.frappe.boot && w.frappe.boot.user && w.document.readyState === "complete") {
 			frameStyle();
 			frameCrumbs();
+			frameAmounts();
 			return w;
 		}
 	} catch (e) { /* loading */ }
@@ -383,7 +491,7 @@ function openTabLink() {
 	setTimeout(syncDocTools, 300);
 	return `<span class="dtools hide"><a data-act="doc-print" title="Print or download this document as PDF">🖨 Print</a>
 		<a data-act="doc-rename" title="Change this document's ID">✎ Rename ID</a>
-		<a data-act="doc-files" title="Customer PO, quotation, drawings and other files – can be locked with a password">📎 Files</a></span>
+		<a data-act="doc-files" title="Scanned invoice copy, customer PO, quotation, drawings and other files – can be locked with a password">📎 Files / scan</a></span>
 		<a data-act="newtab" title="Open the same page in a new browser tab">Open in new tab ↗</a>`;
 }
 // the document open in the embedded desk: [doctype, name] of a saved form, or null
@@ -447,10 +555,17 @@ async function docPrint() {
 }
 function docPrintGo(d, v, how) {
 	v = v || {};
+	const hide = S.hideAmt && !frameDocMine();
 	try { localStorage.setItem("sbi_lite_pf_" + d[0], v.format || ""); localStorage.setItem("sbi_lite_lh", v.letterhead || ""); } catch (x) { /* ignore */ }
 	const noLh = !v.letterhead || v.letterhead === __("No letter head");
 	const p = new URLSearchParams({ doctype: d[0], name: d[1], format: v.format || "Standard", no_letterhead: noLh ? 1 : 0, _lang: frappe.boot.lang || "en" });
 	if (!noLh) p.set("letterhead", v.letterhead);
+	if (hide) {
+		if (S.printDlg) S.printDlg.hide();
+		if (how === "pdf") frappe.show_alert({ message: __("Amounts are hidden on this print. In the print window choose “Save as PDF”."), indicator: "blue" }, 7);
+		maskedPrint(p, how === "view" ? "view" : "print");
+		return;
+	}
 	if (how === "pdf") {
 		window.open("/api/method/frappe.utils.print_format.download_pdf?" + p.toString(), "_blank");
 		return;
@@ -462,7 +577,7 @@ function docPrintGo(d, v, how) {
 // ------------------------------------------------------------------ documents on a record: customer PO, quotation, drawings, other – optionally locked with a password
 // A locked file is encrypted here in the browser (AES-GCM 256, key from the password by PBKDF2-SHA256) before it is uploaded;
 // the server keeps only the scrambled file and the salt / iv. Without the password nobody – not even an administrator – can open it.
-const FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Other"];
+const FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"];
 const LOCK_IT = 250000;
 const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -783,6 +898,92 @@ function findProject(name) {
 	return S.projects.find((p) => p.name === name) || { name: name, project_name: name };
 }
 
+// ------------------------------------------------------------------ new order / bill: customer or supplier first (GSTIN or name), then the project
+// the party picked here fills the next screen (once, within a few minutes)
+function prefParty(kind) {
+	const x = S.prefParty;
+	return x && x.kind === kind && Date.now() - x.t < 15 * 60000 ? x.party : "";
+}
+function partyFirst(kind, word, back, withProject, noProject) {
+	const who = kind === "purchase" ? "supplier" : "customer";
+	S.pf = { kind: kind, word: word, back: back, withProject: withProject, noProject: noProject, party: null, projects: [] };
+	crumbs(back.concat([["New " + word, null]]));
+	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${who}. Type the GSTIN or the name.</div>
+		<div class="fm"><div class="t"><span class="num">1</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
+			<div class="g g2"><label>GSTIN or ${who} name<input id="pf-q" placeholder="e.g. 33AABCS1234Q1Z5 or ABC Builders" autocomplete="off" autocapitalize="characters"></label>
+				<div style="align-self:end"><button class="btn" data-act="pf-find">Find</button></div></div>
+			<div id="pf-res"></div></div>
+		<div class="fm hide" id="pf-proj"></div>`);
+	const inp = q("#pf-q");
+	inp.focus();
+	let t = 0;
+	inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => pfFind(), 450); });
+	inp.addEventListener("keydown", (e) => { if (e.key === "Enter") pfFind(); });
+}
+async function pfFind(party) {
+	const P = S.pf;
+	if (!P) return;
+	const qv = (val("#pf-q") || "").trim();
+	if (!party && qv.length < 2) { q("#pf-res").innerHTML = ""; return; }
+	const r = await call("party_find", { kind: P.kind, q: qv, party: party || "" });
+	if (S.pf !== P) return;
+	const who = P.kind === "purchase" ? "supplier" : "customer";
+	const rows = r.rows || [];
+	const gin = qv.toUpperCase().replace(/\s/g, "");
+	const isGin = /^\d{2}[A-Z0-9]{13}$/.test(gin);
+	if (rows.length === 1 || party) {
+		P.party = rows[0] ? rows[0].name : party;
+		P.projects = r.projects || [];
+		q("#pf-res").innerHTML = `<div class="hint ok">✔ <b>${esc(rows[0] ? rows[0].pname || rows[0].name : party)}</b>${rows[0] && rows[0].gstin ? " · GSTIN " + esc(rows[0].gstin) : " · no GSTIN"}
+			<a data-act="pf-change">change</a></div>`;
+		pfProjects();
+		return;
+	}
+	P.party = null;
+	q("#pf-proj").classList.add("hide");
+	q("#pf-res").innerHTML = (rows.length ? `<div class="muted small">Choose one:</div><div class="cards">${rows.map((x) => `<div class="card" data-act="pf-pick" data-n="${esc(x.name)}">
+			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
+		`<div class="g g3" style="margin-top:8px"><label>New ${who} name<input id="pf-new" value="${isGin ? "" : esc(qv)}" placeholder="Name as on the GST certificate"></label>
+			<label>GSTIN (if registered)<input id="pf-gin" value="${isGin ? esc(gin) : ""}" placeholder="15 letters / numbers"></label>
+			<div style="align-self:end"><button class="btn" data-act="pf-new">+ Add new ${who}</button></div></div>`;
+}
+async function pfNew() {
+	const P = S.pf;
+	const nm = (val("#pf-new") || "").trim(), gin = (val("#pf-gin") || "").trim().toUpperCase();
+	if (!nm) { frappe.msgprint(__("Type the name.")); return; }
+	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company });
+	const made = r.party || r.name || nm;
+	frappe.show_alert({ message: __("{0} added.", [made]), indicator: "green" }, 4);
+	pfFind(made);
+}
+function pfProjects() {
+	const P = S.pf;
+	const box = q("#pf-proj");
+	const list = P.projects || [];
+	box.classList.remove("hide");
+	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
+		${list.length ? `<div class="muted small">Projects of this ${P.kind === "purchase" ? "supplier" : "customer"} – the latest is chosen:</div>
+			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}" ${i === 0 ? "checked" : ""}>
+				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}</div>`
+			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div>`}
+		<label class="opt"><input type="radio" name="pf-p" value="__other" ${list.length ? "" : "checked"}><b>Another project…</b><span>Choose from all projects</span></label>
+		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label>
+		<div class="bar"><button class="btn pri big" data-act="pf-go">Next: ${esc(P.word)} details →</button></div>`;
+}
+function pfGo() {
+	const P = S.pf;
+	if (!P || !P.party) return;
+	const sel = R.querySelector("input[name=pf-p]:checked");
+	const v = sel ? sel.value : "";
+	if (!v) { frappe.msgprint(__("Choose the project, or tick “No project”.")); return; }
+	S.prefParty = { kind: P.kind, party: P.party, t: Date.now() };
+	if (v === "__none") return P.noProject(P.party);
+	if (v === "__other") return pickProject("New " + P.word, "Pick the project.", P.back, (p) => P.withProject(p));
+	const p = findProject(v);
+	if (!p) { frappe.msgprint(__("This project is not in your list for {0}. Choose the company at the top first.", [S.company])); return; }
+	return P.withProject(p);
+}
+
 function pickProject(title, sub, back, next) {
 	crumbs(back.concat([["Pick a project", null]]));
 	const list = projectsForCompany().slice().sort((a, b) => (a.status === "Open" ? 0 : 1) - (b.status === "Open" ? 0 : 1));
@@ -894,16 +1095,19 @@ function go(key, menuId) {
 		"cash-tally": viewTally,
 		sales: () => pickProject("Bill a milestone", "Pick the project to bill.", [["Sales", () => go("sales", "sales")]], (p) => viewOrders(p, "sales", "ms")),
 		"sales-nonms": () => pickProject("Non-MS bill", "Pick the project.", [["Sales", () => go("sales-nonms", "sales")]], (p) => viewOrders(p, "sales", "nonms")),
-		"so-new": () => pickProject("New sales order", "Pick the project for the sales order.", [["Sales", () => go("sales", "sales")]], (p) => viewOrderForm(p, "sales")),
+		"so-new": () => partyFirst("sales", "sales order", [["Sales", () => go("sales", "sales")]],
+			(p) => viewOrderForm(p, "sales"), (party) => frameNew("Sales Order", { company: S.company, customer: party }, null, [["Sales", () => go("sales", "sales")]])),
 		"po-bill": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
 		"po-nonms": () => pickProject("Purchase orders", "Pick the project.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewPo(p)),
 		"po-tally": () => viewTallySend(),
-		"po-new": () => pickProject("New purchase order", "Pick the project for the purchase order.", [["Purchase", () => go("po-bill", "purchase")]], (p) => viewOrderForm(p, "purchase")),
-		"sales-direct": () => pickProject("Direct invoice", "Pick the project. The invoice opens with the project filled in.", [["Sales", () => go("sales", "sales")]],
-			(p) => directSales(p)),
+		"po-new": () => partyFirst("purchase", "purchase order", [["Purchase", () => go("po-bill", "purchase")]],
+			(p) => viewOrderForm(p, "purchase"), (party) => frameNew("Purchase Order", { company: S.company, supplier: party }, null, [["Purchase", () => go("po-bill", "purchase")]])),
+		"sales-direct": () => partyFirst("sales", "invoice", [["Sales", () => go("sales", "sales")]],
+			(p) => directSales(p), (party) => frameNew("Sales Invoice", { company: S.company, customer: party, sbi_direct_invoice: 1 }, null, [["Sales", () => go("sales", "sales")]])),
 		receive: () => frameNew("Payment Entry", { payment_type: "Receive", company: S.company }, null, [["Sales", () => go("sales", "sales")]]),
 		purchase: () => pickProject("Purchase Invoice", "Pick the project you are buying for.", [["Purchase", () => go("purchase", "purchase")]], (p) => viewStages(p, false)),
-		"purchase-direct": () => pickProject("Direct purchase bill", "Pick the project, then the stage.", [["Purchase", () => go("purchase", "purchase")]], (p) => viewStages(p, true)),
+		"purchase-direct": () => partyFirst("purchase", "purchase bill", [["Purchase", () => go("purchase", "purchase")]],
+			(p) => viewStages(p, true), (party) => frameNew("Purchase Invoice", { company: S.company, supplier: party }, null, [["Purchase", () => go("purchase", "purchase")]])),
 		pay: () => frameNew("Payment Entry", { payment_type: "Pay", company: S.company }, null, [["Purchase", () => go("purchase", "purchase")]]),
 		"cash-give": () => pickProject("Give cash to site", "Pick the site.", [["Cash Flow", () => go("cash-give", "cash")]], (p) => viewCash(p, "give")),
 		"cash-expense": () => pickProject("Site expense", "Pick the site.", [["Cash Flow", () => go("cash-give", "cash")]], (p) => viewCash(p, "expense")),
@@ -930,7 +1134,7 @@ function viewMilestones(p) { return viewOrders(p, "sales", "ms"); }
 
 function directSales(p) {
 	setMenu("sales");
-	return frameNew("Sales Invoice", { company: p.company || S.company, project: p.name, sbi_direct_invoice: 1 }, null, ordersBack(p, "sales", "ms"));
+	return frameNew("Sales Invoice", { company: p.company || S.company, project: p.name, sbi_direct_invoice: 1, customer: prefParty("sales") }, null, ordersBack(p, "sales", "ms"));
 }
 
 async function viewOrders(p, kind, mode) {
@@ -1597,6 +1801,8 @@ async function viewOrderForm(p, kind) {
 	setTimeout(() => partyInfo(!draft && !mem.tax), 50);
 	for (let i = 0; i < 3; i++) S.ms.lines.push(olBlank());
 	S.ms.lines.forEach((l, i) => (l.sl = String(i + 1)));
+	const pp = prefParty(kind);
+	if (pp && (d.parties || []).indexOf(pp) >= 0) d.default_party = pp;
 	const partyOpts = (d.parties || []).map((c) => `<option ${c === d.default_party ? "selected" : ""}>${esc(c)}</option>`).join("");
 	const itemOpts = (d.items || []).map((i) => `<option value="${esc(i.name)}" ${i.name === d.default_item ? "selected" : ""}>${esc(i.item_name || i.name)}${i.hsn ? " · HSN " + esc(i.hsn) : ""}</option>`).join("");
 	const taxOpts = `<option value="">No GST</option>` + (d.templates || []).map((t) => `<option ${t === d.default_template ? "selected" : ""}>${esc(t)}</option>`).join("");
@@ -2380,7 +2586,7 @@ function boqTotal() {
 }
 
 function purchaseValues(p, stage, company) {
-	const v = { company: company || p.company || S.company, project: p.name, sbi_stage: stage };
+	const v = { company: company || p.company || S.company, project: p.name, sbi_stage: stage, supplier: prefParty("purchase") };
 	return v;
 }
 
@@ -3293,7 +3499,7 @@ function viewChangePw(first) {
 		<label>Type it again<input type="password" id="pw2" autocomplete="new-password"></label>
 		<label class="chk"><input type="checkbox" id="pw-show"> Show password</label></div>
 		<div class="bar"><button class="btn pri big" data-act="pw-save">Save new password</button></div>
-		<div class="muted small">Use letters and numbers, for example Ravi@4521. Do not use SBI@2026 again.</div></div>`;
+		<div class="muted small">Use letters and numbers, for example Ravi@4521. Do not use the default password again.</div></div>`;
 	if (first) {
 		q("#lx").insertAdjacentHTML("beforeend", `<div class="pw-cover" id="pw-cover">${html}</div>`);
 	} else showView(html);
@@ -3413,22 +3619,35 @@ async function viewEmpForm(name) {
 		<div class="fm"><div class="t"><span class="num">2</span> Address, contact &amp; bank</div><div class="g g3">
 			${ta("current_address", "Current address")}${ta("permanent_address", "Permanent address")}${sel("blood_group", ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"], "Blood group")}
 			${inp("person_to_be_contacted", "Emergency contact name")}${inp("emergency_phone_number", "Emergency phone", "tel")}${inp("relation", "Relation")}
-			${inp("bank_name", "Bank name")}${inp("bank_ac_no", "Bank A/c No.")}${inp("ifsc_code", "IFSC")}${inp("ctc", "CTC (yearly)", "number")}</div></div>
+			${inp("bank_name", "Bank name")}${inp("bank_ac_no", "Bank A/c No.")}${inp("ifsc_code", "IFSC")}${S.hideAmt ? "" : inp("ctc", "CTC (yearly)", "number")}</div></div>
 		<div class="fm"><div class="t"><span class="num">3</span> Login for Lite ERP and SBI Office</div>
 			${L.user ? `<div class="hint">Login: <b>${esc(L.username || L.user)}</b> ${L.enabled ? `<span class="pill green">active</span>` : `<span class="pill red">disabled</span>`}
-				${L.must_change ? `<span class="pill orange">must change password at next login</span>` : ""}</div>` : ""}
+				${L.must_change ? `<span class="pill orange">must change password at next login</span>` : ""}
+				<button class="btn sm" data-act="emp-reset-pw" data-e="${esc(name)}" title="Set the default password again; the person sets a new one at the next login">🔑 Reset password</button></div>` : ""}
 			<label class="chk"><input type="checkbox" id="ef-login" ${L.user ? "checked" : ""}> ${L.user ? "Keep / update the login" : "Give this employee a login"}</label>
 			<div id="ef-login-box" class="${L.user ? "" : "hide"}"><div class="g g4"><label>User id * <input id="ef-uname" value="${esc(L.username || "")}" placeholder="e.g. ravi or sbi045" autocapitalize="off"></label>
-				<label>Password<input disabled value="${L.user ? "unchanged" : "SBI@2026 (first login only)"}"></label>
-				${L.user ? `<label class="chk"><input type="checkbox" id="ef-reset"> Reset password to SBI@2026</label><label class="chk"><input type="checkbox" id="ef-disable"> Disable login</label>` : ""}</div>
+				<label>Password<input disabled value="${L.user ? "unchanged" : esc(d.default_pw || "") + " (first login only)"}"></label>
+				${L.user ? `<label class="chk"><input type="checkbox" id="ef-disable"> Disable login</label>` : ""}</div>
 				<div class="t" style="margin-top:8px">Allowed areas * <span class="muted small">choose at least one</span></div>
 				<div class="opts">${mods.map((m) => `<label class="opt"><input type="checkbox" class="ef-mod" value="${m[0]}" ${m[0] === "attendance" ? "checked disabled" : on.indexOf(m[0]) >= 0 ? "checked" : ""}><b>${m[1]}</b><span>${m[2]}</span></label>`).join("")}</div>
-				<div class="muted small">The person logs in with the user id (not e-mail) and SBI@2026, must set a new password, then logs in again. Lite ERP opens by itself.</div></div></div>
+				<div class="muted small">The person logs in with the user id (not e-mail) and the default password ${esc(d.default_pw || "")}, must set a new password, then logs in again. Lite ERP opens by itself.</div></div></div>
 		<div class="bar"><button class="btn pri big" data-act="emp-save" data-e="${esc(name || "")}">Save employee</button>
 			${name ? `<button class="btn" data-act="letter" data-f="SBI Appointment Order" data-e="${esc(name)}">Appointment order</button>
 			<button class="btn" data-act="letter" data-f="SBI Relieving Order" data-e="${esc(name)}">Relieving order</button>
 			<button class="btn" data-act="emp-month" data-e="${esc(name)}">Month attendance</button>
 			<button class="btn" data-act="open" data-dt="Employee" data-name="${esc(name)}">Full employee form</button>` : ""}</div>`);
+}
+function empResetPw(btn) {
+	const name = btn.dataset.e;
+	frappe.confirm(__("Reset this employee's password to the default? They must set a new password at the next login, and the SBI Office app on their phone asks them to sign in again."), async () => {
+		btn.disabled = true;
+		try {
+			const r = await call("emp_reset_pw", { employee: name });
+			frappe.msgprint({ title: __("Password reset"), indicator: "green", message: `User id: <b>${esc(r.username)}</b><br>Password: <b>${esc(r.password)}</b><br>
+				Site: ${esc(window.location.origin)}<br><br>They log in with the user id (or e-mail) and this password, then set their own password.` });
+			viewEmpForm(name);
+		} catch (e) { btn.disabled = false; }
+	});
 }
 async function empSave(btn) {
 	const name = btn.dataset.e || "";
@@ -5642,7 +5861,7 @@ const HELP = {
 			["Could not punch?", "Use “Attendance request”: forgot to punch, on duty, client / site visit, travel, work from home, phone problem or other. Write where you were. HR approves it."],
 			["Leave", "Use “Leave request”. You see how much leave is left. You can withdraw a request until HR approves it."],
 			["Your details", "“My details” – change phone, address, bank or photo. The change happens only after HR approves."],
-			["Password", "The first login uses SBI@2026. You must set your own password, then log in again with your user id and the new password."]],
+			["Password", "The first login uses the default password HR gives you. You must set your own password, then log in again with your user id and the new password."]],
 		example: "On Monday you went straight to the Velachery site. Open “Attendance request”, choose “Client / Site Visit”, write “Velachery site – slab casting”, and send. When HR approves, Monday counts as present.",
 		words: [["Attendance request", "Asking HR to mark you present for a day you could not punch."], ["Withdraw", "Take back a request before HR answers it."]],
 		links: [["me", "My attendance"], ["punch", "Punch IN / OUT"], ["me-att", "Attendance request"], ["me-leave", "Leave request"]] },
@@ -5656,7 +5875,7 @@ const HELP = {
 			["Check the office list", "The Office staff table shows IN time, OUT time and hours. Red “outside” means they punched away from the office. Click a name to see every punch with photo and map."],
 			["Mark attendance and pay salary", "At month end, choose This salary month and click “Mark staff attendance from punches”. Then click “Run payroll” – the month dates fill in by themselves."],
 			["HR dashboard", "HR → “HR dashboard” shows total employees, present, late, on leave and not punched today. Tap a box to filter, tap a name to see the month with every punch photo and GPS place, leave and requests."],
-			["Add an employee and a login", "HR → “Add / edit employee”: Employee ID No., name, photo and dates. Tick “Give this employee a login”, type a user id (not e-mail) and tick the allowed areas. The password is SBI@2026 for the first login only."],
+			["Add an employee and a login", "HR → “Add / edit employee”: Employee ID No., name, photo and dates. Tick “Give this employee a login”, type a user id (not e-mail) and tick the allowed areas. The default password is for the first login only; “🔑 Reset password” sets it again if someone forgets theirs."],
 			["Approve requests", "HR → “Requests to approve” has three tabs: attendance requests, leave and detail changes. Approve, or write a remark and Reject."],
 			["Letters", "HR → “Appointment order” or “Relieving order”, pick the employee, and print. For a relieving order first set Status = Left and the relieving date."]],
 		example: "Salary month starts on the 26th. On 25 November choose “This salary month” (26 Oct – 25 Nov). Priya has 24 days, 2 of them half days. Click “Mark staff attendance from punches”, then “Run payroll for 26-10-2026 – 25-11-2026”.",
@@ -5979,6 +6198,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "emp-edit") { e.stopPropagation(); viewEmpForm(el.dataset.e); }
 	else if (a === "emp-new") viewEmpForm("");
 	else if (a === "emp-save") empSave(el);
+	else if (a === "pf-find") pfFind();
+	else if (a === "pf-pick") pfFind(el.dataset.n);
+	else if (a === "pf-new") pfNew();
+	else if (a === "pf-go") pfGo();
+	else if (a === "pf-change") { if (S.pf) { S.pf.party = null; q("#pf-res").innerHTML = ""; q("#pf-proj").classList.add("hide"); q("#pf-q").focus(); } }
+	else if (a === "emp-reset-pw") empResetPw(el);
 	else if (a === "req-tab") viewReqs(el.dataset.t);
 	else if (a === "req-do") reqDo(el);
 	else if (a === "pe-pick") { if (S.onEmp) S.onEmp(el.dataset.e); }
@@ -6274,12 +6499,13 @@ function syncTheme() { const lx = q("#lx"); if (lx) lx.classList.toggle("dark", 
 syncTheme();
 try { new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* ignore */ }
 window.addEventListener("resize", fit);
-q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); });
+q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); });
 drawMenu();
 drawPhoneMenu();
 call("init").then((d) => {
 	S.scope = d.scope || "all";
 	S.areas = d.areas || [];
+	S.hideAmt = !!d.hide_amounts;
 	S.me = d.me || null;
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
@@ -6297,6 +6523,7 @@ call("init").then((d) => {
 	const LITE_ALL = frappe.session.user === "Administrator" || (frappe.user_roles || []).indexOf("Business Owner") >= 0;
 	if (PHONE && !LITE_ALL) {
 		try { sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
+		setTimeout(() => { window.location.replace("/sbi_office"); }, 1200);
 		q("#lx").innerHTML = `<div class="lx-phonewall"><div class="pw-in"><div class="pw-ic">💻</div><h2>Lite ERP opens on a computer</h2>
 			<p>On the phone, use the <b>SBI Office</b> app – punch, your month, leave, attendance requests, password and the site tools are all there.</p>
 			<a class="btn pri big" href="/sbi_office">Open SBI Office</a>
