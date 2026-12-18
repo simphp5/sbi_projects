@@ -635,7 +635,7 @@ function frameForms() {
 			const v = (k) => String(dlg.$wrapper.find(`[data-lx-f="${k}"]`).val() || "").trim().toLowerCase();
 			const bill = v("bill"), amt = v("amt").replace(/[₹,\s]/g, ""), date = v("date").replace(/[./]/g, "-");
 			let shown = 0, all = 0;
-			dlg.$wrapper.find("tbody tr[data-lx-bill]").each((i, tr) => {
+			dlg.$wrapper.find("table[data-lx-free] tbody tr[data-lx-bill]").each((i, tr) => {
 				all++;
 				const a = tr.dataset.lxAmt || "";
 				const okA = !amt || a.indexOf(amt) >= 0 || (Number(amt) && a && Math.abs(Number(a) - Number(amt)) <= 1);
@@ -645,7 +645,7 @@ function frameForms() {
 			});
 			dlg.$wrapper.find("[data-lx-cnt]").text(shown + " / " + all);
 			let nm = dlg.$wrapper.find("tr[data-lx-none]");
-			if (!nm.length) { nm = w.$(`<tr data-lx-none="1"><td colspan="5" class="text-muted">No Tally bill matches this search – the bill is not in Tally yet. Make the invoice with “Create purchase tax invoice”.</td></tr>`); dlg.$wrapper.find("tbody").append(nm); }
+			if (!nm.length) { nm = w.$(`<tr data-lx-none="1"><td colspan="5" class="text-muted">No Tally bill matches this search – the bill is not in Tally yet. Make the invoice with “Create purchase tax invoice”.</td></tr>`); dlg.$wrapper.find("table[data-lx-free] tbody").append(nm); }
 			nm.toggle(!shown && all > 0);
 		};
 		// all suppliers: ask the server
