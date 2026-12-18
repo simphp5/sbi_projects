@@ -69,6 +69,9 @@ if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
     AREAS.append("me")
 # amounts: hidden for everyone except Administrator and the owner (a figure in a document the user made stays visible to that user)
 HIDE_AMT = not ok
+# "SBI Purchase Amounts" role: this login sees purchase amounts (orders, bills, Tally expenses); the rest stays hidden
+PUR_AMT = "SBI Purchase Amounts" in MY_ROLES
+AMT_DOCTYPES = ["Purchase Order", "Purchase Invoice", "Purchase Receipt", "Supplier Quotation", "Request for Quotation", "Material Request", "Journal Entry"]
 # Administrator can look at the screens the way staff see them (amounts hidden): Lite ERP opened with ?staff_view=1
 if user == "Administrator" and fd.get("preview_staff") in ("1", 1):
     HIDE_AMT = True
@@ -139,6 +142,7 @@ if act == "init":
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
     out["hide_amounts"] = 1 if HIDE_AMT else 0
+    out["amount_doctypes"] = AMT_DOCTYPES if (HIDE_AMT and PUR_AMT) else []
     out["me"] = ME
     out["must_change"] = 1 if (frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password")) else 0
     # open the punch page by itself around office start / end time (30 minutes before or after)
@@ -4732,7 +4736,10 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
                     todo.append(v)
     return root
 
-if HIDE_AMT and act not in MASK_KEEP_ACTS:
+PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_link", "pi_dup_check", "tc_new"]
+PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
+PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
+if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
     out = mask_amounts(out)
     if isinstance(out, dict):
         out["hide_amounts"] = 1
@@ -5847,8 +5854,13 @@ function frameAmounts() {
 	if (!w || !w.frappe || !w.frappe.form || !w.frappe.form.formatters || w.__lx_amt) return;
 	w.__lx_amt = true;
 	const me = frappe.session.user;
+	// doctypes whose amounts this login may see (e.g. purchase, for a purchase person)
+	const okDt = (dt) => !!dt && (S.amtDoctypes || []).indexOf(dt) >= 0;
 	const own = (doc) => {
 		try {
+			const r = w.frappe.get_route() || [];
+			if ((r[0] === "List" || r[0] === "Form" || r[0] === "print") && okDt(r[1])) return true;
+			if (doc && (okDt(doc.doctype) || okDt(doc.parenttype))) return true;
 			if (!doc) return false;
 			if (doc.__islocal || doc.owner === me) return true;
 			const c = w.cur_frm;
@@ -6120,7 +6132,7 @@ function frameForms() {
 }
 // is the document open in the embedded desk this user's own?
 function frameDocMine() {
-	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal)); } catch (e) { return false; }
+	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal || (S.amtDoctypes || []).indexOf(c.doctype) >= 0)); } catch (e) { return false; }
 }
 // a print without amounts: the desk's print page, amounts replaced by a dash
 function maskAmountsIn(doc) {
@@ -12224,6 +12236,7 @@ call("init").then((d) => {
 	S.scope = d.scope || "all";
 	S.areas = d.areas || [];
 	S.hideAmt = !!d.hide_amounts;
+	S.amtDoctypes = d.amount_doctypes || [];
 	S.me = d.me || null;
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
@@ -16619,6 +16632,10 @@ module = "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "
 # ---------------------------------------------------------------- staff: logins by user id, self-service requests, letters
 STAFF_ROLE = "SBI Staff"
 # "SBI CRM": Lite ERP shows only the CRM menu (with Sales User for the document rights), not the Sales menu
+# a staff login with this role sees the amounts of purchase documents (orders, bills, Tally expenses) – everything else stays hidden
+if not frappe.db.exists("Role", "SBI Purchase Amounts"):
+    frappe.get_doc({"doctype": "Role", "role_name": "SBI Purchase Amounts", "desk_access": 1}).insert(ignore_permissions=True)
+    log("role added: SBI Purchase Amounts")
 if not frappe.db.exists("Role", "SBI CRM"):
     frappe.get_doc({"doctype": "Role", "role_name": "SBI CRM", "desk_access": 1}).insert(ignore_permissions=True)
     log("role added: SBI CRM")

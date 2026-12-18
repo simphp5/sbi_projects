@@ -521,6 +521,10 @@ module = "SBI Projects" if frappe.db.exists("Module Def", "SBI Projects") else "
 # ---------------------------------------------------------------- staff: logins by user id, self-service requests, letters
 STAFF_ROLE = "SBI Staff"
 # "SBI CRM": Lite ERP shows only the CRM menu (with Sales User for the document rights), not the Sales menu
+# a staff login with this role sees the amounts of purchase documents (orders, bills, Tally expenses) – everything else stays hidden
+if not frappe.db.exists("Role", "SBI Purchase Amounts"):
+    frappe.get_doc({"doctype": "Role", "role_name": "SBI Purchase Amounts", "desk_access": 1}).insert(ignore_permissions=True)
+    log("role added: SBI Purchase Amounts")
 if not frappe.db.exists("Role", "SBI CRM"):
     frappe.get_doc({"doctype": "Role", "role_name": "SBI CRM", "desk_access": 1}).insert(ignore_permissions=True)
     log("role added: SBI CRM")

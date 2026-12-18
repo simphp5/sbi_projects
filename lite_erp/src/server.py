@@ -43,6 +43,9 @@ if ME or "SBI Staff" in MY_ROLES or "Employee" in MY_ROLES:
     AREAS.append("me")
 # amounts: hidden for everyone except Administrator and the owner (a figure in a document the user made stays visible to that user)
 HIDE_AMT = not ok
+# "SBI Purchase Amounts" role: this login sees purchase amounts (orders, bills, Tally expenses); the rest stays hidden
+PUR_AMT = "SBI Purchase Amounts" in MY_ROLES
+AMT_DOCTYPES = ["Purchase Order", "Purchase Invoice", "Purchase Receipt", "Supplier Quotation", "Request for Quotation", "Material Request", "Journal Entry"]
 # Administrator can look at the screens the way staff see them (amounts hidden): Lite ERP opened with ?staff_view=1
 if user == "Administrator" and fd.get("preview_staff") in ("1", 1):
     HIDE_AMT = True
@@ -113,6 +116,7 @@ if act == "init":
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
     out["hide_amounts"] = 1 if HIDE_AMT else 0
+    out["amount_doctypes"] = AMT_DOCTYPES if (HIDE_AMT and PUR_AMT) else []
     out["me"] = ME
     out["must_change"] = 1 if (frappe.get_meta("User").has_field("sbi_must_change_password") and frappe.db.get_value("User", user, "sbi_must_change_password")) else 0
     # open the punch page by itself around office start / end time (30 minutes before or after)
@@ -4706,7 +4710,10 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
                     todo.append(v)
     return root
 
-if HIDE_AMT and act not in MASK_KEEP_ACTS:
+PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_link", "pi_dup_check", "tc_new"]
+PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
+PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
+if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
     out = mask_amounts(out)
     if isinstance(out, dict):
         out["hide_amounts"] = 1

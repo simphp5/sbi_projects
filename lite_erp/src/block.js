@@ -368,8 +368,13 @@ function frameAmounts() {
 	if (!w || !w.frappe || !w.frappe.form || !w.frappe.form.formatters || w.__lx_amt) return;
 	w.__lx_amt = true;
 	const me = frappe.session.user;
+	// doctypes whose amounts this login may see (e.g. purchase, for a purchase person)
+	const okDt = (dt) => !!dt && (S.amtDoctypes || []).indexOf(dt) >= 0;
 	const own = (doc) => {
 		try {
+			const r = w.frappe.get_route() || [];
+			if ((r[0] === "List" || r[0] === "Form" || r[0] === "print") && okDt(r[1])) return true;
+			if (doc && (okDt(doc.doctype) || okDt(doc.parenttype))) return true;
 			if (!doc) return false;
 			if (doc.__islocal || doc.owner === me) return true;
 			const c = w.cur_frm;
@@ -641,7 +646,7 @@ function frameForms() {
 }
 // is the document open in the embedded desk this user's own?
 function frameDocMine() {
-	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal)); } catch (e) { return false; }
+	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal || (S.amtDoctypes || []).indexOf(c.doctype) >= 0)); } catch (e) { return false; }
 }
 // a print without amounts: the desk's print page, amounts replaced by a dash
 function maskAmountsIn(doc) {
@@ -6745,6 +6750,7 @@ call("init").then((d) => {
 	S.scope = d.scope || "all";
 	S.areas = d.areas || [];
 	S.hideAmt = !!d.hide_amounts;
+	S.amtDoctypes = d.amount_doctypes || [];
 	S.me = d.me || null;
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
