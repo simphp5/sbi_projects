@@ -6548,7 +6548,11 @@ const MINE_FIRST = ["Quotation", "Sales Order", "Sales Invoice", "Delivery Note"
 	"Material Request", "Request for Quotation", "Supplier Quotation", "Payment Entry", "Journal Entry", "Lead", "Opportunity", "Project BOQ"];
 function frameList(doctype, filters, label) {
 	const f = Object.assign({}, filters || {});
-	if (S.hideAmt && MINE_FIRST.indexOf(doctype) >= 0 && !("owner" in f)) f.owner = frappe.session.user;
+	if (S.hideAmt && MINE_FIRST.indexOf(doctype) >= 0 && !("owner" in f)) {
+		// staff see their own entries from both companies (the company picker would hide the other company's)
+		f.owner = frappe.session.user;
+		delete f.company;
+	}
 	const fld = FY_FIELD[doctype];
 	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
 	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
