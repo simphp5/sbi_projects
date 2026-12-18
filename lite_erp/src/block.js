@@ -3798,7 +3798,7 @@ async function viewEmpForm(name) {
 }
 function empResetPw(btn) {
 	const name = btn.dataset.e;
-	frappe.confirm(__("Reset this employee's password to the default? They must set a new password at the next login, and the SBI Office app on their phone asks them to sign in again."), async () => {
+	frappe.confirm(__("Click <b>Yes</b> only if this person cannot log in (forgot the password / new login). Otherwise click <b>No</b>.<br><br><span class='text-muted'>Yes sets the default password; they set their own at the next login and sign in again on the SBI Office app.</span>"), async () => {
 		btn.disabled = true;
 		try {
 			const r = await call("emp_reset_pw", { employee: name });
