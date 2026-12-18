@@ -609,7 +609,8 @@ function frameForms() {
 			return;
 		}
 		const canUse = !frm.doc.__islocal && frm.doc.docstatus < 2;
-		const row = (x, used) => `<tr><td><b>${esc(x.bill_no || "–")}</b><div class="text-muted small">${esc(x.name)}</div></td>
+		const row = (x, used) => `<tr data-lx-bill="${esc(((x.bill_no || "") + " " + x.name).toLowerCase())}" data-lx-amt="${esc(x.grand_total == null ? "" : String(Math.round(Number(x.grand_total) * 100) / 100))}"
+			data-lx-date="${esc(frappe.datetime.str_to_user(x.bill_date || x.posting_date) + " " + (x.bill_date || x.posting_date || ""))}"><td><b>${esc(x.bill_no || "–")}</b><div class="text-muted small">${esc(x.name)}</div></td>
 			<td>${esc(frappe.datetime.str_to_user(x.bill_date || x.posting_date))}</td><td style="text-align:right">${money(x.grand_total)}${x.near ? `<div><span class="indicator-pill green">amount matches</span></div>` : ""}</td>
 			<td>${esc(x.project || "no project")}<div class="text-muted small">${x.docstatus === 1 ? "submitted" : "draft"}</div></td>
 			<td style="white-space:nowrap"><a class="btn btn-xs btn-default" href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}" data-lx-open="1">Open</a>
@@ -619,9 +620,33 @@ function frameForms() {
 			((r.mine || []).length ? `<div class="alert alert-info">This order already has its Tally bill: ${(r.mine || []).map((x) => esc(x.name + " (" + (x.bill_no || "") + ")")).join(", ")}. Do not make another invoice for the same bill.</div>` : "") +
 			((r.free || []).length ? `<p>Bills of this supplier imported from Tally and <b>not tied to any order</b> (the one whose amount matches this order is first).
 				${canUse ? "If the supplier's bill is here, click <b>Use for this order</b> – no new invoice is needed." : "Save the order first, then you can use one of these bills for it."}</p>
+				<div class="row" style="margin:0 -6px 8px">
+					<div class="col-sm-5" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="bill" placeholder="Search supplier bill no. (e.g. NOV-26/204)"></div>
+					<div class="col-sm-3" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="amt" inputmode="decimal" placeholder="Amount (e.g. 41536)"></div>
+					<div class="col-sm-3" style="padding:0 6px"><input class="form-control input-sm" data-lx-f="date" placeholder="Date (e.g. 10-11-2026 or 11-2026)"></div>
+					<div class="col-sm-1 text-muted small" style="padding:6px 6px 0" data-lx-cnt></div></div>
 				<table class="table table-bordered table-sm"><thead><tr><th>Supplier bill no.</th><th>Date</th><th>Amount</th><th>Project</th><th></th></tr></thead>
 				<tbody>${(r.mine || []).map((x) => row(x, true)).join("")}${(r.free || []).map((x) => row(x, false)).join("")}</tbody></table>`
 				: `<div class="alert alert-success">No bill of ${esc(frm.doc.supplier)} from Tally is waiting. Make the invoice with “Create purchase tax invoice”.</div>`));
+		// search by bill no. / amount / date
+		const filt = () => {
+			const v = (k) => String(dlg.$wrapper.find(`[data-lx-f="${k}"]`).val() || "").trim().toLowerCase();
+			const bill = v("bill"), amt = v("amt").replace(/[₹,\s]/g, ""), date = v("date").replace(/[./]/g, "-");
+			let shown = 0, all = 0;
+			dlg.$wrapper.find("tbody tr[data-lx-bill]").each((i, tr) => {
+				all++;
+				const a = tr.dataset.lxAmt || "";
+				const okA = !amt || a.indexOf(amt) >= 0 || (Number(amt) && a && Math.abs(Number(a) - Number(amt)) <= 1);
+				const ok = (!bill || tr.dataset.lxBill.indexOf(bill) >= 0) && okA && (!date || tr.dataset.lxDate.indexOf(date) >= 0);
+				tr.style.display = ok ? "" : "none";
+				if (ok) shown++;
+			});
+			dlg.$wrapper.find("[data-lx-cnt]").text(shown + " / " + all);
+			let nm = dlg.$wrapper.find("tr[data-lx-none]");
+			if (!nm.length) { nm = w.$(`<tr data-lx-none="1"><td colspan="5" class="text-muted">No Tally bill matches this search – the bill is not in Tally yet. Make the invoice with “Create purchase tax invoice”.</td></tr>`); dlg.$wrapper.find("tbody").append(nm); }
+			nm.toggle(!shown && all > 0);
+		};
+		dlg.$wrapper.on("input", "[data-lx-f]", filt);
 		dlg.$wrapper.on("click", "[data-lx-open]", () => dlg.hide());
 		dlg.$wrapper.on("click", "[data-lx-use]", async (ev) => {
 			const pin = ev.currentTarget.dataset.lxUse;
@@ -634,6 +659,8 @@ function frameForms() {
 			} catch (e) { /* message shown */ }
 		});
 		dlg.show();
+		filt();
+		setTimeout(() => dlg.$wrapper.find('[data-lx-f="bill"]').trigger("focus"), 300);
 	};
 	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => {
 		if (!frm.doc.supplier || frm.doc.docstatus !== 0 || frm.__lx_tq === frm.docname + "|" + frm.doc.supplier) return;
