@@ -6109,7 +6109,11 @@ function frameForms() {
 		});
 		dlg.show();
 	};
-	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => { if (frm.doc.supplier && frm.doc.docstatus === 0) tallyCheck(frm, true); } });
+	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => {
+		if (!frm.doc.supplier || frm.doc.docstatus !== 0 || frm.__lx_tq === frm.docname + "|" + frm.doc.supplier) return;
+		frm.__lx_tq = frm.docname + "|" + frm.doc.supplier;
+		tallyCheck(frm, true);
+	} });
 	w.__lx_tallyCheck = tallyCheck;
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
