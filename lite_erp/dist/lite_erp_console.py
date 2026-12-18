@@ -13722,7 +13722,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.5.apk", LATEST_APP = "1.5";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.6", WEB_DATE = "18-12-2026";
+	const WEB_VER = "2.7", WEB_DATE = "18-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -14051,15 +14051,15 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 			if (!AC) return;
 			const ac = S.ac || (S.ac = new AC());
 			if (ac.state === "suspended") ac.resume();
-			// one short "ding" (about a quarter second), no repeat
+			// one "ding" of one second, no repeat
 			const t0 = ac.currentTime + 0.02;
 			[[1320, 0.5], [2640, 0.15]].forEach((p) => {
 				const o = ac.createOscillator(), g = ac.createGain();
 				o.type = "sine"; o.frequency.value = p[0];
 				g.gain.setValueAtTime(0.0001, t0);
 				g.gain.exponentialRampToValueAtTime(p[1], t0 + 0.008);
-				g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
-				o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + 0.3);
+				g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.98);
+				o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + 1.0);
 			});
 		} catch (e) { /* no sound on this browser */ }
 	}
