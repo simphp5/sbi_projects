@@ -6383,8 +6383,12 @@ const FY_FIELD = { "Sales Invoice": "posting_date", "Purchase Invoice": "posting
 	"Opportunity": "transaction_date", "Material Request": "transaction_date", "Supplier Quotation": "transaction_date", "Lead": "creation",
 	"Attendance": "attendance_date", "Leave Application": "from_date", "Attendance Request": "from_date", "Salary Slip": "start_date",
 	"Daily Work Log": "date" };
+// staff open these lists showing only what they created themselves; removing the "Created By" filter shows all
+const MINE_FIRST = ["Quotation", "Sales Order", "Sales Invoice", "Delivery Note", "Purchase Order", "Purchase Invoice", "Purchase Receipt",
+	"Material Request", "Request for Quotation", "Supplier Quotation", "Payment Entry", "Journal Entry", "Lead", "Opportunity", "Project BOQ"];
 function frameList(doctype, filters, label) {
 	const f = Object.assign({}, filters || {});
+	if (S.hideAmt && MINE_FIRST.indexOf(doctype) >= 0 && !("owner" in f)) f.owner = frappe.session.user;
 	const fld = FY_FIELD[doctype];
 	if (fld && S.fyr && !(fld in f)) f[fld] = ["Between", S.fyr.slice()];
 	crumbs([[(label || doctype) + (fld && S.fy ? " · FY " + fyLabel() : ""), null]], openTabLink());
