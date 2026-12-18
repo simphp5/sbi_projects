@@ -5829,7 +5829,7 @@ function frameForms() {
 			if (keep.indexOf(df.fieldname) >= 0) {
 				if (tab) tabKeep[tab] = 1;
 				// a kept box inside a section that is hidden by default (project sits in "Accounting dimensions")
-				if (sec && sec.hidden && !sec.__lx_open) { sec.__lx_open = 1; frm.set_df_property(sec.fieldname, "hidden", 0); }
+				if (sec && sec.hidden) { frm.__lx_secs = frm.__lx_secs || {}; if (!frm.__lx_secs[sec.fieldname]) { frm.__lx_secs[sec.fieldname] = 1; frm.set_df_property(sec.fieldname, "hidden", 0); } }
 			}
 		});
 		(frm.meta.fields || []).forEach((df) => {
