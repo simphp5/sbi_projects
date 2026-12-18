@@ -412,6 +412,68 @@ function frameAmounts() {
 		});
 	} catch (e) { /* ignore */ }
 }
+// purchase order / purchase invoice inside Lite ERP: a short form (site, supplier, items, taxes, totals) with
+// "Show all fields" to see everything, and "Create purchase tax invoice" on a saved purchase order
+const SIMPLE_FORMS = {
+	"Purchase Order": { keep: ["supplier", "supplier_name", "supplier_gstin", "transaction_date", "schedule_date", "company", "project", "set_warehouse",
+		"items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "per_billed", "per_received"],
+		labels: { project: "Project / site", set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST" } },
+	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
+		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
+		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project / site", taxes_and_charges: "GST" } },
+};
+function frameForms() {
+	let w;
+	try { w = q("#frame").contentWindow; } catch (e) { return; }
+	if (!w || !w.frappe || !w.$ || w.__lx_forms) return;
+	w.__lx_forms = true;
+	const full = () => { try { return w.localStorage.getItem("lx_full_form") === "1"; } catch (e) { return false; } };
+	const shape = (frm) => {
+		const cfg = frm && SIMPLE_FORMS[frm.doctype];
+		if (!cfg) return;
+		const show = full();
+		const keep = cfg.keep;
+		let tab = null, tabKeep = {};
+		(frm.meta.fields || []).forEach((df) => {
+			if (df.fieldtype === "Tab Break") { tab = df.fieldname; return; }
+			if (keep.indexOf(df.fieldname) >= 0 && tab) tabKeep[tab] = 1;
+		});
+		(frm.meta.fields || []).forEach((df) => {
+			if (["Section Break", "Column Break"].indexOf(df.fieldtype) >= 0) return;
+			if (df.fieldtype === "Tab Break") { if (!tabKeep[df.fieldname]) frm.toggle_display(df.fieldname, show); return; }
+			if (keep.indexOf(df.fieldname) >= 0) return;
+			if (df.hidden) return;
+			// a mandatory box that is still empty stays visible, so the form can always be saved
+			if (df.reqd && !frm.doc[df.fieldname]) return;
+			frm.toggle_display(df.fieldname, show);
+		});
+		if (!frm.__lx_labels) { frm.__lx_labels = 1; Object.keys(cfg.labels || {}).forEach((f) => { if (frm.fields_dict[f]) frm.set_df_property(f, "label", cfg.labels[f]); }); }
+		frm.remove_custom_button("Simple view");
+		frm.remove_custom_button("Show all fields");
+		frm.add_custom_button(show ? "Simple view" : "Show all fields", () => {
+			try { w.localStorage.setItem("lx_full_form", show ? "0" : "1"); } catch (e) { /* ignore */ }
+			shape(frm);
+		});
+		// a saved purchase order: make its purchase tax invoice from the top bar
+		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {
+			const make = () => w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm });
+			frm.remove_custom_button("Create purchase tax invoice");
+			const b = frm.add_custom_button("Create purchase tax invoice", () => {
+				if (frm.doc.docstatus === 1) return make();
+				w.frappe.confirm("The purchase order is submitted first (it cannot be changed after that), then its purchase tax invoice opens. Continue?",
+					() => frm.savesubmit(null, () => setTimeout(make, 600)));
+			});
+			if (b && b.addClass) b.addClass("btn-primary");
+		}
+		// a purchase invoice made from an order: remind about the supplier's bill number
+		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && !frm.__lx_billhint) {
+			frm.__lx_billhint = 1;
+			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
+		}
+	};
+	w.$(w.document).on("form-refresh", (e, frm) => setTimeout(() => shape(frm || w.cur_frm), 50));
+	if (w.cur_frm) shape(w.cur_frm);
+}
 // is the document open in the embedded desk this user's own?
 function frameDocMine() {
 	try { const c = q("#frame").contentWindow.cur_frm; return !!(c && c.doc && (c.doc.owner === frappe.session.user || c.doc.__islocal)); } catch (e) { return false; }
@@ -470,6 +532,7 @@ function frameReady() {
 			frameStyle();
 			frameCrumbs();
 			frameAmounts();
+			frameForms();
 			return w;
 		}
 	} catch (e) { /* loading */ }
@@ -6506,7 +6569,7 @@ function syncTheme() { const lx = q("#lx"); if (lx) lx.classList.toggle("dark", 
 syncTheme();
 try { new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* ignore */ }
 window.addEventListener("resize", fit);
-q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); });
+q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); setTimeout(frameForms, 1200); setTimeout(frameForms, 4000); });
 drawMenu();
 drawPhoneMenu();
 call("init").then((d) => {
