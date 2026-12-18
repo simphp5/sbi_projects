@@ -6355,10 +6355,10 @@ function pfProjects() {
 	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
 		${list.length ? `<div class="muted small">Projects of this ${P.kind === "purchase" ? "supplier" : "customer"} – the latest is chosen:</div>
 			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}" ${i === 0 ? "checked" : ""}>
-				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}</div>`
-			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div>`}
+				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}`
+			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div><div class="opts">`}
 		<label class="opt"><input type="radio" name="pf-p" value="__other" ${list.length ? "" : "checked"}><b>Another project…</b><span>Choose from all projects</span></label>
-		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label>
+		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label></div>
 		<div class="bar"><button class="btn pri big" data-act="pf-go">Next: ${esc(P.word)} details →</button></div>`;
 }
 function pfGo() {
