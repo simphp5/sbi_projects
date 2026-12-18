@@ -13639,7 +13639,10 @@ body.sbo-noscroll { overflow: hidden; }
 .sbo-pc-btns { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 8px; }
 .sbo-pc-btns .sbo-btn { min-height: 46px; justify-content: center; font-size: 15px; }
 .sbo-ring.done { background: linear-gradient(145deg, #e5e7eb, #f9fafb); color: #374151; cursor: default; box-shadow: inset 0 0 0 3px #d1d5db; }
-.sbo-ring.done .sbo-ring-tick { font-size: 40px; font-weight: 900; color: #15803d; line-height: 1; }
+.sbo-ring.done { background: radial-gradient(circle at 35% 30%, #f0fdf4, #dcfce7 70%, #bbf7d0); color: #14532d; box-shadow: inset 0 0 0 4px #86efac, 0 10px 26px rgba(21,128,61,.18); gap: 6px; }
+.sbo-ring.done .sbo-ring-tick { font-style: normal; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 50%; background: #16a34a; color: #fff; font-size: 32px; font-weight: 900; line-height: 1; box-shadow: 0 6px 14px rgba(22,163,74,.35); }
+.sbo-ring.done b { font-size: 20px; letter-spacing: .2px; }
+.sbo-ring.done small { font-size: 12px; color: #166534; opacity: .85; }
 .sbo-done-sub { font-size: 16px; opacity: .95; font-weight: 600; }
 .sbo-done-tap { font-size: 12px; opacity: .75; margin-top: 4px; }
 @keyframes sboFade { from { opacity: 0; } to { opacity: 1; } }
@@ -13722,7 +13725,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 	const API = "sbi_office_punch", APP = "/sbi_office";
 	const SW = "/files/sbi_office_sw2.js", MANIFEST = "/files/sbi_office_manifest_v2.json", APPICON = "/files/sbi_office_icon_180.png", APK = "/files/SBI-Office-v1.6.apk", LATEST_APP = "1.6";
 	// the screens and features (this page) – they reach every phone by themselves, without a new Android app
-	const WEB_VER = "2.8", WEB_DATE = "18-12-2026";
+	const WEB_VER = "2.9", WEB_DATE = "18-12-2026";
 	// inside the Android app, a link on erp.shiv-bharat.com stays in the app (which cannot download files);
 	// a link on the Frappe Cloud address of the same site opens in Chrome, which downloads the APK
 	const APK_EXT = "https://shivbharat.m.frappe.cloud" + APK;
@@ -13965,7 +13968,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 		document.querySelectorAll("[data-gps]").forEach((el) => { el.innerHTML = `<span class="sbo-dot ${g.cls}"></span><span>${g.txt}${at}</span>`; });
 		const sh = $("#sbo-shutter");
 		if (sh && !S.shot) sh.disabled = !g.ok;
-		const ring = $(".sbo-ring");
+		const ring = $(".sbo-ring:not(.done)");
 		if (ring) {
 			ring.classList.toggle("off", !g.ok);
 			const sub = ring.querySelector("span");
@@ -14208,7 +14211,7 @@ OFFICE_JS = r'''// SBI Office - office staff punch app (web page /sbi_office). P
 				<div style="min-width:0"><div class="sbo-mut">${hello},</div><div class="sbo-name">${esc(e.employee_name)}</div>
 				<div class="sbo-mut">${esc([e.designation, e.department].filter(Boolean).join(" · ") || e.name)}</div></div></div>
 			<div class="sbo-status ${status[1]}"><i></i>${esc(status[0])}${d.hours ? ` · ${d.hours.toFixed(1)} h` : ""}</div>
-			<div class="sbo-punch">${next === "DONE" ? `<div class="sbo-ring done"><span class="sbo-ring-tick">✓</span><b>DAY COMPLETE</b><span>IN and OUT recorded</span></div>`
+			<div class="sbo-punch">${next === "DONE" ? `<div class="sbo-ring done"><i class="sbo-ring-tick">✓</i><b>Day complete</b><small>IN and OUT recorded</small></div>`
 				: `<button class="sbo-ring ${next === "OUT" ? "out" : ""}" data-a="open">${ICON.finger}<b>PUNCH ${next}</b><span>tap · selfie + location</span></button>`}</div>
 			<div class="sbo-gps" data-gps></div>
 			<div class="sbo-shift"><div><b>${esc(o.in_time || "–")}</b><span>office starts</span></div><div><b>${esc(o.out_time || "–")}</b><span>office ends</span></div>
