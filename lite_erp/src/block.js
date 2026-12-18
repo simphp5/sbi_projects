@@ -526,15 +526,32 @@ function frameForms() {
 				});
 			}
 		}
+		if (frm.doctype === "Purchase Order" && frm.doc.docstatus < 2 && frm.doc.supplier) {
+			frm.remove_custom_button("Check in Tally");
+			frm.add_custom_button("Check in Tally", () => { w.__lx_tallyCheck && w.__lx_tallyCheck(frm, false); });
+		}
 		// a saved purchase order: make its purchase tax invoice from the top bar
 		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {
 			const make = () => { w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm }); };
 			frm.remove_custom_button("Create purchase tax invoice");
-			const b = frm.add_custom_button("Create purchase tax invoice", () => {
+			const b = frm.add_custom_button("Create purchase tax invoice", async () => {
+				// the bill may already be in Tally: use that one instead of a second invoice
+				try {
+					const t = await call("tally_bills", { kind: "purchase", supplier: frm.doc.supplier, po: frm.doc.name });
+					if ((t.mine || []).length) { w.frappe.msgprint(`This order already has its Tally bill ${esc(t.mine[0].name)} (${esc(t.mine[0].bill_no || "")}). Open that bill instead of making a new invoice.`); return; }
+					if ((t.free || []).some((x) => x.near)) {
+						w.frappe.confirm("A bill of this supplier with the same amount came from Tally and is not tied to any order. Check it first? (No = make a new invoice)",
+							() => w.__lx_tallyCheck(frm, false), () => proceed());
+						return;
+					}
+				} catch (e) { /* go on */ }
+				proceed();
+			});
+			const proceed = () => {
 				if (frm.doc.docstatus === 1) { make(); return; }
 				w.frappe.confirm("The purchase order is submitted first (it cannot be changed after that), then its purchase tax invoice opens. Continue?",
 					() => frm.savesubmit(null, () => setTimeout(make, 600)));
-			});
+			};
 			if (b && b.addClass) b.addClass("btn-primary");
 		}
 		// a purchase invoice made from an order: remind about the supplier's bill number
@@ -577,6 +594,44 @@ function frameForms() {
 		} catch (e) { /* ignore */ }
 	};
 	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
+	// purchase order: is the supplier's bill already in Tally? (bills imported from Tally that are not tied to any order)
+	const tallyCheck = async (frm, quiet) => {
+		if (!frm || !frm.doc.supplier) { if (!quiet) w.frappe.msgprint("Choose the supplier first."); return; }
+		let r;
+		try { r = await call("tally_bills", { kind: "purchase", supplier: frm.doc.supplier, po: frm.doc.__islocal ? "" : frm.doc.name }); } catch (e) { return; }
+		if (quiet) {
+			if (r.count) w.frappe.show_alert({ message: `${r.count} bill(s) of ${frm.doc.supplier} came from Tally and are not tied to any order. Click “Check in Tally” before making a new order or invoice.`, indicator: "orange" }, 10);
+			return;
+		}
+		const canUse = !frm.doc.__islocal && frm.doc.docstatus < 2;
+		const row = (x, used) => `<tr><td><b>${esc(x.bill_no || "–")}</b><div class="text-muted small">${esc(x.name)}</div></td>
+			<td>${esc(frappe.datetime.str_to_user(x.bill_date || x.posting_date))}</td><td style="text-align:right">${money(x.grand_total)}${x.near ? `<div><span class="indicator-pill green">amount matches</span></div>` : ""}</td>
+			<td>${esc(x.project || "no project")}<div class="text-muted small">${x.docstatus === 1 ? "submitted" : "draft"}</div></td>
+			<td style="white-space:nowrap"><a class="btn btn-xs btn-default" href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}" data-lx-open="1">Open</a>
+				${used ? `<span class="indicator-pill blue">used for this order</span>` : canUse ? ` <button class="btn btn-xs btn-primary" data-lx-use="${esc(x.name)}">Use for this order</button>` : ""}</td></tr>`;
+		const dlg = new w.frappe.ui.Dialog({ title: "Check in Tally – " + frm.doc.supplier, size: "extra-large", fields: [{ fieldname: "h", fieldtype: "HTML" }] });
+		dlg.fields_dict.h.$wrapper.html(
+			((r.mine || []).length ? `<div class="alert alert-info">This order already has its Tally bill: ${(r.mine || []).map((x) => esc(x.name + " (" + (x.bill_no || "") + ")")).join(", ")}. Do not make another invoice for the same bill.</div>` : "") +
+			((r.free || []).length ? `<p>Bills of this supplier imported from Tally and <b>not tied to any order</b> (the one whose amount matches this order is first).
+				${canUse ? "If the supplier's bill is here, click <b>Use for this order</b> – no new invoice is needed." : "Save the order first, then you can use one of these bills for it."}</p>
+				<table class="table table-bordered table-sm"><thead><tr><th>Supplier bill no.</th><th>Date</th><th>Amount</th><th>Project</th><th></th></tr></thead>
+				<tbody>${(r.mine || []).map((x) => row(x, true)).join("")}${(r.free || []).map((x) => row(x, false)).join("")}</tbody></table>`
+				: `<div class="alert alert-success">No bill of ${esc(frm.doc.supplier)} from Tally is waiting. Make the invoice with “Create purchase tax invoice”.</div>`));
+		dlg.$wrapper.on("click", "[data-lx-open]", () => dlg.hide());
+		dlg.$wrapper.on("click", "[data-lx-use]", async (ev) => {
+			const pin = ev.currentTarget.dataset.lxUse;
+			try {
+				await call("tally_link", { kind: "purchase", pi: pin, po: frm.doc.name });
+				dlg.hide();
+				w.frappe.msgprint({ title: "Tally bill used", indicator: "green", message: `Bill <b>${esc(pin)}</b> is now this order's invoice${frm.doc.project ? " and has its project" : ""}.
+					<a href="${BASE}/purchase-invoice/${encodeURIComponent(pin)}">Open the bill</a> to check the project / stage and submit it.` });
+				frm.reload_doc();
+			} catch (e) { /* message shown */ }
+		});
+		dlg.show();
+	};
+	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => { if (frm.doc.supplier && frm.doc.docstatus === 0) tallyCheck(frm, true); } });
+	w.__lx_tallyCheck = tallyCheck;
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
@@ -3835,7 +3890,7 @@ async function empSave(btn) {
 	(S.empFields || []).forEach((f) => { const x = q("#ef-" + f); if (x) vals[f] = x.value.trim(); });
 	const login = q("#ef-login") && q("#ef-login").checked;
 	const mods = Array.from(R.querySelectorAll(".ef-mod:checked")).map((x) => x.value);
-	if (!vals.employee_number) { frappe.msgprint(__("Employee ID No. is needed.")); return; }
+	if (!name && !vals.employee_number) { frappe.msgprint(__("Employee ID No. is needed.")); return; }
 	if (!name && !S.empPhoto) { frappe.msgprint(__("Add the employee photo (tap the round picture).")); return; }
 	if (login && !val("#ef-uname")) { frappe.msgprint(__("Type the user id for the login.")); return; }
 	if (login && !mods.length) { frappe.msgprint(__("Choose at least one allowed area.")); return; }

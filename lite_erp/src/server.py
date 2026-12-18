@@ -56,7 +56,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "tc_new", "pi_dup_check", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1735,6 +1735,56 @@ if act == "pi_dup_check":
             r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
             r["owner"] = ""
     out = {"rows": rows}
+    done = True
+
+# purchase order: bills of this supplier that came from Tally and are not yet tied to any purchase order
+# (use one of them as this order's invoice instead of making a new one)
+TB_SRC = "sbi_source_purchase_order" if frappe.get_meta("Purchase Invoice").has_field("sbi_source_purchase_order") else ""
+if act == "tally_bills":
+    sup = fd.get("supplier") or ""
+    pon = fd.get("po") or ""
+    if not sup:
+        frappe.throw("Choose the supplier first.")
+    tot = frappe.utils.flt(frappe.db.get_value("Purchase Order", pon, "grand_total")) if pon and frappe.db.exists("Purchase Order", pon) else 0
+    srccol = ("ifnull(pi." + TB_SRC + ", '')") if TB_SRC else "''"
+    rows = sql("""select pi.name, pi.bill_no, pi.bill_date, pi.posting_date, pi.grand_total, pi.docstatus, ifnull(pi.project, '') project, """ + srccol + """ linked_po,
+        ifnull(pi.tally_voucher, '') tally_voucher,
+        (select group_concat(distinct pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name and ifnull(pii.purchase_order, '')!='') item_po
+        from `tabPurchase Invoice` pi where pi.supplier=%s and pi.docstatus < 2 and (ifnull(pi.tally_voucher, '')!='' or pi.owner like 'tally.%%')
+        order by pi.posting_date desc limit 60""", sup, as_dict=1)
+    free = []
+    mine = []
+    for r in rows:
+        lp = r.linked_po or r.item_po or ""
+        r["linked"] = lp
+        if pon and lp and pon in lp:
+            mine.append(r)
+        elif not lp:
+            r["near"] = 1 if (tot and abs(frappe.utils.flt(r.grand_total) - tot) <= max(1.0, tot * 0.02)) else 0
+            free.append(r)
+    free = sorted(free, key=lambda x: -x["near"])
+    out = {"free": free[:25], "mine": mine, "count": len(free)}
+    done = True
+
+if act == "tally_link":
+    pin = fd.get("pi") or ""
+    pon = fd.get("po") or ""
+    if not frappe.db.exists("Purchase Invoice", pin) or not frappe.db.exists("Purchase Order", pon):
+        frappe.throw("Bill or purchase order not found.")
+    po_ = frappe.db.get_value("Purchase Order", pon, ["supplier", "project", "docstatus"], as_dict=1)
+    pi_ = frappe.db.get_value("Purchase Invoice", pin, ["supplier", "project", "docstatus"], as_dict=1)
+    if po_.supplier != pi_.supplier:
+        frappe.throw("The bill is of another supplier.")
+    if not TB_SRC:
+        frappe.throw("Run the Lite ERP update once more (link field is not set up).")
+    frappe.db.set_value("Purchase Invoice", pin, TB_SRC, pon)
+    if not pi_.project and po_.project and pi_.docstatus == 0:
+        frappe.db.set_value("Purchase Invoice", pin, "project", po_.project)
+        for it in frappe.get_all("Purchase Invoice Item", filters={"parent": pin}, fields=["name", "project"]):
+            if not it.project:
+                frappe.db.set_value("Purchase Invoice Item", it.name, "project", po_.project)
+    frappe.get_doc("Purchase Order", pon).add_comment("Info", "Tally bill " + pin + " is used as this order's invoice (linked by " + user + ")")
+    out = {"ok": 1, "pi": pin}
     done = True
 
 # purchase order part 7: a new terms & conditions text from Lite ERP
@@ -4174,16 +4224,19 @@ if act == "emp_get":
 if act == "emp_save":
     v = json.loads(fd.get("values") or "{}")
     en = fd.get("employee") or ""
-    if not (v.get("employee_number") or "").strip():
-        frappe.throw("Employee ID No. is needed.")
+    # a new employee needs all of these; an existing one can be saved (e.g. to give a login) and completed later
+    eno = (v.get("employee_number") or "").strip()
     if not (v.get("first_name") or "").strip():
         frappe.throw("Employee name is needed.")
-    for need in [["gender", "Gender"], ["date_of_birth", "Date of birth"], ["date_of_joining", "Date of joining"], ["company", "Company"]]:
-        if not v.get(need[0]):
-            frappe.throw(need[1] + " is needed.")
-    dup = frappe.db.get_value("Employee", {"employee_number": v.get("employee_number").strip(), "name": ["!=", en or "x"]}, "employee_name")
+    if not en:
+        if not eno:
+            frappe.throw("Employee ID No. is needed.")
+        for need in [["gender", "Gender"], ["date_of_birth", "Date of birth"], ["date_of_joining", "Date of joining"], ["company", "Company"]]:
+            if not v.get(need[0]):
+                frappe.throw(need[1] + " is needed.")
+    dup = frappe.db.get_value("Employee", {"employee_number": eno, "name": ["!=", en or "x"]}, "employee_name") if eno else ""
     if dup:
-        frappe.throw("Employee ID No. " + v.get("employee_number") + " is already used by " + dup + ".")
+        frappe.throw("Employee ID No. " + eno + " is already used by " + dup + ".")
     photo = fd.get("photo") or ""
     if not en and not photo:
         frappe.throw("Add the employee photo.")
@@ -4199,7 +4252,7 @@ if act == "emp_save":
             continue
         if k in v and EMETA.has_field(k):
             emp.set(k, v.get(k) if v.get(k) not in ("",) else None)
-    emp.employee_number = v.get("employee_number").strip()
+    emp.employee_number = eno or emp.get("employee_number") or None
     if emp.status == "Left" and not emp.relieving_date:
         frappe.throw("Give the relieving date for an employee who has left.")
     emp.flags.ignore_permissions = True

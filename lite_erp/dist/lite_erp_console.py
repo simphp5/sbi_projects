@@ -82,7 +82,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "tc_new", "pi_dup_check", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1761,6 +1761,56 @@ if act == "pi_dup_check":
             r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
             r["owner"] = ""
     out = {"rows": rows}
+    done = True
+
+# purchase order: bills of this supplier that came from Tally and are not yet tied to any purchase order
+# (use one of them as this order's invoice instead of making a new one)
+TB_SRC = "sbi_source_purchase_order" if frappe.get_meta("Purchase Invoice").has_field("sbi_source_purchase_order") else ""
+if act == "tally_bills":
+    sup = fd.get("supplier") or ""
+    pon = fd.get("po") or ""
+    if not sup:
+        frappe.throw("Choose the supplier first.")
+    tot = frappe.utils.flt(frappe.db.get_value("Purchase Order", pon, "grand_total")) if pon and frappe.db.exists("Purchase Order", pon) else 0
+    srccol = ("ifnull(pi." + TB_SRC + ", '')") if TB_SRC else "''"
+    rows = sql("""select pi.name, pi.bill_no, pi.bill_date, pi.posting_date, pi.grand_total, pi.docstatus, ifnull(pi.project, '') project, """ + srccol + """ linked_po,
+        ifnull(pi.tally_voucher, '') tally_voucher,
+        (select group_concat(distinct pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name and ifnull(pii.purchase_order, '')!='') item_po
+        from `tabPurchase Invoice` pi where pi.supplier=%s and pi.docstatus < 2 and (ifnull(pi.tally_voucher, '')!='' or pi.owner like 'tally.%%')
+        order by pi.posting_date desc limit 60""", sup, as_dict=1)
+    free = []
+    mine = []
+    for r in rows:
+        lp = r.linked_po or r.item_po or ""
+        r["linked"] = lp
+        if pon and lp and pon in lp:
+            mine.append(r)
+        elif not lp:
+            r["near"] = 1 if (tot and abs(frappe.utils.flt(r.grand_total) - tot) <= max(1.0, tot * 0.02)) else 0
+            free.append(r)
+    free = sorted(free, key=lambda x: -x["near"])
+    out = {"free": free[:25], "mine": mine, "count": len(free)}
+    done = True
+
+if act == "tally_link":
+    pin = fd.get("pi") or ""
+    pon = fd.get("po") or ""
+    if not frappe.db.exists("Purchase Invoice", pin) or not frappe.db.exists("Purchase Order", pon):
+        frappe.throw("Bill or purchase order not found.")
+    po_ = frappe.db.get_value("Purchase Order", pon, ["supplier", "project", "docstatus"], as_dict=1)
+    pi_ = frappe.db.get_value("Purchase Invoice", pin, ["supplier", "project", "docstatus"], as_dict=1)
+    if po_.supplier != pi_.supplier:
+        frappe.throw("The bill is of another supplier.")
+    if not TB_SRC:
+        frappe.throw("Run the Lite ERP update once more (link field is not set up).")
+    frappe.db.set_value("Purchase Invoice", pin, TB_SRC, pon)
+    if not pi_.project and po_.project and pi_.docstatus == 0:
+        frappe.db.set_value("Purchase Invoice", pin, "project", po_.project)
+        for it in frappe.get_all("Purchase Invoice Item", filters={"parent": pin}, fields=["name", "project"]):
+            if not it.project:
+                frappe.db.set_value("Purchase Invoice Item", it.name, "project", po_.project)
+    frappe.get_doc("Purchase Order", pon).add_comment("Info", "Tally bill " + pin + " is used as this order's invoice (linked by " + user + ")")
+    out = {"ok": 1, "pi": pin}
     done = True
 
 # purchase order part 7: a new terms & conditions text from Lite ERP
@@ -4200,16 +4250,19 @@ if act == "emp_get":
 if act == "emp_save":
     v = json.loads(fd.get("values") or "{}")
     en = fd.get("employee") or ""
-    if not (v.get("employee_number") or "").strip():
-        frappe.throw("Employee ID No. is needed.")
+    # a new employee needs all of these; an existing one can be saved (e.g. to give a login) and completed later
+    eno = (v.get("employee_number") or "").strip()
     if not (v.get("first_name") or "").strip():
         frappe.throw("Employee name is needed.")
-    for need in [["gender", "Gender"], ["date_of_birth", "Date of birth"], ["date_of_joining", "Date of joining"], ["company", "Company"]]:
-        if not v.get(need[0]):
-            frappe.throw(need[1] + " is needed.")
-    dup = frappe.db.get_value("Employee", {"employee_number": v.get("employee_number").strip(), "name": ["!=", en or "x"]}, "employee_name")
+    if not en:
+        if not eno:
+            frappe.throw("Employee ID No. is needed.")
+        for need in [["gender", "Gender"], ["date_of_birth", "Date of birth"], ["date_of_joining", "Date of joining"], ["company", "Company"]]:
+            if not v.get(need[0]):
+                frappe.throw(need[1] + " is needed.")
+    dup = frappe.db.get_value("Employee", {"employee_number": eno, "name": ["!=", en or "x"]}, "employee_name") if eno else ""
     if dup:
-        frappe.throw("Employee ID No. " + v.get("employee_number") + " is already used by " + dup + ".")
+        frappe.throw("Employee ID No. " + eno + " is already used by " + dup + ".")
     photo = fd.get("photo") or ""
     if not en and not photo:
         frappe.throw("Add the employee photo.")
@@ -4225,7 +4278,7 @@ if act == "emp_save":
             continue
         if k in v and EMETA.has_field(k):
             emp.set(k, v.get(k) if v.get(k) not in ("",) else None)
-    emp.employee_number = v.get("employee_number").strip()
+    emp.employee_number = eno or emp.get("employee_number") or None
     if emp.status == "Left" and not emp.relieving_date:
         frappe.throw("Give the relieving date for an employee who has left.")
     emp.flags.ignore_permissions = True
@@ -5952,15 +6005,32 @@ function frameForms() {
 				});
 			}
 		}
+		if (frm.doctype === "Purchase Order" && frm.doc.docstatus < 2 && frm.doc.supplier) {
+			frm.remove_custom_button("Check in Tally");
+			frm.add_custom_button("Check in Tally", () => { w.__lx_tallyCheck && w.__lx_tallyCheck(frm, false); });
+		}
 		// a saved purchase order: make its purchase tax invoice from the top bar
 		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {
 			const make = () => { w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm }); };
 			frm.remove_custom_button("Create purchase tax invoice");
-			const b = frm.add_custom_button("Create purchase tax invoice", () => {
+			const b = frm.add_custom_button("Create purchase tax invoice", async () => {
+				// the bill may already be in Tally: use that one instead of a second invoice
+				try {
+					const t = await call("tally_bills", { kind: "purchase", supplier: frm.doc.supplier, po: frm.doc.name });
+					if ((t.mine || []).length) { w.frappe.msgprint(`This order already has its Tally bill ${esc(t.mine[0].name)} (${esc(t.mine[0].bill_no || "")}). Open that bill instead of making a new invoice.`); return; }
+					if ((t.free || []).some((x) => x.near)) {
+						w.frappe.confirm("A bill of this supplier with the same amount came from Tally and is not tied to any order. Check it first? (No = make a new invoice)",
+							() => w.__lx_tallyCheck(frm, false), () => proceed());
+						return;
+					}
+				} catch (e) { /* go on */ }
+				proceed();
+			});
+			const proceed = () => {
 				if (frm.doc.docstatus === 1) { make(); return; }
 				w.frappe.confirm("The purchase order is submitted first (it cannot be changed after that), then its purchase tax invoice opens. Continue?",
 					() => frm.savesubmit(null, () => setTimeout(make, 600)));
-			});
+			};
 			if (b && b.addClass) b.addClass("btn-primary");
 		}
 		// a purchase invoice made from an order: remind about the supplier's bill number
@@ -6003,6 +6073,44 @@ function frameForms() {
 		} catch (e) { /* ignore */ }
 	};
 	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
+	// purchase order: is the supplier's bill already in Tally? (bills imported from Tally that are not tied to any order)
+	const tallyCheck = async (frm, quiet) => {
+		if (!frm || !frm.doc.supplier) { if (!quiet) w.frappe.msgprint("Choose the supplier first."); return; }
+		let r;
+		try { r = await call("tally_bills", { kind: "purchase", supplier: frm.doc.supplier, po: frm.doc.__islocal ? "" : frm.doc.name }); } catch (e) { return; }
+		if (quiet) {
+			if (r.count) w.frappe.show_alert({ message: `${r.count} bill(s) of ${frm.doc.supplier} came from Tally and are not tied to any order. Click “Check in Tally” before making a new order or invoice.`, indicator: "orange" }, 10);
+			return;
+		}
+		const canUse = !frm.doc.__islocal && frm.doc.docstatus < 2;
+		const row = (x, used) => `<tr><td><b>${esc(x.bill_no || "–")}</b><div class="text-muted small">${esc(x.name)}</div></td>
+			<td>${esc(frappe.datetime.str_to_user(x.bill_date || x.posting_date))}</td><td style="text-align:right">${money(x.grand_total)}${x.near ? `<div><span class="indicator-pill green">amount matches</span></div>` : ""}</td>
+			<td>${esc(x.project || "no project")}<div class="text-muted small">${x.docstatus === 1 ? "submitted" : "draft"}</div></td>
+			<td style="white-space:nowrap"><a class="btn btn-xs btn-default" href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}" data-lx-open="1">Open</a>
+				${used ? `<span class="indicator-pill blue">used for this order</span>` : canUse ? ` <button class="btn btn-xs btn-primary" data-lx-use="${esc(x.name)}">Use for this order</button>` : ""}</td></tr>`;
+		const dlg = new w.frappe.ui.Dialog({ title: "Check in Tally – " + frm.doc.supplier, size: "extra-large", fields: [{ fieldname: "h", fieldtype: "HTML" }] });
+		dlg.fields_dict.h.$wrapper.html(
+			((r.mine || []).length ? `<div class="alert alert-info">This order already has its Tally bill: ${(r.mine || []).map((x) => esc(x.name + " (" + (x.bill_no || "") + ")")).join(", ")}. Do not make another invoice for the same bill.</div>` : "") +
+			((r.free || []).length ? `<p>Bills of this supplier imported from Tally and <b>not tied to any order</b> (the one whose amount matches this order is first).
+				${canUse ? "If the supplier's bill is here, click <b>Use for this order</b> – no new invoice is needed." : "Save the order first, then you can use one of these bills for it."}</p>
+				<table class="table table-bordered table-sm"><thead><tr><th>Supplier bill no.</th><th>Date</th><th>Amount</th><th>Project</th><th></th></tr></thead>
+				<tbody>${(r.mine || []).map((x) => row(x, true)).join("")}${(r.free || []).map((x) => row(x, false)).join("")}</tbody></table>`
+				: `<div class="alert alert-success">No bill of ${esc(frm.doc.supplier)} from Tally is waiting. Make the invoice with “Create purchase tax invoice”.</div>`));
+		dlg.$wrapper.on("click", "[data-lx-open]", () => dlg.hide());
+		dlg.$wrapper.on("click", "[data-lx-use]", async (ev) => {
+			const pin = ev.currentTarget.dataset.lxUse;
+			try {
+				await call("tally_link", { kind: "purchase", pi: pin, po: frm.doc.name });
+				dlg.hide();
+				w.frappe.msgprint({ title: "Tally bill used", indicator: "green", message: `Bill <b>${esc(pin)}</b> is now this order's invoice${frm.doc.project ? " and has its project" : ""}.
+					<a href="${BASE}/purchase-invoice/${encodeURIComponent(pin)}">Open the bill</a> to check the project / stage and submit it.` });
+				frm.reload_doc();
+			} catch (e) { /* message shown */ }
+		});
+		dlg.show();
+	};
+	w.frappe.ui.form.on("Purchase Order", { supplier: (frm) => { if (frm.doc.supplier && frm.doc.docstatus === 0) tallyCheck(frm, true); } });
+	w.__lx_tallyCheck = tallyCheck;
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
@@ -9261,7 +9369,7 @@ async function empSave(btn) {
 	(S.empFields || []).forEach((f) => { const x = q("#ef-" + f); if (x) vals[f] = x.value.trim(); });
 	const login = q("#ef-login") && q("#ef-login").checked;
 	const mods = Array.from(R.querySelectorAll(".ef-mod:checked")).map((x) => x.value);
-	if (!vals.employee_number) { frappe.msgprint(__("Employee ID No. is needed.")); return; }
+	if (!name && !vals.employee_number) { frappe.msgprint(__("Employee ID No. is needed.")); return; }
 	if (!name && !S.empPhoto) { frappe.msgprint(__("Add the employee photo (tap the round picture).")); return; }
 	if (login && !val("#ef-uname")) { frappe.msgprint(__("Type the user id for the login.")); return; }
 	if (login && !mods.length) { frappe.msgprint(__("Choose at least one allowed area.")); return; }
