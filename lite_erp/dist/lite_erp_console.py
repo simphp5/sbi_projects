@@ -5830,7 +5830,11 @@ function frameForms() {
 			if (keep.indexOf(df.fieldname) >= 0) {
 				if (tab) tabKeep[tab] = 1;
 				// a kept box inside a section that is hidden by default (project sits in "Accounting dimensions")
-				if (sec && sec.collapsible && !show) { try { const sd0 = frm.fields_dict[sec.fieldname]; if (sd0 && sd0.collapse) sd0.collapse(false); } catch (x) { /* ignore */ } }
+				if (sec && sec.collapsible) {
+					frm.__lx_open = frm.__lx_open || {};
+					if (!frm.__lx_open[frm.docname + "|" + sec.fieldname]) { frm.__lx_open[frm.docname + "|" + sec.fieldname] = 1; frm.set_df_property(sec.fieldname, "collapsible", 0); }
+					try { const sd0 = frm.fields_dict[sec.fieldname]; if (sd0 && sd0.collapse) sd0.collapse(false); } catch (x) { /* ignore */ }
+				}
 				if (sec && sec.hidden) { frm.__lx_secs = frm.__lx_secs || {}; if (!frm.__lx_secs[frm.docname + "|" + sec.fieldname]) { frm.__lx_secs[frm.docname + "|" + sec.fieldname] = 1; frm.set_df_property(sec.fieldname, "hidden", 0);
 					try { const sd = frm.fields_dict[sec.fieldname]; if (sd && sd.collapse) sd.collapse(false); } catch (x) { /* ignore */ } } }
 			}
@@ -5880,7 +5884,7 @@ function frameForms() {
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
 		}
 	};
-	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); });
+	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
 // is the document open in the embedded desk this user's own?
