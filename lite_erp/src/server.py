@@ -56,7 +56,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "tc_new", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "tc_new", "pi_dup_check", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1718,6 +1718,25 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+# purchase bill: is this supplier invoice already in the system (imported from Tally, or typed before)?
+if act == "pi_dup_check":
+    bn = "".join((fd.get("bill_no") or "").upper().split())
+    sup = fd.get("supplier") or ""
+    rows = []
+    if bn:
+        cond = "replace(upper(ifnull(bill_no, '')), ' ', '')=%s and docstatus < 2 and name != %s"
+        args = [bn, fd.get("name") or "x"]
+        if sup:
+            cond = cond + " and supplier=%s"
+            args.append(sup)
+        rows = sql("select name, supplier, bill_no, bill_date, posting_date, docstatus, grand_total, ifnull(project, '') project, owner, ifnull(tally_voucher, '') tally_voucher from `tabPurchase Invoice` where " +
+            cond + " order by creation desc limit 5", tuple(args), as_dict=1)
+        for r in rows:
+            r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
+            r["owner"] = ""
+    out = {"rows": rows}
+    done = True
+
 # purchase order part 7: a new terms & conditions text from Lite ERP
 if act == "tc_new":
     tt = (fd.get("title") or "").strip()

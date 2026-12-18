@@ -560,6 +560,23 @@ function frameForms() {
 		} catch (e) { /* ignore */ }
 	};
 	["Purchase Order", "Purchase Invoice"].forEach((dt) => w.frappe.ui.form.on(dt, { project: (frm) => siteAddr(frm) }));
+	// supplier invoice number typed: is it already here (imported from Tally, or entered before)?
+	const dupCheck = async (frm) => {
+		if (!frm || frm.doc.docstatus !== 0 || !frm.doc.bill_no) return;
+		const key = frm.doc.supplier + "|" + frm.doc.bill_no;
+		if (frm.__lx_dup === key) return;
+		frm.__lx_dup = key;
+		try {
+			const r = await call("pi_dup_check", { kind: "purchase", bill_no: frm.doc.bill_no, supplier: frm.doc.supplier || "", name: frm.doc.__islocal ? "" : frm.doc.name });
+			const rows = r.rows || [];
+			if (!rows.length) { w.frappe.show_alert({ message: "Supplier invoice " + frm.doc.bill_no + " is not in the system yet – OK to enter.", indicator: "green" }, 4); return; }
+			w.frappe.msgprint({ title: "Already in the system", indicator: "orange", message: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
+				rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
+					`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
+				`<br><br>Open it (click the number) and fill in the project / stage there, instead of entering the same bill again. Saving this one will be stopped.` });
+		} catch (e) { /* ignore */ }
+	};
+	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }

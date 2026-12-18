@@ -82,7 +82,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "tc_new", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "tc_new", "pi_dup_check", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1744,6 +1744,25 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+# purchase bill: is this supplier invoice already in the system (imported from Tally, or typed before)?
+if act == "pi_dup_check":
+    bn = "".join((fd.get("bill_no") or "").upper().split())
+    sup = fd.get("supplier") or ""
+    rows = []
+    if bn:
+        cond = "replace(upper(ifnull(bill_no, '')), ' ', '')=%s and docstatus < 2 and name != %s"
+        args = [bn, fd.get("name") or "x"]
+        if sup:
+            cond = cond + " and supplier=%s"
+            args.append(sup)
+        rows = sql("select name, supplier, bill_no, bill_date, posting_date, docstatus, grand_total, ifnull(project, '') project, owner, ifnull(tally_voucher, '') tally_voucher from `tabPurchase Invoice` where " +
+            cond + " order by creation desc limit 5", tuple(args), as_dict=1)
+        for r in rows:
+            r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
+            r["owner"] = ""
+    out = {"rows": rows}
+    done = True
+
 # purchase order part 7: a new terms & conditions text from Lite ERP
 if act == "tc_new":
     tt = (fd.get("title") or "").strip()
@@ -5967,6 +5986,23 @@ function frameForms() {
 		} catch (e) { /* ignore */ }
 	};
 	["Purchase Order", "Purchase Invoice"].forEach((dt) => w.frappe.ui.form.on(dt, { project: (frm) => siteAddr(frm) }));
+	// supplier invoice number typed: is it already here (imported from Tally, or entered before)?
+	const dupCheck = async (frm) => {
+		if (!frm || frm.doc.docstatus !== 0 || !frm.doc.bill_no) return;
+		const key = frm.doc.supplier + "|" + frm.doc.bill_no;
+		if (frm.__lx_dup === key) return;
+		frm.__lx_dup = key;
+		try {
+			const r = await call("pi_dup_check", { kind: "purchase", bill_no: frm.doc.bill_no, supplier: frm.doc.supplier || "", name: frm.doc.__islocal ? "" : frm.doc.name });
+			const rows = r.rows || [];
+			if (!rows.length) { w.frappe.show_alert({ message: "Supplier invoice " + frm.doc.bill_no + " is not in the system yet – OK to enter.", indicator: "green" }, 4); return; }
+			w.frappe.msgprint({ title: "Already in the system", indicator: "orange", message: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
+				rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
+					`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
+				`<br><br>Open it (click the number) and fill in the project / stage there, instead of entering the same bill again. Saving this one will be stopped.` });
+		} catch (e) { /* ignore */ }
+	};
+	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
@@ -16945,6 +16981,15 @@ PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frap
 DECISION_SCRIPTS = [
     ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
     ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
+    # the same supplier invoice cannot be entered twice (e.g. once by hand and once from Tally); Tally's own import is not stopped
+    ["SBI Supplier Invoice Once", "Purchase Invoice", "Before Save", """if doc.get("bill_no") and doc.get("supplier") and not (frappe.session.user or "").startswith("tally."):
+    bnx = "".join((doc.bill_no or "").upper().split())
+    dupx = frappe.db.sql("select name, ifnull(tally_voucher, '') tv from `tabPurchase Invoice` where supplier=%s and replace(upper(ifnull(bill_no, '')), ' ', '')=%s and docstatus < 2 and name != %s limit 1",
+        (doc.supplier, bnx, doc.name or "x"), as_dict=1)
+    if dupx:
+        frappe.throw("Supplier invoice " + doc.bill_no + " of " + doc.supplier + " is already entered as " + dupx[0].name +
+            (" (imported from Tally)" if dupx[0].tv else "") + ". Open that one and complete it (project, stage) instead of making it again.")
+"""],
     ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
 if eu and doc.status in ("Approved", "Rejected"):
     dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")

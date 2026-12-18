@@ -995,6 +995,15 @@ PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frap
 DECISION_SCRIPTS = [
     ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
     ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
+    # the same supplier invoice cannot be entered twice (e.g. once by hand and once from Tally); Tally's own import is not stopped
+    ["SBI Supplier Invoice Once", "Purchase Invoice", "Before Save", """if doc.get("bill_no") and doc.get("supplier") and not (frappe.session.user or "").startswith("tally."):
+    bnx = "".join((doc.bill_no or "").upper().split())
+    dupx = frappe.db.sql("select name, ifnull(tally_voucher, '') tv from `tabPurchase Invoice` where supplier=%s and replace(upper(ifnull(bill_no, '')), ' ', '')=%s and docstatus < 2 and name != %s limit 1",
+        (doc.supplier, bnx, doc.name or "x"), as_dict=1)
+    if dupx:
+        frappe.throw("Supplier invoice " + doc.bill_no + " of " + doc.supplier + " is already entered as " + dupx[0].name +
+            (" (imported from Tally)" if dupx[0].tv else "") + ". Open that one and complete it (project, stage) instead of making it again.")
+"""],
     ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
 if eu and doc.status in ("Approved", "Rejected"):
     dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
