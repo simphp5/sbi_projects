@@ -1781,7 +1781,7 @@ if act == "tally_bills":
         ifnull(pi.tally_voucher, '') tally_voucher,
         (select group_concat(distinct pii.purchase_order) from `tabPurchase Invoice Item` pii where pii.parent = pi.name and ifnull(pii.purchase_order, '')!='') item_po
         from `tabPurchase Invoice` pi where pi.supplier=%s and pi.docstatus < 2 and (ifnull(pi.tally_voucher, '')!='' or pi.owner like 'tally.%%')
-        order by pi.posting_date desc limit 60""", sup, as_dict=1)
+        order by pi.posting_date desc limit 500""", sup, as_dict=1)
     free = []
     mine = []
     for r in rows:
@@ -1793,7 +1793,7 @@ if act == "tally_bills":
             r["near"] = 1 if (tot and abs(frappe.utils.flt(r.grand_total) - tot) <= max(1.0, tot * 0.02)) else 0
             free.append(r)
     free = sorted(free, key=lambda x: -x["near"])
-    out = {"free": free[:25], "mine": mine, "count": len(free)}
+    out = {"free": free[:400], "mine": mine, "count": len(free)}
     done = True
 
 if act == "tally_link":
