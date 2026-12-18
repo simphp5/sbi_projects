@@ -5807,10 +5807,10 @@ function frameAmounts() {
 const SIMPLE_FORMS = {
 	"Purchase Order": { keep: ["supplier", "supplier_name", "supplier_gstin", "transaction_date", "schedule_date", "company", "project", "set_warehouse",
 		"items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "per_billed", "per_received"],
-		labels: { project: "Project / site", set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST" } },
+		labels: { project: "Project / site", set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
 	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
 		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
-		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project / site", taxes_and_charges: "GST" } },
+		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project / site", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
 };
 function frameForms() {
 	let w;
