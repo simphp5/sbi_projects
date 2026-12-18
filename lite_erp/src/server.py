@@ -2069,7 +2069,17 @@ if act == "order_setup":
         bs = sql("""select stage, sum(ifnull(amount, 0)) amt from `tabProject BOQ Item` where parent=%s and ifnull(stage, '')!=''
             group by stage order by min(idx)""", boq, as_dict=1)
         if bs:
-            imports.append({"key": "boq", "label": "BOQ stages", "items": [{"name": b.stage, "weight": frappe.utils.flt(b.amt), "due_date": ""} for b in bs]})
+            btot = 0.0
+            for b in bs:
+                btot = btot + frappe.utils.flt(b.amt)
+            # staff see the BOQ stages as % of the BOQ, not as amounts
+            bitems = []
+            for b in bs:
+                bw = frappe.utils.flt(b.amt)
+                if HIDE_AMT and btot:
+                    bw = round(bw * 100.0 / btot, 2)
+                bitems.append({"name": b.stage, "weight": bw, "due_date": ""})
+            imports.append({"key": "boq", "label": "BOQ stages", "items": bitems})
         dcol = "coalesce(nullif(sbi_description, ''), activity)" if frappe.get_meta("Project BOQ Item").has_field("sbi_description") else "activity"
         slcol = "ifnull(sbi_sl_no, '')" if frappe.get_meta("Project BOQ Item").has_field("sbi_sl_no") else "''"
         for b in sql("select " + slcol + " sl, " + dcol + " description, ifnull(unit, '') unit, ifnull(qty, 0) qty, ifnull(rate, 0) rate, ifnull(stage, '') stage from `tabProject BOQ Item` where parent=%s order by idx", boq, as_dict=1):
@@ -4568,7 +4578,7 @@ if not done:
 MASK_WORDS = ["amount", "amt", "total", "value", "rate", "balance", "paid", "outstanding", "price", "budget", "cost", "spent", "billed", "due",
     "receivable", "payable", "received", "receive", "cash", "income", "expense", "revenue", "profit", "ctc", "salary", "advance", "invoiced",
     "debit", "credit", "opening", "closing", "tax", "gst", "cess", "net", "gross", "fund", "wallet", "pay", "sales", "purchase", "turnover",
-    "margin", "collect", "bank", "contract", "money"]
+    "margin", "collect", "bank", "contract", "money", "given", "issued", "purchased"]
 MASK_SKIP = ["per_", "percent", "pct", "qty", "count", "sqft", "_days", "days_", "leave", "idx", "docstatus", "lat", "lng", "distance", "width",
     "length", "height", "area_", "weight", "score", "sl_no", "hour", "minute", "_no", "number", "is_", "has_", "seq", "year", "month"]
 MASK_KEEP_ACTS = ["init", "me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password", "emp_month",
