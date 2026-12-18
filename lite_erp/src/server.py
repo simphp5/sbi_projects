@@ -56,7 +56,7 @@ AREA_ACTS = {
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_find", "tc_new", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1718,6 +1718,24 @@ GST_STATES = {"01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab
     "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
     "29": "Karnataka", "30": "Goa", "31": "Lakshadweep Islands", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
     "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"}
+# purchase order part 7: a new terms & conditions text from Lite ERP
+if act == "tc_new":
+    tt = (fd.get("title") or "").strip()
+    if not tt:
+        frappe.throw("Give the terms a short name, e.g. Steel supply terms.")
+    if frappe.db.exists("Terms and Conditions", tt):
+        frappe.throw("Terms named " + tt + " already exist – choose them in the Terms box, or use another name.")
+    tm = frappe.get_meta("Terms and Conditions")
+    tdoc = {"doctype": "Terms and Conditions", "title": tt, "terms": fd.get("terms") or ""}
+    if tm.has_field("buying"):
+        tdoc["buying"] = 1
+    if tm.has_field("selling"):
+        tdoc["selling"] = 1 if fd.get("selling") in ("1", 1) else 0
+    tdn = frappe.get_doc(tdoc)
+    tdn.insert(ignore_permissions=True)
+    out = {"name": tdn.name}
+    done = True
+
 if act == "party_find":
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     nmf = "customer_name" if PDT == "Customer" else "supplier_name"

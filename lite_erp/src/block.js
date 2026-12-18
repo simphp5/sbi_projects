@@ -416,9 +416,15 @@ function frameAmounts() {
 // purchase order / purchase invoice inside Lite ERP: a short form (site, supplier, items, taxes, totals) with
 // "Show all fields" to see everything, and "Create purchase tax invoice" on a saved purchase order
 const SIMPLE_FORMS = {
-	"Purchase Order": { keep: ["supplier", "supplier_name", "supplier_gstin", "transaction_date", "schedule_date", "company", "project", "set_warehouse",
-		"items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "per_billed", "per_received"],
-		labels: { project: "Project / site", set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
+	// the 8 numbered parts of the purchase order (the installer puts the boxes in this order)
+	"Purchase Order": { keep: ["supplier", "supplier_name", "supplier_gstin", "gst_category", "supplier_address", "address_display", "contact_person", "contact_display",
+		"contact_mobile", "contact_email", "shipping_address", "shipping_address_display", "set_warehouse", "schedule_date", "billing_address", "billing_address_display",
+		"company_gstin", "place_of_supply", "items", "total_qty", "total", "apply_discount_on", "additional_discount_percentage", "discount_amount",
+		"taxes_and_charges", "tax_category", "taxes", "net_total", "total_taxes_and_charges", "rounding_adjustment", "grand_total", "rounded_total", "in_words",
+		"sbi_po_terms_btns", "payment_terms_template", "payment_schedule", "tc_name", "terms", "project", "cost_center", "transaction_date", "company",
+		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received"],
+		labels: { set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST template", shipping_address: "Deliver to address",
+			billing_address: "SBI billing address", tc_name: "Terms & conditions", payment_terms_template: "Payment terms" } },
 	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
 		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
 		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project / site", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
@@ -477,6 +483,47 @@ function frameForms() {
 				});
 			}
 			bar.innerHTML = `<span class="text-muted">${show ? "All fields shown" : "Short form – only what is needed"}</span><a href="#" style="font-weight:600">${show ? "Short form" : "Show all fields"}</a>`;
+		}
+		// part 7: add a payment stage, or new terms & conditions, without leaving the order
+		const tb = frm.doctype === "Purchase Order" && frm.fields_dict.sbi_po_terms_btns;
+		if (tb && tb.$wrapper) {
+			if (frm.doc.docstatus !== 0) tb.$wrapper.html("");
+			else if (!tb.$wrapper.find(".lx-tbtns").length) {
+				tb.$wrapper.html(`<div class="lx-tbtns" style="display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 10px">
+					<button type="button" class="btn btn-default btn-sm" data-lx="pay">+ Add payment stage</button>
+					<button type="button" class="btn btn-default btn-sm" data-lx="tc">+ New terms &amp; conditions</button></div>`);
+				tb.$wrapper.on("click", "button[data-lx]", (ev) => {
+					const k = ev.currentTarget.dataset.lx;
+					if (k === "pay") {
+						const used = (frm.doc.payment_schedule || []).reduce((a, r) => a + Number(r.invoice_portion || 0), 0);
+						const dlg = new w.frappe.ui.Dialog({ title: "Add payment stage", fields: [
+							{ fieldname: "description", fieldtype: "Data", label: "Stage", default: used ? "" : "Advance", description: "e.g. Advance, On delivery, After installation" },
+							{ fieldname: "pct", fieldtype: "Percent", label: "% of the order value", reqd: 1, default: Math.max(0, 100 - used) },
+							{ fieldname: "days", fieldtype: "Int", label: "Days after the order date", default: 0 },
+						], primary_action_label: "Add", primary_action: (v) => {
+							const due = w.frappe.datetime.add_days(frm.doc.transaction_date || w.frappe.datetime.get_today(), Number(v.days || 0));
+							const row = frm.add_child("payment_schedule", { description: v.description || "", due_date: due });
+							w.frappe.model.set_value(row.doctype, row.name, "invoice_portion", Number(v.pct || 0));
+							frm.refresh_field("payment_schedule");
+							dlg.hide();
+						} });
+						dlg.show();
+					} else if (k === "tc") {
+						const dlg = new w.frappe.ui.Dialog({ title: "New terms & conditions", fields: [
+							{ fieldname: "title", fieldtype: "Data", label: "Short name", reqd: 1, description: "e.g. Steel supply terms" },
+							{ fieldname: "terms", fieldtype: "Text Editor", label: "Terms", reqd: 1 },
+						], primary_action_label: "Save and use", primary_action: async (v) => {
+							try {
+								const r = await call("tc_new", { kind: "purchase", title: v.title, terms: v.terms });
+								await frm.set_value("tc_name", r.name);
+								dlg.hide();
+								w.frappe.show_alert({ message: "Terms added to this order.", indicator: "green" }, 4);
+							} catch (e) { /* message shown */ }
+						} });
+						dlg.show();
+					}
+				});
+			}
 		}
 		// a saved purchase order: make its purchase tax invoice from the top bar
 		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {

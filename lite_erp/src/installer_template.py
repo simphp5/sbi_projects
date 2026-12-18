@@ -587,6 +587,58 @@ for pp in PROPS:
             "property": pp[2], "property_type": pp[4], "value": pp[3]}).insert(ignore_permissions=True)
     log("property set: " + psn)
 
+# purchase order form in 8 numbered parts (Lite ERP shows only these; "Show all fields" shows the rest below them)
+PO_LAYOUT = [
+    ["sbi_po_s1", "Section Break", "1. Vendor / supplier"], "supplier", "supplier_name", "supplier_gstin", "gst_category",
+    ["sbi_po_c1", "Column Break", ""], "supplier_address", "address_display", "contact_person", "contact_display", "contact_mobile", "contact_email",
+    ["sbi_po_s2", "Section Break", "2. Site – where to send (SBI address)"], "shipping_address", "shipping_address_display", "set_warehouse", "schedule_date",
+    ["sbi_po_c2", "Column Break", ""], "billing_address", "billing_address_display", "company_gstin", "place_of_supply",
+    ["sbi_po_s3", "Section Break", "3. Items to purchase"], "items", "total_qty", "total",
+    ["sbi_po_s4", "Section Break", "4. Discount"], "apply_discount_on", "additional_discount_percentage", "discount_amount",
+    ["sbi_po_s5", "Section Break", "5. Tax (filled by itself from the GST template)"], "taxes_and_charges", "tax_category", "taxes",
+    ["sbi_po_s6", "Section Break", "6. Amount summary"], "net_total", "total_taxes_and_charges", ["sbi_po_c6", "Column Break", ""],
+    "rounding_adjustment", "grand_total", "rounded_total", "in_words",
+    ["sbi_po_s7", "Section Break", "7. Terms – payment schedule and terms & conditions"], "sbi_po_terms_btns", "payment_terms_template", "payment_schedule",
+    "tc_name", "terms",
+    ["sbi_po_s8", "Section Break", "8. Other details – project, cost center, date"], "project", "cost_center", "transaction_date", ["sbi_po_c8", "Column Break", ""],
+    "company", "naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge",
+]
+if frappe.db.exists("DocType", "Purchase Order"):
+    prev = "supplier_section"
+    for it in PO_LAYOUT:
+        if isinstance(it, list):
+            cfn = "Purchase Order-" + it[0]
+            if not frappe.db.exists("Custom Field", cfn):
+                frappe.get_doc({"doctype": "Custom Field", "dt": "Purchase Order", "fieldname": it[0], "label": it[2], "fieldtype": it[1],
+                    "insert_after": prev}).insert(ignore_permissions=True)
+            else:
+                frappe.db.set_value("Custom Field", cfn, "label", it[2])
+            prev = it[0]
+    if not frappe.db.exists("Custom Field", "Purchase Order-sbi_po_terms_btns"):
+        frappe.get_doc({"doctype": "Custom Field", "dt": "Purchase Order", "fieldname": "sbi_po_terms_btns", "label": "Add terms", "fieldtype": "HTML",
+            "insert_after": "sbi_po_s7"}).insert(ignore_permissions=True)
+    frappe.clear_cache(doctype="Purchase Order")
+    pom = frappe.get_meta("Purchase Order")
+    have = [f.fieldname for f in pom.fields]
+    want = []
+    for it in PO_LAYOUT:
+        fn = it[0] if isinstance(it, list) else it
+        if fn in have and fn not in want:
+            want.append(fn)
+    rest = []
+    for fn in have:
+        if fn not in want:
+            rest.append(fn)
+    order = json.dumps(want + rest)
+    psn = frappe.db.get_value("Property Setter", {"doc_type": "Purchase Order", "property": "field_order", "doctype_or_field": "DocType"}, "name")
+    if psn:
+        frappe.db.set_value("Property Setter", psn, "value", order)
+    else:
+        frappe.get_doc({"doctype": "Property Setter", "doctype_or_field": "DocType", "doc_type": "Purchase Order", "property": "field_order",
+            "property_type": "Data", "value": order}).insert(ignore_permissions=True)
+    frappe.clear_cache(doctype="Purchase Order")
+    log("purchase order form: 8 numbered parts (" + str(len(want)) + " boxes in order)")
+
 # web push (iPhone Home Screen app / browsers): the site's key pair and each browser's subscription
 if not frappe.db.exists("DocType", "SBI Push Settings"):
     frappe.get_doc({"doctype": "DocType", "name": "SBI Push Settings", "module": module, "custom": 1, "issingle": 1,
