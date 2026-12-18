@@ -5683,7 +5683,8 @@ const FRAME_CSS = `
 	.page-head { top: 0 !important; }
 	body { padding-top: 0 !important; }
 	.main-section, .page-container, .layout-main-section-wrapper { margin-left: 0 !important; }
-	.page-body, .container.page-body { max-width: 100% !important; width: 100% !important; }`;
+	.page-body, .container.page-body { max-width: 100% !important; width: 100% !important; }
+	.page-head .custom-actions.hidden-md, .page-head .custom-actions.hidden-xs { display: flex !important; flex-wrap: wrap; gap: 4px; }`;
 
 function frameStyle() {
 	try {
@@ -5877,7 +5878,7 @@ function frameForms() {
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
 		}
 	};
-	w.$(w.document).on("form-refresh", (e, frm) => setTimeout(() => shape(frm || w.cur_frm), 50));
+	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
 // is the document open in the embedded desk this user's own?
