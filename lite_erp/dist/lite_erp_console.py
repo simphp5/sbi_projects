@@ -5869,10 +5869,10 @@ function frameForms() {
 		}
 		// a saved purchase order: make its purchase tax invoice from the top bar
 		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {
-			const make = () => w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm });
+			const make = () => { w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm }); };
 			frm.remove_custom_button("Create purchase tax invoice");
 			const b = frm.add_custom_button("Create purchase tax invoice", () => {
-				if (frm.doc.docstatus === 1) return make();
+				if (frm.doc.docstatus === 1) { make(); return; }
 				w.frappe.confirm("The purchase order is submitted first (it cannot be changed after that), then its purchase tax invoice opens. Continue?",
 					() => frm.savesubmit(null, () => setTimeout(make, 600)));
 			});
