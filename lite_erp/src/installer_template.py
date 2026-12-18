@@ -975,8 +975,26 @@ else:
     rss.save(ignore_permissions=True)
 log("reminder schedule saved: every 5 minutes")
 
+# no purchase order / purchase invoice is submitted without its project (site); bills that come from Tally are left alone
+PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frappe.session.user or "").startswith("tally.")):
+    pj = doc.get("project") or ""
+    if not pj:
+        for prow in doc.get("items") or []:
+            if prow.get("project"):
+                pj = prow.project
+                break
+    if not pj:
+        frappe.throw("Choose the Project (site) before submitting this " + doc.doctype + ". It is in part 8 – Other details – Project.")
+    if not doc.get("project"):
+        doc.project = pj
+    for prow in doc.get("items") or []:
+        if not prow.get("project"):
+            prow.project = pj
+"""
 # tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
 DECISION_SCRIPTS = [
+    ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
+    ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
     ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
 if eu and doc.status in ("Approved", "Rejected"):
     dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")

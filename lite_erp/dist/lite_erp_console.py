@@ -5830,11 +5830,12 @@ const SIMPLE_FORMS = {
 		"taxes_and_charges", "tax_category", "taxes", "net_total", "total_taxes_and_charges", "rounding_adjustment", "grand_total", "rounded_total", "in_words",
 		"sbi_po_terms_btns", "payment_terms_template", "payment_schedule", "tc_name", "terms", "project", "cost_center", "transaction_date", "company",
 		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received"],
-		labels: { set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST template", shipping_address: "Deliver to address",
+		labels: { set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST template", shipping_address: "Site address (deliver to)",
+			project: "Project (needed before submit)",
 			billing_address: "SBI billing address", tc_name: "Terms & conditions", payment_terms_template: "Payment terms" } },
 	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
 		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
-		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project / site", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
+		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project (needed before submit)", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
 };
 function frameForms() {
 	let w;
@@ -5949,6 +5950,23 @@ function frameForms() {
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
 		}
 	};
+	// project chosen on a purchase order / bill: its site address becomes the "deliver to" (shipping) address
+	const siteAddr = async (frm) => {
+		if (!frm || frm.doc.docstatus !== 0 || !frm.doc.project) return;
+		try {
+			const r = await w.frappe.db.get_value("Project", frm.doc.project, ["sbi_site_address_name", "sbi_site_address", "project_name"]);
+			const pv = (r && r.message) || {};
+			if (pv.sbi_site_address_name) {
+				if (frm.doc.shipping_address !== pv.sbi_site_address_name) await frm.set_value("shipping_address", pv.sbi_site_address_name);
+			} else if (pv.sbi_site_address && frm.fields_dict.shipping_address_display) {
+				await frm.set_value("shipping_address", "");
+				frm.set_value("shipping_address_display", (pv.project_name ? pv.project_name + " (site)\n" : "") + pv.sbi_site_address);
+			} else {
+				w.frappe.show_alert({ message: "This project has no site address yet – add it in the project (Lite ERP → Projects), or choose the deliver-to address.", indicator: "orange" }, 7);
+			}
+		} catch (e) { /* ignore */ }
+	};
+	["Purchase Order", "Purchase Invoice"].forEach((dt) => w.frappe.ui.form.on(dt, { project: (frm) => siteAddr(frm) }));
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }
@@ -6505,13 +6523,13 @@ function pfProjects() {
 	const list = P.projects || [];
 	box.classList.remove("hide");
 	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
-		<div class="opts"><label class="opt"><input type="radio" name="pf-p" value="__later" checked><b>I will add the project later</b><span>The ${esc(P.word)} opens now; fill the Project field when you know it</span></label></div>
+		<div class="opts"><label class="opt"><input type="radio" name="pf-p" value="__later" checked><b>I will add the project later</b><span>The ${esc(P.word)} opens now; fill the Project field when you know it${P.kind === "purchase" ? " – it is needed before Submit" : ""}</span></label></div>
 		${list.length ? `<div class="muted small">Or choose a project of this ${P.kind === "purchase" ? "supplier" : "customer"}:</div>
 			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}">
 				<b>${esc(p.project_name || p.name)}</b><span>${esc(p.name)} · ${esc(p.status || "")}</span></label>`).join("")}`
 			: `<div class="hint">No project yet with this ${P.kind === "purchase" ? "supplier" : "customer"}.</div><div class="opts">`}
 		<label class="opt"><input type="radio" name="pf-p" value="__other"><b>Another project…</b><span>Choose from all projects</span></label>
-		<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label></div>
+		${P.kind === "purchase" ? "" : `<label class="opt"><input type="radio" name="pf-p" value="__none"><b>No project for this ${esc(P.word)}</b><span>Tick only if it does not belong to any project</span></label>`}</div>
 		<div class="bar"><button class="btn pri big" data-act="pf-go">Next: ${esc(P.word)} details →</button></div>`;
 }
 function pfGo() {
@@ -16903,8 +16921,26 @@ else:
     rss.save(ignore_permissions=True)
 log("reminder schedule saved: every 5 minutes")
 
+# no purchase order / purchase invoice is submitted without its project (site); bills that come from Tally are left alone
+PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frappe.session.user or "").startswith("tally.")):
+    pj = doc.get("project") or ""
+    if not pj:
+        for prow in doc.get("items") or []:
+            if prow.get("project"):
+                pj = prow.project
+                break
+    if not pj:
+        frappe.throw("Choose the Project (site) before submitting this " + doc.doctype + ". It is in part 8 – Other details – Project.")
+    if not doc.get("project"):
+        doc.project = pj
+    for prow in doc.get("items") or []:
+        if not prow.get("project"):
+            prow.project = pj
+"""
 # tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
 DECISION_SCRIPTS = [
+    ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
+    ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
     ["SBI Leave Decision Alert", "Leave Application", "After Submit", """eu = frappe.db.get_value("Employee", doc.employee, "user_id")
 if eu and doc.status in ("Approved", "Rejected"):
     dates = frappe.utils.formatdate(doc.from_date) + ((" to " + frappe.utils.formatdate(doc.to_date)) if str(doc.to_date) != str(doc.from_date) else "")
