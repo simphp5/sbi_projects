@@ -433,10 +433,15 @@ function frameForms() {
 		if (!cfg) return;
 		const show = full();
 		const keep = cfg.keep;
-		let tab = null, tabKeep = {};
+		let tab = null, sec = null, tabKeep = {};
 		(frm.meta.fields || []).forEach((df) => {
-			if (df.fieldtype === "Tab Break") { tab = df.fieldname; return; }
-			if (keep.indexOf(df.fieldname) >= 0 && tab) tabKeep[tab] = 1;
+			if (df.fieldtype === "Tab Break") { tab = df.fieldname; sec = null; return; }
+			if (df.fieldtype === "Section Break") { sec = df; return; }
+			if (keep.indexOf(df.fieldname) >= 0) {
+				if (tab) tabKeep[tab] = 1;
+				// a kept box inside a section that is hidden by default (project sits in "Accounting dimensions")
+				if (sec && sec.hidden && !sec.__lx_open) { sec.__lx_open = 1; frm.set_df_property(sec.fieldname, "hidden", 0); }
+			}
 		});
 		(frm.meta.fields || []).forEach((df) => {
 			if (["Section Break", "Column Break"].indexOf(df.fieldtype) >= 0) return;
@@ -448,12 +453,24 @@ function frameForms() {
 			frm.toggle_display(df.fieldname, show);
 		});
 		if (!frm.__lx_labels) { frm.__lx_labels = 1; Object.keys(cfg.labels || {}).forEach((f) => { if (frm.fields_dict[f]) frm.set_df_property(f, "label", cfg.labels[f]); }); }
-		frm.remove_custom_button("Simple view");
-		frm.remove_custom_button("Show all fields");
-		frm.add_custom_button(show ? "Simple view" : "Show all fields", () => {
-			try { w.localStorage.setItem("lx_full_form", show ? "0" : "1"); } catch (e) { /* ignore */ }
-			shape(frm);
-		});
+		// "Show all fields" / "Short form" link on top of the form
+		const wrap = frm.layout && frm.layout.wrapper ? (frm.layout.wrapper.get ? frm.layout.wrapper.get(0) : frm.layout.wrapper) : null;
+		if (wrap) {
+			let bar = wrap.querySelector(":scope > .lx-formbar");
+			if (!bar) {
+				bar = w.document.createElement("div");
+				bar.className = "lx-formbar";
+				bar.style.cssText = "display:flex;justify-content:flex-end;gap:10px;padding:6px 16px 0;font-size:12.5px";
+				wrap.insertBefore(bar, wrap.firstChild);
+				bar.addEventListener("click", (ev) => {
+					if (!ev.target.closest("a")) return;
+					ev.preventDefault();
+					try { w.localStorage.setItem("lx_full_form", full() ? "0" : "1"); } catch (x) { /* ignore */ }
+					shape(frm);
+				});
+			}
+			bar.innerHTML = `<span class="text-muted">${show ? "All fields shown" : "Short form – only what is needed"}</span><a href="#" style="font-weight:600">${show ? "Short form" : "Show all fields"}</a>`;
+		}
 		// a saved purchase order: make its purchase tax invoice from the top bar
 		if (frm.doctype === "Purchase Order" && !frm.doc.__islocal && frm.doc.docstatus < 2 && Number(frm.doc.per_billed || 0) < 100) {
 			const make = () => w.frappe.model.open_mapped_doc({ method: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", frm: frm });
