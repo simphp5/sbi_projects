@@ -717,3 +717,7 @@ table.fmt th { background: #e8f0fe; }
 .lx-phonewall h2 { margin: 8px 0; font-size: 20px; }
 .lx-phonewall p { color: var(--text-muted); font-size: 14px; line-height: 1.5; }
 .lx-phonewall .btn.big { display: block; padding: 13px; font-size: 15px; text-decoration: none; margin: 14px 0 6px; border-radius: 12px; }
+/* HR: attendance completion bar */
+.att-tile .attbar { height: 6px; border-radius: 4px; background: var(--bg-gray, #e5e7eb); overflow: hidden; margin: 4px 0 2px; }
+.att-tile .attbar i { display: block; height: 100%; background: #16a34a; border-radius: 4px; }
+.att-tile .v.neg + .attbar i { background: #f59e0b; }

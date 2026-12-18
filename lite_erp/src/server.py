@@ -55,7 +55,7 @@ if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
@@ -701,6 +701,37 @@ OFFICE_SQL = """select c.employee, max(e.employee_name) employee_name, max(e.com
     where date(c.time) between %(f)s and %(t)s""" + (" and e.company=%(c)s" if company else "") + NO_TEST_E + """
     group by c.employee, date(c.time) order by c.employee, d"""
 
+# manual attendance (HR): labels and holiday lists
+ATT_REASON = frappe.db.exists("DocType", "Attendance") and frappe.get_meta("Attendance").has_field("sbi_att_reason")
+LT_SHORT = {"Casual Leave": "CL", "Medical Leave": "ML", "Sick Leave": "SL", "Restricted Holiday": "RH", "Compensatory Off": "CO",
+    "Leave Without Pay": "LoP", "Privilege Leave": "PL"}
+def att_label(a, short=LT_SHORT):
+    if a.status == "On Leave":
+        return short.get(a.leave_type) or a.leave_type or "Leave"
+    if a.status == "Absent":
+        return "Not reported" if "not reported" in (a.reason or "").lower() else ("LoP" if "loss of pay" in (a.reason or "").lower() else "Absent")
+    return a.status
+HOL_LISTS = []
+if act in ("hr", "hr_att_manual") and frappe.db.exists("DocType", "Holiday List"):
+    for x in sql("select distinct holiday_list from `tabHoliday List Assignment` where docstatus=1" + (" and assigned_to=%(c)s" if company else ""), pf) if frappe.db.exists("DocType", "Holiday List Assignment") else []:
+        if x[0] and x[0] not in HOL_LISTS:
+            HOL_LISTS.append(x[0])
+    for x in sql("select default_holiday_list from `tabCompany`" + (" where name=%(c)s" if company else ""), pf):
+        if x[0] and x[0] not in HOL_LISTS:
+            HOL_LISTS.append(x[0])
+HOL_LISTS_SQL = "''"
+if HOL_LISTS:
+    hl_keys = []
+    for hl_i in range(len(HOL_LISTS)):
+        pf["hl" + str(hl_i)] = HOL_LISTS[hl_i]
+        hl_keys.append("%(hl" + str(hl_i) + ")s")
+    HOL_LISTS_SQL = ", ".join(hl_keys)
+LEAVE_OTHERS = []
+if act in ("hr", "hr_att_manual") and frappe.db.exists("DocType", "Leave Type"):
+    for x in sql("select name from `tabLeave Type` order by name"):
+        if x[0] not in ("Casual Leave", "Medical Leave", "Restricted Holiday", "Compensatory Off", "Leave Without Pay"):
+            LEAVE_OTHERS.append(x[0])
+
 if act == "hr":
     pc = " and project in (select name from `tabProject` where company=%(c)s)" if company else ""
     sites = []
@@ -717,7 +748,7 @@ if act == "hr":
     emp = {"active": 0, "status": []}
     staff = []
     if frappe.db.exists("DocType", "Employee"):
-        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id from `tabEmployee` where status='Active'" + ec + NO_TEST + " order by employee_name", pf, as_dict=1)
+        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id, date_of_joining from `tabEmployee` where status='Active'" + ec + NO_TEST + " order by employee_name", pf, as_dict=1)
         emp["active"] = len(staff)
     if frappe.db.exists("DocType", "Attendance"):
         emp["status"] = sql("select status, count(*) n from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1" + ec + NO_TEST_EMP +
@@ -783,8 +814,54 @@ if act == "hr":
         pend[pair[0]] = 0
         if frappe.db.exists("DocType", pair[1]):
             pend[pair[0]] = int(sql("select count(*) from `tab" + pair[1] + "` where " + pair[2] + ec, pf)[0][0] or 0)
+    # attendance completion: every working day (not Sunday, not a holiday, up to today, from joining) needs an attendance record
+    hol_d = {}
+    for h in sql("select holiday_date from `tabHoliday` where parent in (" + HOL_LISTS_SQL + ") and holiday_date between %(f)s and %(t)s", pf):
+        hol_d[str(h[0])] = 1
+    wdays = []
+    wd_cur = frappe.utils.getdate(HR_F)
+    wd_end = frappe.utils.getdate(HR_T)
+    if wd_end > frappe.utils.getdate(frappe.utils.nowdate()):
+        wd_end = frappe.utils.getdate(frappe.utils.nowdate())
+    while wd_cur <= wd_end:
+        if wd_cur.weekday() != 6 and not hol_d.get(str(wd_cur)):
+            wdays.append(str(wd_cur))
+        wd_cur = frappe.utils.add_days(wd_cur, 1)
+    att_map = {}
+    if frappe.db.exists("DocType", "Attendance"):
+        att_cols = "employee, attendance_date d, status, ifnull(leave_type, '') leave_type, " + ("ifnull(sbi_att_reason, '')" if ATT_REASON else "''") + " reason"
+        for a in sql("select " + att_cols + " from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1", pf, as_dict=1):
+            att_map[a.employee + "|" + str(a.d)] = att_label(a)
+    joins = {}
+    for s in staff:
+        joins[s.name] = str(s.date_of_joining or "")
+    a_exp = 0
+    a_mark = 0
+    for r in rows:
+        jd = joins.get(r["employee"], "")
+        ne = 0
+        nm = 0
+        first_p = ""
+        for x in wdays:
+            if jd and x < jd:
+                continue
+            ne = ne + 1
+            if att_map.get(r["employee"] + "|" + x):
+                nm = nm + 1
+            elif not first_p:
+                first_p = x
+        r["att_exp"] = ne
+        r["att_marked"] = nm
+        r["att_pending"] = ne - nm
+        r["att_first_pending"] = first_p
+        if HR_F == HR_T:
+            r["att"] = att_map.get(r["employee"] + "|" + HR_F, "")
+        a_exp = a_exp + ne
+        a_mark = a_mark + nm
+    att_done = {"expected": a_exp, "marked": a_mark, "pending": a_exp - a_mark, "work_days": len(wdays),
+        "off_day": 1 if (HR_F == HR_T and not wdays and frappe.utils.getdate(HR_F) <= frappe.utils.getdate(frappe.utils.nowdate())) else 0}
     out = {"from_date": HR_F, "to_date": HR_T, "sites": sites, "labour_total": labour_total, "employees": emp, "office": rows,
-        "pending": pend, "settings": HRS, "office_ready": 1 if CK_PLUS else 0}
+        "pending": pend, "settings": HRS, "office_ready": 1 if CK_PLUS else 0, "att_done": att_done, "leave_types": LEAVE_OTHERS}
     done = True
 
 if act == "hr_site":
@@ -855,6 +932,91 @@ if act == "hr_settings_save":
     for k in vals:
         frappe.db.set_value("HR Settings", "HR Settings", k, vals[k])
     out = {"ok": 1}
+    done = True
+
+# HR marks a day (or days) by hand: present / half day / leave (CL ML RH CO other) / loss of pay / not reported
+if act == "hr_att_manual":
+    am_emp = fd.get("employee") or ""
+    if not am_emp or not frappe.db.exists("Employee", am_emp):
+        frappe.throw("Choose the employee.")
+    am_e = frappe.db.get_value("Employee", am_emp, ["employee_name", "company", "date_of_joining"], as_dict=1)
+    am_kind = fd.get("kind") or ""
+    am_lt = fd.get("leave_type") or ""
+    am_note = (fd.get("reason") or "").strip()[:140]
+    am_rep = str(fd.get("replace") or "0") in ("1", "true")
+    am_map = {"present": "Present", "half": "Half Day", "leave": "On Leave", "lop": "On Leave", "nr": "Absent"}
+    if am_kind not in am_map:
+        frappe.throw("Choose what to mark.")
+    am_st = am_map[am_kind]
+    if am_kind == "leave":
+        am_lt = {"CL": "Casual Leave", "ML": "Medical Leave", "RH": "Restricted Holiday", "CO": "Compensatory Off"}.get(am_lt, am_lt)
+        if not am_lt or not frappe.db.exists("Leave Type", am_lt):
+            frappe.throw("Choose the leave type (" + (am_lt or "none") + " is not set up).")
+    elif am_kind == "lop":
+        am_lt = "Leave Without Pay" if frappe.db.exists("Leave Type", "Leave Without Pay") else ""
+        if not am_lt:
+            am_st = "Absent"
+        if not am_note:
+            am_note = "Loss of pay"
+    else:
+        am_lt = ""
+    if am_kind == "nr":
+        am_note = "Not reported" + ((" – " + am_note) if am_note and "not reported" not in am_note.lower() else "")
+    am_f = frappe.utils.getdate(fd.get("from_date") or frappe.utils.nowdate())
+    am_t = frappe.utils.getdate(fd.get("to_date") or str(am_f))
+    if am_t < am_f:
+        am_x = am_f
+        am_f = am_t
+        am_t = am_x
+    if am_t > frappe.utils.getdate(frappe.utils.nowdate()):
+        frappe.throw("Attendance cannot be marked for a future date. For planned leave, use Apply leave (Leave Application).")
+    if (am_t - am_f).days > 62:
+        frappe.throw("Mark at most two months at a time.")
+    am_hol = {}
+    pf["am_f"] = str(am_f)
+    pf["am_t"] = str(am_t)
+    for h in sql("select holiday_date from `tabHoliday` where parent in (" + HOL_LISTS_SQL + ") and holiday_date between %(am_f)s and %(am_t)s", pf):
+        am_hol[str(h[0])] = 1
+    am_join = str(am_e.date_of_joining or "")
+    made = []
+    skipped = []
+    errors = []
+    am_cur = am_f
+    while am_cur <= am_t:
+        ds = str(am_cur)
+        am_cur = frappe.utils.add_days(am_cur, 1)
+        if am_join and ds < am_join:
+            skipped.append(ds + " (before joining)")
+            continue
+        off = frappe.utils.getdate(ds).weekday() == 6 or am_hol.get(ds)
+        if off and am_kind not in ("present", "half"):
+            skipped.append(ds + (" (Sunday)" if frappe.utils.getdate(ds).weekday() == 6 else " (holiday)"))
+            continue
+        have = frappe.get_all("Attendance", filters={"employee": am_emp, "attendance_date": ds, "docstatus": ["<", 2]}, fields=["name", "docstatus", "status"])
+        if have and not am_rep:
+            skipped.append(ds + " (already " + have[0].status + ")")
+            continue
+        try:
+            for hv in have:
+                if hv.docstatus == 1:
+                    od = frappe.get_doc("Attendance", hv.name)
+                    od.flags.ignore_permissions = True
+                    od.cancel()
+                else:
+                    frappe.delete_doc("Attendance", hv.name, ignore_permissions=True)
+            att = frappe.get_doc({"doctype": "Attendance", "employee": am_emp, "attendance_date": ds, "status": am_st, "company": am_e.company})
+            if am_lt:
+                att.leave_type = am_lt
+            if ATT_REASON:
+                att.sbi_att_reason = am_note
+            att.flags.ignore_permissions = True
+            att.insert(ignore_permissions=True)
+            att.submit()
+            made.append(ds)
+        except Exception as e:
+            errors.append(ds + ": " + frappe.utils.strip_html(str(e))[:160])
+    out = {"made": made, "skipped": skipped, "errors": errors, "employee_name": am_e.employee_name,
+        "label": (LT_SHORT.get(am_lt) or am_lt) if am_st == "On Leave" else ("Not reported" if am_kind == "nr" else am_st)}
     done = True
 
 if act == "hr_mark_att":

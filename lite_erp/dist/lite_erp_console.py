@@ -81,7 +81,7 @@ if not AREAS:
     frappe.throw("You do not have access to Lite ERP.")
 AREA_ACTS = {
     "me": ["me_home", "me_att_req", "me_leave_req", "me_profile", "me_profile_save", "me_cancel_req", "set_password"],
-    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
+    "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
     "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
@@ -727,6 +727,37 @@ OFFICE_SQL = """select c.employee, max(e.employee_name) employee_name, max(e.com
     where date(c.time) between %(f)s and %(t)s""" + (" and e.company=%(c)s" if company else "") + NO_TEST_E + """
     group by c.employee, date(c.time) order by c.employee, d"""
 
+# manual attendance (HR): labels and holiday lists
+ATT_REASON = frappe.db.exists("DocType", "Attendance") and frappe.get_meta("Attendance").has_field("sbi_att_reason")
+LT_SHORT = {"Casual Leave": "CL", "Medical Leave": "ML", "Sick Leave": "SL", "Restricted Holiday": "RH", "Compensatory Off": "CO",
+    "Leave Without Pay": "LoP", "Privilege Leave": "PL"}
+def att_label(a, short=LT_SHORT):
+    if a.status == "On Leave":
+        return short.get(a.leave_type) or a.leave_type or "Leave"
+    if a.status == "Absent":
+        return "Not reported" if "not reported" in (a.reason or "").lower() else ("LoP" if "loss of pay" in (a.reason or "").lower() else "Absent")
+    return a.status
+HOL_LISTS = []
+if act in ("hr", "hr_att_manual") and frappe.db.exists("DocType", "Holiday List"):
+    for x in sql("select distinct holiday_list from `tabHoliday List Assignment` where docstatus=1" + (" and assigned_to=%(c)s" if company else ""), pf) if frappe.db.exists("DocType", "Holiday List Assignment") else []:
+        if x[0] and x[0] not in HOL_LISTS:
+            HOL_LISTS.append(x[0])
+    for x in sql("select default_holiday_list from `tabCompany`" + (" where name=%(c)s" if company else ""), pf):
+        if x[0] and x[0] not in HOL_LISTS:
+            HOL_LISTS.append(x[0])
+HOL_LISTS_SQL = "''"
+if HOL_LISTS:
+    hl_keys = []
+    for hl_i in range(len(HOL_LISTS)):
+        pf["hl" + str(hl_i)] = HOL_LISTS[hl_i]
+        hl_keys.append("%(hl" + str(hl_i) + ")s")
+    HOL_LISTS_SQL = ", ".join(hl_keys)
+LEAVE_OTHERS = []
+if act in ("hr", "hr_att_manual") and frappe.db.exists("DocType", "Leave Type"):
+    for x in sql("select name from `tabLeave Type` order by name"):
+        if x[0] not in ("Casual Leave", "Medical Leave", "Restricted Holiday", "Compensatory Off", "Leave Without Pay"):
+            LEAVE_OTHERS.append(x[0])
+
 if act == "hr":
     pc = " and project in (select name from `tabProject` where company=%(c)s)" if company else ""
     sites = []
@@ -743,7 +774,7 @@ if act == "hr":
     emp = {"active": 0, "status": []}
     staff = []
     if frappe.db.exists("DocType", "Employee"):
-        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id from `tabEmployee` where status='Active'" + ec + NO_TEST + " order by employee_name", pf, as_dict=1)
+        staff = sql("select name, employee_name, designation, ifnull(user_id, '') user_id, date_of_joining from `tabEmployee` where status='Active'" + ec + NO_TEST + " order by employee_name", pf, as_dict=1)
         emp["active"] = len(staff)
     if frappe.db.exists("DocType", "Attendance"):
         emp["status"] = sql("select status, count(*) n from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1" + ec + NO_TEST_EMP +
@@ -809,8 +840,54 @@ if act == "hr":
         pend[pair[0]] = 0
         if frappe.db.exists("DocType", pair[1]):
             pend[pair[0]] = int(sql("select count(*) from `tab" + pair[1] + "` where " + pair[2] + ec, pf)[0][0] or 0)
+    # attendance completion: every working day (not Sunday, not a holiday, up to today, from joining) needs an attendance record
+    hol_d = {}
+    for h in sql("select holiday_date from `tabHoliday` where parent in (" + HOL_LISTS_SQL + ") and holiday_date between %(f)s and %(t)s", pf):
+        hol_d[str(h[0])] = 1
+    wdays = []
+    wd_cur = frappe.utils.getdate(HR_F)
+    wd_end = frappe.utils.getdate(HR_T)
+    if wd_end > frappe.utils.getdate(frappe.utils.nowdate()):
+        wd_end = frappe.utils.getdate(frappe.utils.nowdate())
+    while wd_cur <= wd_end:
+        if wd_cur.weekday() != 6 and not hol_d.get(str(wd_cur)):
+            wdays.append(str(wd_cur))
+        wd_cur = frappe.utils.add_days(wd_cur, 1)
+    att_map = {}
+    if frappe.db.exists("DocType", "Attendance"):
+        att_cols = "employee, attendance_date d, status, ifnull(leave_type, '') leave_type, " + ("ifnull(sbi_att_reason, '')" if ATT_REASON else "''") + " reason"
+        for a in sql("select " + att_cols + " from `tabAttendance` where attendance_date between %(f)s and %(t)s and docstatus=1", pf, as_dict=1):
+            att_map[a.employee + "|" + str(a.d)] = att_label(a)
+    joins = {}
+    for s in staff:
+        joins[s.name] = str(s.date_of_joining or "")
+    a_exp = 0
+    a_mark = 0
+    for r in rows:
+        jd = joins.get(r["employee"], "")
+        ne = 0
+        nm = 0
+        first_p = ""
+        for x in wdays:
+            if jd and x < jd:
+                continue
+            ne = ne + 1
+            if att_map.get(r["employee"] + "|" + x):
+                nm = nm + 1
+            elif not first_p:
+                first_p = x
+        r["att_exp"] = ne
+        r["att_marked"] = nm
+        r["att_pending"] = ne - nm
+        r["att_first_pending"] = first_p
+        if HR_F == HR_T:
+            r["att"] = att_map.get(r["employee"] + "|" + HR_F, "")
+        a_exp = a_exp + ne
+        a_mark = a_mark + nm
+    att_done = {"expected": a_exp, "marked": a_mark, "pending": a_exp - a_mark, "work_days": len(wdays),
+        "off_day": 1 if (HR_F == HR_T and not wdays and frappe.utils.getdate(HR_F) <= frappe.utils.getdate(frappe.utils.nowdate())) else 0}
     out = {"from_date": HR_F, "to_date": HR_T, "sites": sites, "labour_total": labour_total, "employees": emp, "office": rows,
-        "pending": pend, "settings": HRS, "office_ready": 1 if CK_PLUS else 0}
+        "pending": pend, "settings": HRS, "office_ready": 1 if CK_PLUS else 0, "att_done": att_done, "leave_types": LEAVE_OTHERS}
     done = True
 
 if act == "hr_site":
@@ -881,6 +958,91 @@ if act == "hr_settings_save":
     for k in vals:
         frappe.db.set_value("HR Settings", "HR Settings", k, vals[k])
     out = {"ok": 1}
+    done = True
+
+# HR marks a day (or days) by hand: present / half day / leave (CL ML RH CO other) / loss of pay / not reported
+if act == "hr_att_manual":
+    am_emp = fd.get("employee") or ""
+    if not am_emp or not frappe.db.exists("Employee", am_emp):
+        frappe.throw("Choose the employee.")
+    am_e = frappe.db.get_value("Employee", am_emp, ["employee_name", "company", "date_of_joining"], as_dict=1)
+    am_kind = fd.get("kind") or ""
+    am_lt = fd.get("leave_type") or ""
+    am_note = (fd.get("reason") or "").strip()[:140]
+    am_rep = str(fd.get("replace") or "0") in ("1", "true")
+    am_map = {"present": "Present", "half": "Half Day", "leave": "On Leave", "lop": "On Leave", "nr": "Absent"}
+    if am_kind not in am_map:
+        frappe.throw("Choose what to mark.")
+    am_st = am_map[am_kind]
+    if am_kind == "leave":
+        am_lt = {"CL": "Casual Leave", "ML": "Medical Leave", "RH": "Restricted Holiday", "CO": "Compensatory Off"}.get(am_lt, am_lt)
+        if not am_lt or not frappe.db.exists("Leave Type", am_lt):
+            frappe.throw("Choose the leave type (" + (am_lt or "none") + " is not set up).")
+    elif am_kind == "lop":
+        am_lt = "Leave Without Pay" if frappe.db.exists("Leave Type", "Leave Without Pay") else ""
+        if not am_lt:
+            am_st = "Absent"
+        if not am_note:
+            am_note = "Loss of pay"
+    else:
+        am_lt = ""
+    if am_kind == "nr":
+        am_note = "Not reported" + ((" – " + am_note) if am_note and "not reported" not in am_note.lower() else "")
+    am_f = frappe.utils.getdate(fd.get("from_date") or frappe.utils.nowdate())
+    am_t = frappe.utils.getdate(fd.get("to_date") or str(am_f))
+    if am_t < am_f:
+        am_x = am_f
+        am_f = am_t
+        am_t = am_x
+    if am_t > frappe.utils.getdate(frappe.utils.nowdate()):
+        frappe.throw("Attendance cannot be marked for a future date. For planned leave, use Apply leave (Leave Application).")
+    if (am_t - am_f).days > 62:
+        frappe.throw("Mark at most two months at a time.")
+    am_hol = {}
+    pf["am_f"] = str(am_f)
+    pf["am_t"] = str(am_t)
+    for h in sql("select holiday_date from `tabHoliday` where parent in (" + HOL_LISTS_SQL + ") and holiday_date between %(am_f)s and %(am_t)s", pf):
+        am_hol[str(h[0])] = 1
+    am_join = str(am_e.date_of_joining or "")
+    made = []
+    skipped = []
+    errors = []
+    am_cur = am_f
+    while am_cur <= am_t:
+        ds = str(am_cur)
+        am_cur = frappe.utils.add_days(am_cur, 1)
+        if am_join and ds < am_join:
+            skipped.append(ds + " (before joining)")
+            continue
+        off = frappe.utils.getdate(ds).weekday() == 6 or am_hol.get(ds)
+        if off and am_kind not in ("present", "half"):
+            skipped.append(ds + (" (Sunday)" if frappe.utils.getdate(ds).weekday() == 6 else " (holiday)"))
+            continue
+        have = frappe.get_all("Attendance", filters={"employee": am_emp, "attendance_date": ds, "docstatus": ["<", 2]}, fields=["name", "docstatus", "status"])
+        if have and not am_rep:
+            skipped.append(ds + " (already " + have[0].status + ")")
+            continue
+        try:
+            for hv in have:
+                if hv.docstatus == 1:
+                    od = frappe.get_doc("Attendance", hv.name)
+                    od.flags.ignore_permissions = True
+                    od.cancel()
+                else:
+                    frappe.delete_doc("Attendance", hv.name, ignore_permissions=True)
+            att = frappe.get_doc({"doctype": "Attendance", "employee": am_emp, "attendance_date": ds, "status": am_st, "company": am_e.company})
+            if am_lt:
+                att.leave_type = am_lt
+            if ATT_REASON:
+                att.sbi_att_reason = am_note
+            att.flags.ignore_permissions = True
+            att.insert(ignore_permissions=True)
+            att.submit()
+            made.append(ds)
+        except Exception as e:
+            errors.append(ds + ": " + frappe.utils.strip_html(str(e))[:160])
+    out = {"made": made, "skipped": skipped, "errors": errors, "employee_name": am_e.employee_name,
+        "label": (LT_SHORT.get(am_lt) or am_lt) if am_st == "On Leave" else ("Not reported" if am_kind == "nr" else am_st)}
     done = True
 
 if act == "hr_mark_att":
@@ -5527,7 +5689,11 @@ table.fmt th { background: #e8f0fe; }
 .lx-phonewall .pw-ic { font-size: 40px; }
 .lx-phonewall h2 { margin: 8px 0; font-size: 20px; }
 .lx-phonewall p { color: var(--text-muted); font-size: 14px; line-height: 1.5; }
-.lx-phonewall .btn.big { display: block; padding: 13px; font-size: 15px; text-decoration: none; margin: 14px 0 6px; border-radius: 12px; }'''
+.lx-phonewall .btn.big { display: block; padding: 13px; font-size: 15px; text-decoration: none; margin: 14px 0 6px; border-radius: 12px; }
+/* HR: attendance completion bar */
+.att-tile .attbar { height: 6px; border-radius: 4px; background: var(--bg-gray, #e5e7eb); overflow: hidden; margin: 4px 0 2px; }
+.att-tile .attbar i { display: block; height: 100%; background: #16a34a; border-radius: 4px; }
+.att-tile .v.neg + .attbar i { background: #f59e0b; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -8932,8 +9098,15 @@ async function viewHr(day) {
 	const inNow = office.filter((o) => o.last_type === "IN").length;
 	const p = d.pending || {};
 	const period = one ? dt(r[0]) : dt(r[0]) + " – " + dt(r[1]);
+	const ad = d.att_done || {};
+	const pct = ad.expected ? Math.round(ad.marked * 100 / ad.expected) : 100;
+	S.hrD = d;
 	let h = `<h2 class="t">Attendance <span class="muted">${period}</span></h2>${hrBar()}
 		<div class="tiles">
+			<div class="tile go att-tile" data-act="hr-pending"><div class="l">Attendance completion</div>
+				<div class="v ${ad.pending ? "neg" : ""}">${ad.off_day ? "Off day" : pct + "%"}</div>
+				<div class="attbar"><i style="width:${ad.off_day ? 100 : pct}%"></i></div>
+				<div class="s">${ad.off_day ? "Sunday / holiday – nothing to mark" : `${ad.marked || 0} of ${ad.expected || 0} staff-days marked${ad.pending ? ` · <b class="neg">${ad.pending} pending</b> – click to see who` : " · all done"}`}</div></div>
 			<div class="tile"><div class="l">${one ? "Site labour present" : "Site labour-days"}</div><div class="v">${present}</div><div class="s">${one ? "of " + (d.labour_total || 0) + " active labour" : "worker × days, " + (d.labour_total || 0) + " active labour"}</div></div>
 			<div class="tile"><div class="l">Labour wages</div><div class="v">${money(wage)}</div><div class="s">daily wage × days present</div></div>
 			<div class="tile"><div class="l">Punched outside the site</div><div class="v ${outside ? "neg" : ""}">${outside}</div><div class="s">outside the geofence</div></div>
@@ -8954,9 +9127,11 @@ async function viewHr(day) {
 		const noLogin = office.filter((o) => o.no_login).length;
 		if (noLogin) h += `<div class="warn nolog">${noLogin} staff have no login, so they cannot put attendance from the SBI Office mobile app.
 			<button class="btn sm pri" data-act="hr-logins">Give attendance login to all ${noLogin}</button></div>`;
+		const list = S.hrPendOnly ? office.filter((o) => o.att_pending) : office;
+		if (S.hrPendOnly) h += `<div class="hint">Showing only staff with attendance not marked (${list.length}). <a data-act="hr-pending">Show everyone</a></div>`;
 		h += `<table><thead><tr><th>Employee</th>${one ? "<th>In</th><th>Out</th><th>Status</th>" : `<th class="r">Days</th><th class="r">Full</th><th class="r">Half</th><th class="r">Late</th><th class="r">No OUT</th>`}
-			<th class="r">Hours</th><th>Location</th></tr></thead><tbody>`;
-		office.forEach((o) => {
+			<th class="r">Hours</th><th>Location</th><th>Attendance</th></tr></thead><tbody>`;
+		list.forEach((o) => {
 			const status = !o.punches ? (o.no_login ? `<span class="pill orange click" data-act="hr-logins" data-e="${esc(o.employee)}" title="Give this person a login for the SBI Office app">no login · give login</span>` : `<span class="pill">not punched</span>`)
 				: o.last_type === "IN" ? `<span class="pill green">in office</span>` : `<span class="pill">left</span>`;
 			h += `<tr class="click" data-act="hr-emp" data-e="${esc(o.employee)}"><td><b>${esc(o.employee_name || o.employee)}</b><div class="muted">${esc(o.designation || o.employee)}</div></td>
@@ -8964,12 +9139,16 @@ async function viewHr(day) {
 					: `<td class="r"><b>${o.days || 0}</b></td><td class="r">${o.full || 0}</td><td class="r">${o.half || 0}</td><td class="r ${o.late ? "neg" : ""}">${o.late || 0}</td><td class="r ${o.no_out ? "neg" : ""}">${o.no_out || 0}</td>`}
 				<td class="r">${o.hours ? Number(o.hours).toFixed(2) : "–"}</td>
 				<td>${o.outside ? `<span class="pill red">${o.outside} outside</span>` : o.punches ? `<span class="pill green">inside</span>` : ""} <span class="muted">${kmTxt(o.max_dist)}</span>
-					${o.face_bad ? ` <span class="pill red" title="Punch selfie did not match the saved face photos – allowed after 3 tries. Click the name to see the photos.">face not matched ×${o.face_bad}</span>` : ""}</td></tr>`;
+					${o.face_bad ? ` <span class="pill red" title="Punch selfie did not match the saved face photos – allowed after 3 tries. Click the name to see the photos.">face not matched ×${o.face_bad}</span>` : ""}</td>
+				<td style="white-space:nowrap">${one ? (o.att ? attPill(o.att) : o.att_exp ? `<span class="pill orange">not marked</span>` : `<span class="muted">–</span>`)
+					: `<b>${o.att_marked || 0}</b>/${o.att_exp || 0} ${o.att_pending ? `<span class="pill orange">${o.att_pending} pending</span>` : o.att_exp ? `<span class="pill green">done</span>` : ""}`}
+					<button class="btn sm" data-act="hr-att" data-e="${esc(o.employee)}" data-d="${esc(one ? r[0] : (o.att_first_pending || r[1]))}">Mark</button></td></tr>`;
 		});
 		h += `</tbody></table>`;
 	}
 	const sm = salaryMonth((S.hrSet || {}).start_day, r[1], 0);
 	h += `<div class="bar"><button class="btn" data-act="hr-mark" data-f="${r[0]}" data-t="${r[1]}" title="Make Attendance records from the punches">Mark staff attendance from punches (${period})</button>
+		<button class="btn pri" data-act="hr-att" data-d="${one ? r[0] : ""}">Mark attendance by hand (leave / LoP / not reported)</button>
 		<button class="btn" data-act="hr-payroll" data-f="${sm[0]}" data-t="${sm[1]}">Run payroll for ${dt(sm[0])} – ${dt(sm[1])}</button></div>
 		<div class="muted small">Full day = ${S.hrSet.full_hours || 8} h or more between first IN and last OUT, half day = ${S.hrSet.half_hours || 4} h or more. Days that already have attendance are left alone.</div></div>`;
 	// site labour
@@ -9108,6 +9287,62 @@ function hsHere() {
 		q("#hs-lng").value = p.coords.longitude.toFixed(7);
 		el.textContent = "Location filled (±" + Math.round(p.coords.accuracy) + " m). Click Save settings.";
 	}, (e) => { el.textContent = "Could not get location: " + e.message; }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+// attendance label → coloured pill
+function attPill(t) {
+	const c = t === "Present" ? "green" : t === "Half Day" ? "blue" : t === "Not reported" || t === "Absent" ? "red" : t === "LoP" ? "orange" : "blue";
+	const nm = { CL: "CL · casual leave", ML: "ML · medical leave", RH: "RH · restricted holiday", CO: "CO · comp off", LoP: "LoP · loss of pay", SL: "SL · sick leave", PL: "PL · privilege leave" }[t] || t;
+	return `<span class="pill ${c}">${esc(nm)}</span>`;
+}
+// HR marks attendance by hand: present / half day / leave (CL ML RH CO other) / loss of pay / not reported
+function hrAttDialog(emp, day) {
+	const d = S.hrD || {};
+	const staff = (d.office || []).map((o) => o.employee + " – " + (o.employee_name || o.employee));
+	const today = frappe.datetime.get_today();
+	const dflt = day && day <= today ? day : today;
+	const dlg = new frappe.ui.Dialog({
+		title: __("Mark attendance by hand"),
+		fields: [
+			{ fieldname: "emp", fieldtype: "Select", label: "Employee", options: [""].concat(staff).join("\n"), reqd: 1,
+				default: emp ? staff.find((x) => x.indexOf(emp + " – ") === 0) || "" : "" },
+			{ fieldname: "c1", fieldtype: "Column Break" },
+			{ fieldname: "kind", fieldtype: "Select", label: "Mark as", reqd: 1, default: "Leave",
+				options: ["Leave", "Loss of pay (LoP)", "Not reported", "Present", "Half day"].join("\n") },
+			{ fieldname: "s1", fieldtype: "Section Break" },
+			{ fieldname: "from_date", fieldtype: "Date", label: "From date", reqd: 1, default: dflt },
+			{ fieldname: "c2", fieldtype: "Column Break" },
+			{ fieldname: "to_date", fieldtype: "Date", label: "To date", reqd: 1, default: dflt, description: "Same as From date for one day. Sundays and holidays are skipped for leave / LoP / not reported." },
+			{ fieldname: "s2", fieldtype: "Section Break", depends_on: "eval:doc.kind=='Leave'" },
+			{ fieldname: "lt", fieldtype: "Select", label: "Leave type", default: "CL",
+				options: ["CL", "ML", "RH", "CO", "Other leave"].join("\n"), description: "CL casual · ML medical · RH restricted holiday · CO compensatory off" },
+			{ fieldname: "c3", fieldtype: "Column Break" },
+			{ fieldname: "lt_other", fieldtype: "Select", label: "Other leave type", options: (d.leave_types || []).join("\n"), depends_on: "eval:doc.lt=='Other leave'" },
+			{ fieldname: "s3", fieldtype: "Section Break" },
+			{ fieldname: "reason", fieldtype: "Data", label: "Reason / note (optional)" },
+			{ fieldname: "replace", fieldtype: "Check", label: "Replace attendance already marked on these days" },
+		],
+		primary_action_label: __("Save attendance"),
+		primary_action: async (v) => {
+			const kind = { "Leave": "leave", "Loss of pay (LoP)": "lop", "Not reported": "nr", "Present": "present", "Half day": "half" }[v.kind];
+			const lt = v.lt === "Other leave" ? v.lt_other : v.lt;
+			if (kind === "leave" && !lt) { frappe.msgprint(__("Choose the leave type.")); return; }
+			if (v.to_date < v.from_date) { frappe.msgprint(__("To date is before From date.")); return; }
+			if (v.to_date > today) { frappe.msgprint(__("Attendance cannot be marked for a future date. For planned leave use Apply leave.")); return; }
+			let r;
+			try {
+				r = await call("hr_att_manual", { employee: String(v.emp).split(" – ")[0], kind: kind, leave_type: lt || "", from_date: v.from_date, to_date: v.to_date,
+					reason: v.reason || "", replace: v.replace ? 1 : 0 });
+			} catch (e) { return; }
+			dlg.hide();
+			const made = r.made || [], sk = r.skipped || [], er = r.errors || [];
+			frappe.msgprint({ title: made.length ? __("Attendance saved") : __("Nothing marked"), indicator: er.length ? "orange" : made.length ? "green" : "orange",
+				message: `${esc(r.employee_name)}: <b>${esc(r.label)}</b> marked for <b>${made.length}</b> day(s)${made.length ? " – " + made.map(dt).join(", ") : ""}.`
+					+ (sk.length ? `<br><br>Skipped: ${sk.map((x) => esc(x.replace(/^(\d{4}-\d{2}-\d{2})/, (m) => dt(m)))).join(", ")}${sk.some((x) => x.indexOf("already") >= 0) ? `<br><span class="text-muted">To change a day that is already marked, tick “Replace attendance already marked”.</span>` : ""}` : "")
+					+ (er.length ? `<br><br>Could not mark:<br>${er.map(esc).join("<br>")}` : "") });
+			viewHr();
+		},
+	});
+	dlg.show();
 }
 async function hrMark(el) {
 	const f = el.dataset.f, t = el.dataset.t;
@@ -11993,6 +12228,8 @@ R.addEventListener("click", async (e) => {
 		if (el.dataset.mode === "custom" && !(P.from && P.to)) { const m = salaryMonth((S.hrSet || {}).start_day, frappe.datetime.get_today(), 0); S.hrP.from = m[0]; S.hrP.to = frappe.datetime.get_today(); }
 		viewHr(); }
 	else if (a === "hr-emp") viewHrEmp(el.dataset.e);
+	else if (a === "hr-att") { e.stopPropagation(); hrAttDialog(el.dataset.e || "", el.dataset.d || ""); }
+	else if (a === "hr-pending") { S.hrPendOnly = !S.hrPendOnly; viewHr(); }
 	else if (a === "m-day") { const r = R.querySelector(`.mpun[data-day="${el.dataset.i}"]`); if (r) r.classList.toggle("hide"); }
 	else if (a === "m-back") { S.mBack = Number(el.dataset.b) || 0; if (S.current) S.current(); }
 	else if (a === "ar-save") {
@@ -16305,6 +16542,7 @@ FIELDS = [
     ["Purchase Invoice", "sbi_stage", "Stage / Milestone", "Data", "", "project", 1, 0],
     ["Site Cash Issue", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "remarks", 0, 1],
     ["Site Expense Entry", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "entered_by", 0, 1],
+    ["Attendance", "sbi_att_reason", "Reason / note", "Data", "", "leave_type", 1, 0],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -16317,6 +16555,15 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+
+# leave types HR marks by hand (CL / ML / RH / CO / LoP)
+if frappe.db.exists("DocType", "Leave Type"):
+    for ltn in ["Casual Leave", "Medical Leave", "Restricted Holiday", "Compensatory Off"]:
+        if not frappe.db.exists("Leave Type", ltn):
+            ltd = frappe.get_doc({"doctype": "Leave Type", "leave_type_name": ltn, "is_compensatory": 1 if ltn == "Compensatory Off" else 0})
+            ltd.flags.ignore_mandatory = True
+            ltd.insert(ignore_permissions=True)
+            log("leave type added: " + ltn)
 
 # Bank Transaction: the owner's invoice check, editable after the line is submitted
 BT_FIELDS = [

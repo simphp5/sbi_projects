@@ -91,6 +91,7 @@ FIELDS = [
     ["Purchase Invoice", "sbi_stage", "Stage / Milestone", "Data", "", "project", 1, 0],
     ["Site Cash Issue", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "remarks", 0, 1],
     ["Site Expense Entry", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "entered_by", 0, 1],
+    ["Attendance", "sbi_att_reason", "Reason / note", "Data", "", "leave_type", 1, 0],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -103,6 +104,15 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+
+# leave types HR marks by hand (CL / ML / RH / CO / LoP)
+if frappe.db.exists("DocType", "Leave Type"):
+    for ltn in ["Casual Leave", "Medical Leave", "Restricted Holiday", "Compensatory Off"]:
+        if not frappe.db.exists("Leave Type", ltn):
+            ltd = frappe.get_doc({"doctype": "Leave Type", "leave_type_name": ltn, "is_compensatory": 1 if ltn == "Compensatory Off" else 0})
+            ltd.flags.ignore_mandatory = True
+            ltd.insert(ignore_permissions=True)
+            log("leave type added: " + ltn)
 
 # Bank Transaction: the owner's invoice check, editable after the line is submitted
 BT_FIELDS = [
