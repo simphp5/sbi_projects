@@ -329,7 +329,7 @@
 
   // Forgot password -> Frappe guest-allowed reset endpoint
   forgot.addEventListener('click',function(){
-    var email=usr.value.trim(); if(!email) email=window.prompt('Enter your email or user ID to reset the password:');
+    var email=usr.value.trim(); if(email.indexOf('@')<0) email=window.prompt('Enter your account email address (the reset link is sent there):', '');
     if(!email) return;
     clear();
     var body=new URLSearchParams(); body.append('user',email);
