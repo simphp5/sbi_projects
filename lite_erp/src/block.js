@@ -719,7 +719,8 @@ function frameForms() {
 	// staff cannot create items in the desk, so the Item Code list has no "Create a new Item": add our own line at its end
 	const itemListAdd = (inp) => {
 		if (inp.__lxObs) return;
-		const ul = inp.parentElement && inp.parentElement.querySelector("ul");
+		const lid = inp.getAttribute("aria-owns") || inp.getAttribute("aria-controls");
+		const ul = (lid && w.document.getElementById(lid)) || (inp.parentElement && inp.parentElement.querySelector("ul"));
 		if (!ul || !w.MutationObserver) return;
 		const add = () => {
 			if (ul.querySelector("[data-lx-new]")) return;
@@ -735,7 +736,7 @@ function frameForms() {
 		inp.__lxObs.observe(ul, { childList: true });
 		add();
 	};
-	w.$(w.document).on("focusin", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; setTimeout(() => itemListAdd(e.target), 200); });
+	w.$(w.document).on("focusin input", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; setTimeout(() => itemListAdd(e.target), 200); setTimeout(() => itemListAdd(e.target), 1200); });
 	let itemOpts = null;
 	const newItem = async (prefill) => {
 		if (!itemOpts) { try { itemOpts = await call("item_new_opts", { kind: "purchase" }); } catch (e) { return; } }
