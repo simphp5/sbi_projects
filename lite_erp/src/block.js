@@ -531,6 +531,11 @@ function frameForms() {
 				});
 			}
 		}
+		// a new item code (item master) – staff logins cannot add items in the desk itself
+		if (["Purchase Order", "Purchase Invoice", "Sales Order", "Sales Invoice", "Quotation", "Supplier Quotation", "Material Request", "Purchase Receipt", "Delivery Note"].indexOf(frm.doctype) >= 0 && frm.doc.docstatus < 2) {
+			frm.remove_custom_button("+ New item code");
+			frm.add_custom_button("+ New item code", () => { w.__lx_newItem(); });
+		}
 		// submitted order / invoice: item code and HSN can still be corrected (amounts stay locked)
 		if (["Purchase Order", "Purchase Invoice", "Sales Order", "Sales Invoice"].indexOf(frm.doctype) >= 0 && frm.doc.docstatus === 1) {
 			frm.remove_custom_button("Change item / HSN");
@@ -709,6 +714,54 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// remember the last Item Code box the user was in, so a new item can be put straight into it
+	let lastItemBox = null;
+	w.$(w.document).on("focusin", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; });
+	let itemOpts = null;
+	const newItem = async (prefill) => {
+		if (!itemOpts) { try { itemOpts = await call("item_new_opts", { kind: "purchase" }); } catch (e) { return; } }
+		const box = lastItemBox;
+		const typed = prefill || (box && box.value) || "";
+		const d = new w.frappe.ui.Dialog({
+			title: "New item code",
+			fields: [
+				{ fieldname: "item_code", fieldtype: "Data", label: "Item code", reqd: 1, default: typed, description: "Short and clear, e.g. M 7.5 GRADE READY MIX CONCRETE" },
+				{ fieldname: "item_name", fieldtype: "Data", label: "Item name (if different)" },
+				{ fieldname: "c1", fieldtype: "Column Break" },
+				{ fieldname: "stock_uom", fieldtype: "Select", label: "Unit (UOM)", reqd: 1, options: itemOpts.uoms.join("\n"), default: itemOpts.uoms[0] },
+				{ fieldname: "item_group", fieldtype: "Select", label: "Item group", reqd: 1, options: itemOpts.groups.join("\n"), default: itemOpts.groups[0] },
+				{ fieldname: "s1", fieldtype: "Section Break" },
+				{ fieldname: "gst_hsn_code", fieldtype: "Data", label: "HSN / SAC code", description: "4, 6 or 8 digits (e.g. 3824 for ready-mix concrete, 995414 for civil work)" },
+				{ fieldname: "c2", fieldtype: "Column Break" },
+				{ fieldname: "is_stock_item", fieldtype: "Check", label: "Material kept in stock", default: 1, description: "Untick for services / labour / hire" },
+				{ fieldname: "s2", fieldtype: "Section Break" },
+				{ fieldname: "description", fieldtype: "Small Text", label: "Description (optional)" },
+			],
+			primary_action_label: "Create item",
+			primary_action: async (v) => {
+				let r;
+				try { r = await call("item_new", { kind: "purchase", item_code: v.item_code, item_name: v.item_name || "", stock_uom: v.stock_uom, item_group: v.item_group,
+					gst_hsn_code: v.gst_hsn_code || "", is_stock_item: v.is_stock_item ? 1 : 0, description: v.description || "" }); } catch (e) { return; }
+				d.hide();
+				// put it into the Item Code box the user was in
+				if (box && w.document.body.contains(box)) {
+					try { box.focus(); box.value = r.name; w.$(box).trigger("input"); setTimeout(() => { w.$(box).trigger("change").trigger("blur"); }, 300); } catch (e) { /* type it */ }
+				}
+				w.frappe.show_alert({ message: `Item <b>${esc(r.name)}</b> created${r.gst_hsn_code ? " (HSN " + esc(r.gst_hsn_code) + ")" : ""}. Choose it in Item Code if it is not filled in.`, indicator: "green" }, 8);
+			},
+		});
+		d.show();
+	};
+	w.__lx_newItem = newItem;
+	// "+ New item code" inside ERPNext's Update Items window and our Change item / HSN window
+	w.$(w.document).on("shown.bs.modal", ".modal", (e) => {
+		const m = w.$(e.target);
+		const t = m.find(".modal-title").first().text().trim();
+		if (!/^Update Items$|^Change item code/.test(t) || m.find("[data-lx-newitem]").length) return;
+		const b = w.$(`<button class="btn btn-default btn-sm" data-lx-newitem="1" style="margin-right:auto">+ New item code</button>`);
+		b.on("click", (ev) => { ev.preventDefault(); newItem(); });
+		m.find(".modal-footer").prepend(b);
+	});
 	// change item code / HSN of a submitted document; qty, rate, amount and taxes are not touched
 	const itemFix = (frm) => {
 		const rows = (frm.doc.items || []).map((it) => ({ row: it.name, idx: it.idx, old_item: it.item_code, item_code: it.item_code,
@@ -718,7 +771,7 @@ function frameForms() {
 			fields: [
 				{ fieldtype: "HTML", options: `<p class="text-muted">Only the <b>item code</b> and <b>HSN / SAC</b> change. Quantity, rate, amount and taxes stay exactly as they are.
 					The same row in documents made from this one (e.g. the invoice made from this order) is corrected too.
-					To add an item that is not in the list, type its name in Item code and choose <b>+ Create a new Item</b>.</p>` },
+					An item that is not in the list: click <b>+ New item code</b> at the bottom, then choose it here.</p>` },
 				{ fieldname: "rows", fieldtype: "Table", label: "Items", cannot_add_rows: 1, cannot_delete_rows: 1, in_place_edit: 1, data: rows,
 					fields: [
 						{ fieldname: "idx", fieldtype: "Int", label: "No.", read_only: 1, in_list_view: 1, columns: 1 },

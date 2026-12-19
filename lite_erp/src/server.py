@@ -58,8 +58,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1930,6 +1930,54 @@ if act == "tally_bills":
             free.append(r)
     free = sorted(free, key=lambda x: -x["near"])
     out = {"free": free[:400], "mine": mine, "count": len(free)}
+    done = True
+
+# a new item code (item master) from Lite ERP – staff logins cannot create items in the desk
+if act == "item_new_opts":
+    grp = []
+    for x in sql("select g.name from `tabItem Group` g left join `tabItem` i on i.item_group=g.name where ifnull(g.is_group,0)=0 group by g.name order by count(i.name) desc, g.name"):
+        grp.append(x[0])
+    if "All Item Groups" not in grp:
+        grp.append("All Item Groups")
+    um = []
+    for x in sql("select u.name from `tabUOM` u left join `tabItem` i on i.stock_uom=u.name where ifnull(u.enabled,1)=1 group by u.name order by count(i.name) desc, u.name limit 300"):
+        um.append(x[0])
+    out = {"groups": grp, "uoms": um}
+    done = True
+
+if act == "item_new":
+    in_code = " ".join((fd.get("item_code") or "").split())
+    in_name = " ".join((fd.get("item_name") or "").split()) or in_code
+    in_grp = fd.get("item_group") or "All Item Groups"
+    in_uom = fd.get("stock_uom") or "Nos"
+    in_hsn = (fd.get("gst_hsn_code") or "").replace(" ", "")
+    if not in_code:
+        frappe.throw("Type the item code.")
+    if len(in_code) > 140:
+        frappe.throw("The item code is too long.")
+    dup = sql("select name from `tabItem` where lower(name)=lower(%s) or lower(item_name)=lower(%s) limit 1", (in_code, in_name))
+    if dup:
+        frappe.throw("Item " + dup[0][0] + " already exists – choose it from the list.")
+    if not frappe.db.exists("Item Group", in_grp):
+        frappe.throw("Item group " + in_grp + " does not exist.")
+    if not frappe.db.exists("UOM", in_uom):
+        frappe.throw("Unit " + in_uom + " does not exist.")
+    if in_hsn and (not in_hsn.isdigit() or len(in_hsn) not in (4, 6, 8)):
+        frappe.throw("HSN / SAC code must be 4, 6 or 8 digits.")
+    itm = frappe.get_doc({"doctype": "Item", "item_code": in_code, "item_name": in_name, "item_group": in_grp, "stock_uom": in_uom,
+        "is_stock_item": 1 if str(fd.get("is_stock_item") or "0") in ("1", "true") else 0, "is_purchase_item": 1, "is_sales_item": 1,
+        "include_item_in_manufacturing": 0, "description": (fd.get("description") or "").strip() or in_name})
+    if in_hsn:
+        # the item's HSN box links to the GST HSN Code list: add the code there when it is new
+        if frappe.db.exists("DocType", "GST HSN Code") and not frappe.db.exists("GST HSN Code", in_hsn):
+            hd = frappe.get_doc({"doctype": "GST HSN Code", "hsn_code": in_hsn, "description": in_name})
+            hd.flags.ignore_permissions = True
+            hd.insert(ignore_permissions=True)
+        itm.gst_hsn_code = in_hsn
+    itm.flags.ignore_permissions = True
+    itm.insert(ignore_permissions=True)
+    itm.add_comment("Info", "Item created from Lite ERP by " + user)
+    out = {"name": itm.name, "item_name": itm.item_name, "gst_hsn_code": itm.get("gst_hsn_code") or "", "stock_uom": itm.stock_uom}
     done = True
 
 # change item code / HSN on a submitted order or invoice (amounts, qty, rate and taxes stay as they are);

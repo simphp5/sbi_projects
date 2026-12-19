@@ -84,8 +84,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1956,6 +1956,54 @@ if act == "tally_bills":
             free.append(r)
     free = sorted(free, key=lambda x: -x["near"])
     out = {"free": free[:400], "mine": mine, "count": len(free)}
+    done = True
+
+# a new item code (item master) from Lite ERP – staff logins cannot create items in the desk
+if act == "item_new_opts":
+    grp = []
+    for x in sql("select g.name from `tabItem Group` g left join `tabItem` i on i.item_group=g.name where ifnull(g.is_group,0)=0 group by g.name order by count(i.name) desc, g.name"):
+        grp.append(x[0])
+    if "All Item Groups" not in grp:
+        grp.append("All Item Groups")
+    um = []
+    for x in sql("select u.name from `tabUOM` u left join `tabItem` i on i.stock_uom=u.name where ifnull(u.enabled,1)=1 group by u.name order by count(i.name) desc, u.name limit 300"):
+        um.append(x[0])
+    out = {"groups": grp, "uoms": um}
+    done = True
+
+if act == "item_new":
+    in_code = " ".join((fd.get("item_code") or "").split())
+    in_name = " ".join((fd.get("item_name") or "").split()) or in_code
+    in_grp = fd.get("item_group") or "All Item Groups"
+    in_uom = fd.get("stock_uom") or "Nos"
+    in_hsn = (fd.get("gst_hsn_code") or "").replace(" ", "")
+    if not in_code:
+        frappe.throw("Type the item code.")
+    if len(in_code) > 140:
+        frappe.throw("The item code is too long.")
+    dup = sql("select name from `tabItem` where lower(name)=lower(%s) or lower(item_name)=lower(%s) limit 1", (in_code, in_name))
+    if dup:
+        frappe.throw("Item " + dup[0][0] + " already exists – choose it from the list.")
+    if not frappe.db.exists("Item Group", in_grp):
+        frappe.throw("Item group " + in_grp + " does not exist.")
+    if not frappe.db.exists("UOM", in_uom):
+        frappe.throw("Unit " + in_uom + " does not exist.")
+    if in_hsn and (not in_hsn.isdigit() or len(in_hsn) not in (4, 6, 8)):
+        frappe.throw("HSN / SAC code must be 4, 6 or 8 digits.")
+    itm = frappe.get_doc({"doctype": "Item", "item_code": in_code, "item_name": in_name, "item_group": in_grp, "stock_uom": in_uom,
+        "is_stock_item": 1 if str(fd.get("is_stock_item") or "0") in ("1", "true") else 0, "is_purchase_item": 1, "is_sales_item": 1,
+        "include_item_in_manufacturing": 0, "description": (fd.get("description") or "").strip() or in_name})
+    if in_hsn:
+        # the item's HSN box links to the GST HSN Code list: add the code there when it is new
+        if frappe.db.exists("DocType", "GST HSN Code") and not frappe.db.exists("GST HSN Code", in_hsn):
+            hd = frappe.get_doc({"doctype": "GST HSN Code", "hsn_code": in_hsn, "description": in_name})
+            hd.flags.ignore_permissions = True
+            hd.insert(ignore_permissions=True)
+        itm.gst_hsn_code = in_hsn
+    itm.flags.ignore_permissions = True
+    itm.insert(ignore_permissions=True)
+    itm.add_comment("Info", "Item created from Lite ERP by " + user)
+    out = {"name": itm.name, "item_name": itm.item_name, "gst_hsn_code": itm.get("gst_hsn_code") or "", "stock_uom": itm.stock_uom}
     done = True
 
 # change item code / HSN on a submitted order or invoice (amounts, qty, rate and taxes stay as they are);
@@ -6292,6 +6340,11 @@ function frameForms() {
 				});
 			}
 		}
+		// a new item code (item master) – staff logins cannot add items in the desk itself
+		if (["Purchase Order", "Purchase Invoice", "Sales Order", "Sales Invoice", "Quotation", "Supplier Quotation", "Material Request", "Purchase Receipt", "Delivery Note"].indexOf(frm.doctype) >= 0 && frm.doc.docstatus < 2) {
+			frm.remove_custom_button("+ New item code");
+			frm.add_custom_button("+ New item code", () => { w.__lx_newItem(); });
+		}
 		// submitted order / invoice: item code and HSN can still be corrected (amounts stay locked)
 		if (["Purchase Order", "Purchase Invoice", "Sales Order", "Sales Invoice"].indexOf(frm.doctype) >= 0 && frm.doc.docstatus === 1) {
 			frm.remove_custom_button("Change item / HSN");
@@ -6470,6 +6523,54 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// remember the last Item Code box the user was in, so a new item can be put straight into it
+	let lastItemBox = null;
+	w.$(w.document).on("focusin", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; });
+	let itemOpts = null;
+	const newItem = async (prefill) => {
+		if (!itemOpts) { try { itemOpts = await call("item_new_opts", { kind: "purchase" }); } catch (e) { return; } }
+		const box = lastItemBox;
+		const typed = prefill || (box && box.value) || "";
+		const d = new w.frappe.ui.Dialog({
+			title: "New item code",
+			fields: [
+				{ fieldname: "item_code", fieldtype: "Data", label: "Item code", reqd: 1, default: typed, description: "Short and clear, e.g. M 7.5 GRADE READY MIX CONCRETE" },
+				{ fieldname: "item_name", fieldtype: "Data", label: "Item name (if different)" },
+				{ fieldname: "c1", fieldtype: "Column Break" },
+				{ fieldname: "stock_uom", fieldtype: "Select", label: "Unit (UOM)", reqd: 1, options: itemOpts.uoms.join("\n"), default: itemOpts.uoms[0] },
+				{ fieldname: "item_group", fieldtype: "Select", label: "Item group", reqd: 1, options: itemOpts.groups.join("\n"), default: itemOpts.groups[0] },
+				{ fieldname: "s1", fieldtype: "Section Break" },
+				{ fieldname: "gst_hsn_code", fieldtype: "Data", label: "HSN / SAC code", description: "4, 6 or 8 digits (e.g. 3824 for ready-mix concrete, 995414 for civil work)" },
+				{ fieldname: "c2", fieldtype: "Column Break" },
+				{ fieldname: "is_stock_item", fieldtype: "Check", label: "Material kept in stock", default: 1, description: "Untick for services / labour / hire" },
+				{ fieldname: "s2", fieldtype: "Section Break" },
+				{ fieldname: "description", fieldtype: "Small Text", label: "Description (optional)" },
+			],
+			primary_action_label: "Create item",
+			primary_action: async (v) => {
+				let r;
+				try { r = await call("item_new", { kind: "purchase", item_code: v.item_code, item_name: v.item_name || "", stock_uom: v.stock_uom, item_group: v.item_group,
+					gst_hsn_code: v.gst_hsn_code || "", is_stock_item: v.is_stock_item ? 1 : 0, description: v.description || "" }); } catch (e) { return; }
+				d.hide();
+				// put it into the Item Code box the user was in
+				if (box && w.document.body.contains(box)) {
+					try { box.focus(); box.value = r.name; w.$(box).trigger("input"); setTimeout(() => { w.$(box).trigger("change").trigger("blur"); }, 300); } catch (e) { /* type it */ }
+				}
+				w.frappe.show_alert({ message: `Item <b>${esc(r.name)}</b> created${r.gst_hsn_code ? " (HSN " + esc(r.gst_hsn_code) + ")" : ""}. Choose it in Item Code if it is not filled in.`, indicator: "green" }, 8);
+			},
+		});
+		d.show();
+	};
+	w.__lx_newItem = newItem;
+	// "+ New item code" inside ERPNext's Update Items window and our Change item / HSN window
+	w.$(w.document).on("shown.bs.modal", ".modal", (e) => {
+		const m = w.$(e.target);
+		const t = m.find(".modal-title").first().text().trim();
+		if (!/^Update Items$|^Change item code/.test(t) || m.find("[data-lx-newitem]").length) return;
+		const b = w.$(`<button class="btn btn-default btn-sm" data-lx-newitem="1" style="margin-right:auto">+ New item code</button>`);
+		b.on("click", (ev) => { ev.preventDefault(); newItem(); });
+		m.find(".modal-footer").prepend(b);
+	});
 	// change item code / HSN of a submitted document; qty, rate, amount and taxes are not touched
 	const itemFix = (frm) => {
 		const rows = (frm.doc.items || []).map((it) => ({ row: it.name, idx: it.idx, old_item: it.item_code, item_code: it.item_code,
@@ -6479,7 +6580,7 @@ function frameForms() {
 			fields: [
 				{ fieldtype: "HTML", options: `<p class="text-muted">Only the <b>item code</b> and <b>HSN / SAC</b> change. Quantity, rate, amount and taxes stay exactly as they are.
 					The same row in documents made from this one (e.g. the invoice made from this order) is corrected too.
-					To add an item that is not in the list, type its name in Item code and choose <b>+ Create a new Item</b>.</p>` },
+					An item that is not in the list: click <b>+ New item code</b> at the bottom, then choose it here.</p>` },
 				{ fieldname: "rows", fieldtype: "Table", label: "Items", cannot_add_rows: 1, cannot_delete_rows: 1, in_place_edit: 1, data: rows,
 					fields: [
 						{ fieldname: "idx", fieldtype: "Int", label: "No.", read_only: 1, in_list_view: 1, columns: 1 },
