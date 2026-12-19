@@ -716,7 +716,26 @@ function frameForms() {
 	w.__lx_tallyCheck = tallyCheck;
 	// remember the last Item Code box the user was in, so a new item can be put straight into it
 	let lastItemBox = null;
-	w.$(w.document).on("focusin", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; });
+	// staff cannot create items in the desk, so the Item Code list has no "Create a new Item": add our own line at its end
+	const itemListAdd = (inp) => {
+		if (inp.__lxObs) return;
+		const ul = inp.parentElement && inp.parentElement.querySelector("ul");
+		if (!ul || !w.MutationObserver) return;
+		const add = () => {
+			if (ul.querySelector("[data-lx-new]")) return;
+			if (w.frappe.model.can_create && w.frappe.model.can_create("Item")) return;
+			const li = w.document.createElement("li");
+			li.setAttribute("data-lx-new", "1");
+			li.setAttribute("role", "option");
+			li.innerHTML = `<a style="display:block;padding:6px 0;font-weight:600;color:var(--primary,#2490ef)">+ New item code${inp.value ? " “" + esc(inp.value) + "”" : ""}</a>`;
+			li.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); lastItemBox = inp; newItem(inp.value); });
+			ul.appendChild(li);
+		};
+		inp.__lxObs = new w.MutationObserver(add);
+		inp.__lxObs.observe(ul, { childList: true });
+		add();
+	};
+	w.$(w.document).on("focusin", 'input[data-fieldname="item_code"]', (e) => { lastItemBox = e.target; setTimeout(() => itemListAdd(e.target), 200); });
 	let itemOpts = null;
 	const newItem = async (prefill) => {
 		if (!itemOpts) { try { itemOpts = await call("item_new_opts", { kind: "purchase" }); } catch (e) { return; } }
