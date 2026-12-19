@@ -1985,9 +1985,6 @@ if act == "item_fix":
         for lk in if_cfg[2]:
             for lr in sql("select c.name from `tab" + lk[0] + "` c join `tab" + lk[0][:-5] + "` p on p.name=c.parent where c." + lk[1] + "=%s and p.docstatus<2", it.name):
                 frappe.db.set_value(lk[0], lr[0], upd, update_modified=False)
-        # keep the item's own HSN filled when it was empty
-        if upd.get("gst_hsn_code") and not frappe.db.get_value("Item", new_ic, "gst_hsn_code"):
-            frappe.db.set_value("Item", new_ic, "gst_hsn_code", upd["gst_hsn_code"])
         msg = "Row " + str(it.idx) + ": "
         if upd.get("item_code"):
             msg = msg + "item " + it.item_code + " → " + new_ic
