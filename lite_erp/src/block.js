@@ -714,6 +714,27 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// choosing the project puts that project's own site store on the rows (the save does the same, see "SBI Store From Project")
+	const storeFollow = async (frm, rows) => {
+		const pr = (r) => (r && r.project) || frm.doc.project;
+		const need = {};
+		(rows || frm.doc.items || []).forEach((r) => { if (pr(r)) need[pr(r)] = 1; });
+		const own = {};
+		for (const p of Object.keys(need)) {
+			try { const v = await w.frappe.db.get_value("Project", p, "sbi_warehouse"); own[p] = (v && v.message && v.message.sbi_warehouse) || ""; } catch (e) { own[p] = ""; }
+		}
+		let n = 0;
+		for (const r of rows || frm.doc.items || []) {
+			const st = own[pr(r)];
+			if (st && r.warehouse !== st) { await w.frappe.model.set_value(r.doctype, r.name, "warehouse", st); n++; }
+		}
+		if (!rows && frm.doc.project && own[frm.doc.project] && frm.fields_dict.set_warehouse && frm.doc.set_warehouse !== own[frm.doc.project]) await frm.set_value("set_warehouse", own[frm.doc.project]);
+		if (n) w.frappe.show_alert({ message: `Store set to the project's site store on ${n} row(s).`, indicator: "blue" }, 4);
+	};
+	["Purchase Order", "Purchase Receipt", "Material Request"].forEach((dt) => {
+		w.frappe.ui.form.on(dt, { project: (frm) => { if (frm.doc.docstatus === 0 && frm.doc.project) storeFollow(frm); } });
+		w.frappe.ui.form.on(dt + " Item", { project: (frm, cdt, cdn) => { const r = w.locals[cdt][cdn]; if (frm.doc.docstatus === 0 && r && r.project) storeFollow(frm, [r]); } });
+	});
 	// remember the last Item Code box the user was in, so a new item can be put straight into it
 	let lastItemBox = null;
 	// staff cannot create items in the desk, so the Item Code list has no "Create a new Item": add our own line at its end

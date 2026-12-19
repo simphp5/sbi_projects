@@ -6523,6 +6523,27 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// choosing the project puts that project's own site store on the rows (the save does the same, see "SBI Store From Project")
+	const storeFollow = async (frm, rows) => {
+		const pr = (r) => (r && r.project) || frm.doc.project;
+		const need = {};
+		(rows || frm.doc.items || []).forEach((r) => { if (pr(r)) need[pr(r)] = 1; });
+		const own = {};
+		for (const p of Object.keys(need)) {
+			try { const v = await w.frappe.db.get_value("Project", p, "sbi_warehouse"); own[p] = (v && v.message && v.message.sbi_warehouse) || ""; } catch (e) { own[p] = ""; }
+		}
+		let n = 0;
+		for (const r of rows || frm.doc.items || []) {
+			const st = own[pr(r)];
+			if (st && r.warehouse !== st) { await w.frappe.model.set_value(r.doctype, r.name, "warehouse", st); n++; }
+		}
+		if (!rows && frm.doc.project && own[frm.doc.project] && frm.fields_dict.set_warehouse && frm.doc.set_warehouse !== own[frm.doc.project]) await frm.set_value("set_warehouse", own[frm.doc.project]);
+		if (n) w.frappe.show_alert({ message: `Store set to the project's site store on ${n} row(s).`, indicator: "blue" }, 4);
+	};
+	["Purchase Order", "Purchase Receipt", "Material Request"].forEach((dt) => {
+		w.frappe.ui.form.on(dt, { project: (frm) => { if (frm.doc.docstatus === 0 && frm.doc.project) storeFollow(frm); } });
+		w.frappe.ui.form.on(dt + " Item", { project: (frm, cdt, cdn) => { const r = w.locals[cdt][cdn]; if (frm.doc.docstatus === 0 && r && r.project) storeFollow(frm, [r]); } });
+	});
 	// remember the last Item Code box the user was in, so a new item can be put straight into it
 	let lastItemBox = null;
 	// staff cannot create items in the desk, so the Item Code list has no "Create a new Item": add our own line at its end
@@ -17679,7 +17700,37 @@ PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frap
             prow.project = pj
 """
 # tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
+# a row booked to a project takes that project's own site store (only when the row is empty or holds ANOTHER project's site store;
+# central / other stores are left alone). Runs before the app's "Wrong Site Store" check, so that error does not come any more.
+STORE_FOLLOW = """sf_map = {}
+for sfp in frappe.get_all("Project", filters={"sbi_warehouse": ["is", "set"]}, fields=["name", "sbi_warehouse"], limit_page_length=0):
+    sf_map[sfp.sbi_warehouse] = sfp.name
+sf_own = {}
+sf_hp = doc.get("project") or ""
+sf_co = doc.get("company") or ""
+for sfr in doc.get("items") or []:
+    sf_p = sfr.get("project") or sf_hp
+    if not sf_p:
+        continue
+    if sf_p not in sf_own:
+        sf_w = frappe.db.get_value("Project", sf_p, "sbi_warehouse") or ""
+        if sf_w and sf_co and frappe.db.get_value("Warehouse", sf_w, "company") != sf_co:
+            sf_w = ""
+        sf_own[sf_p] = sf_w
+    if not sf_own[sf_p]:
+        continue
+    sf_cur = sfr.get("warehouse") or ""
+    if not sf_cur or (sf_map.get(sf_cur) and sf_map.get(sf_cur) != sf_p):
+        sfr.warehouse = sf_own[sf_p]
+if sf_hp and sf_own.get(sf_hp) and doc.meta.has_field("set_warehouse"):
+    sf_hw = doc.get("set_warehouse") or ""
+    if not sf_hw or (sf_map.get(sf_hw) and sf_map.get(sf_hw) != sf_hp):
+        doc.set_warehouse = sf_own[sf_hp]
+"""
 DECISION_SCRIPTS = [
+    ["SBI Store From Project - Purchase Order", "Purchase Order", "Before Validate", STORE_FOLLOW],
+    ["SBI Store From Project - Purchase Receipt", "Purchase Receipt", "Before Validate", STORE_FOLLOW],
+    ["SBI Store From Project - Material Request", "Material Request", "Before Validate", STORE_FOLLOW],
     ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
     ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
     # the same supplier invoice cannot be entered twice (e.g. once by hand and once from Tally); Tally's own import is not stopped

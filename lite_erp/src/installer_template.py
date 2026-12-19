@@ -1006,7 +1006,37 @@ PRJ_NEED = """if not (doc.get("tally_guid") or doc.get("tally_voucher") or (frap
             prow.project = pj
 """
 # tell the employee when HR approves / rejects a leave or an attendance request (bell + SBI Office app)
+# a row booked to a project takes that project's own site store (only when the row is empty or holds ANOTHER project's site store;
+# central / other stores are left alone). Runs before the app's "Wrong Site Store" check, so that error does not come any more.
+STORE_FOLLOW = """sf_map = {}
+for sfp in frappe.get_all("Project", filters={"sbi_warehouse": ["is", "set"]}, fields=["name", "sbi_warehouse"], limit_page_length=0):
+    sf_map[sfp.sbi_warehouse] = sfp.name
+sf_own = {}
+sf_hp = doc.get("project") or ""
+sf_co = doc.get("company") or ""
+for sfr in doc.get("items") or []:
+    sf_p = sfr.get("project") or sf_hp
+    if not sf_p:
+        continue
+    if sf_p not in sf_own:
+        sf_w = frappe.db.get_value("Project", sf_p, "sbi_warehouse") or ""
+        if sf_w and sf_co and frappe.db.get_value("Warehouse", sf_w, "company") != sf_co:
+            sf_w = ""
+        sf_own[sf_p] = sf_w
+    if not sf_own[sf_p]:
+        continue
+    sf_cur = sfr.get("warehouse") or ""
+    if not sf_cur or (sf_map.get(sf_cur) and sf_map.get(sf_cur) != sf_p):
+        sfr.warehouse = sf_own[sf_p]
+if sf_hp and sf_own.get(sf_hp) and doc.meta.has_field("set_warehouse"):
+    sf_hw = doc.get("set_warehouse") or ""
+    if not sf_hw or (sf_map.get(sf_hw) and sf_map.get(sf_hw) != sf_hp):
+        doc.set_warehouse = sf_own[sf_hp]
+"""
 DECISION_SCRIPTS = [
+    ["SBI Store From Project - Purchase Order", "Purchase Order", "Before Validate", STORE_FOLLOW],
+    ["SBI Store From Project - Purchase Receipt", "Purchase Receipt", "Before Validate", STORE_FOLLOW],
+    ["SBI Store From Project - Material Request", "Material Request", "Before Validate", STORE_FOLLOW],
     ["SBI Project Needed - Purchase Order", "Purchase Order", "Before Submit", PRJ_NEED],
     ["SBI Project Needed - Purchase Invoice", "Purchase Invoice", "Before Submit", PRJ_NEED],
     # the same supplier invoice cannot be entered twice (e.g. once by hand and once from Tally); Tally's own import is not stopped
