@@ -728,7 +728,7 @@ function frameForms() {
 			const li = w.document.createElement("li");
 			li.setAttribute("data-lx-new", "1");
 			li.setAttribute("role", "option");
-			li.innerHTML = `<a style="display:block;padding:6px 0;font-weight:600;color:var(--primary,#2490ef)">+ New item code${inp.value ? " “" + esc(inp.value) + "”" : ""}</a>`;
+			li.innerHTML = `<a style="display:block;padding:6px 0;font-weight:600;color:var(--primary,#2490ef)">+ New item code (not in this list? add it)</a>`;
 			li.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); lastItemBox = inp; newItem(inp.value); });
 			ul.appendChild(li);
 		};
