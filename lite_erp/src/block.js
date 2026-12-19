@@ -531,6 +531,11 @@ function frameForms() {
 				});
 			}
 		}
+		// submitted order / invoice: item code and HSN can still be corrected (amounts stay locked)
+		if (["Purchase Order", "Purchase Invoice", "Sales Order", "Sales Invoice"].indexOf(frm.doctype) >= 0 && frm.doc.docstatus === 1) {
+			frm.remove_custom_button("Change item / HSN");
+			frm.add_custom_button("Change item / HSN", () => { itemFix(frm); });
+		}
 		if (frm.doctype === "Purchase Order" && frm.doc.docstatus < 2 && frm.doc.supplier) {
 			frm.remove_custom_button("Check in Tally");
 			frm.add_custom_button("Check in Tally", () => { w.__lx_tallyCheck && w.__lx_tallyCheck(frm, false); });
@@ -704,6 +709,38 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// change item code / HSN of a submitted document; qty, rate, amount and taxes are not touched
+	const itemFix = (frm) => {
+		const rows = (frm.doc.items || []).map((it) => ({ row: it.name, idx: it.idx, old_item: it.item_code, item_code: it.item_code,
+			gst_hsn_code: it.gst_hsn_code || "", qty: `${it.qty} ${it.uom || ""}` }));
+		const dlg = new w.frappe.ui.Dialog({
+			title: "Change item code / HSN – " + frm.doc.name, size: "extra-large",
+			fields: [
+				{ fieldtype: "HTML", options: `<p class="text-muted">Only the <b>item code</b> and <b>HSN / SAC</b> change. Quantity, rate, amount and taxes stay exactly as they are.
+					The same row in documents made from this one (e.g. the invoice made from this order) is corrected too.
+					To add an item that is not in the list, type its name in Item code and choose <b>+ Create a new Item</b>.</p>` },
+				{ fieldname: "rows", fieldtype: "Table", label: "Items", cannot_add_rows: 1, cannot_delete_rows: 1, in_place_edit: 1, data: rows,
+					fields: [
+						{ fieldname: "idx", fieldtype: "Int", label: "No.", read_only: 1, in_list_view: 1, columns: 1 },
+						{ fieldname: "old_item", fieldtype: "Data", label: "Now", read_only: 1, in_list_view: 1, columns: 3 },
+						{ fieldname: "item_code", fieldtype: "Link", options: "Item", label: "Item code", reqd: 1, in_list_view: 1, columns: 3 },
+						{ fieldname: "gst_hsn_code", fieldtype: "Data", label: "HSN / SAC", in_list_view: 1, columns: 2 },
+						{ fieldname: "qty", fieldtype: "Data", label: "Qty", read_only: 1, in_list_view: 1, columns: 1 },
+						{ fieldname: "row", fieldtype: "Data", hidden: 1 },
+					] },
+			],
+			primary_action_label: "Save changes",
+			primary_action: async () => {
+				const data = (dlg.get_value("rows") || []).map((x) => ({ row: x.row, item_code: x.item_code, gst_hsn_code: x.gst_hsn_code }));
+				let r;
+				try { r = await call("item_fix", { doctype: frm.doctype, name: frm.doc.name, rows: JSON.stringify(data) }); } catch (e) { return; }
+				dlg.hide();
+				w.frappe.show_alert({ message: r.changed && r.changed.length ? "Changed: " + r.changed.join("; ") : "Nothing changed.", indicator: r.changed && r.changed.length ? "green" : "blue" }, 8);
+				frm.reload_doc();
+			},
+		});
+		dlg.show();
+	};
 	w.$(w.document).on("form-refresh", (e, frm) => { const f = frm || w.cur_frm; setTimeout(() => shape(f), 50); setTimeout(() => shape(f), 800); setTimeout(() => shape(f), 2500); });
 	if (w.cur_frm) shape(w.cur_frm);
 }

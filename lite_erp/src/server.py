@@ -58,8 +58,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -1930,6 +1930,73 @@ if act == "tally_bills":
             free.append(r)
     free = sorted(free, key=lambda x: -x["near"])
     out = {"free": free[:400], "mine": mine, "count": len(free)}
+    done = True
+
+# change item code / HSN on a submitted order or invoice (amounts, qty, rate and taxes stay as they are);
+# the same row in the documents made from it (invoice from the order, order from the quotation) follows
+IF_DTS = {"Purchase Order": ["Purchase Order Item", "purchase", [["Purchase Invoice Item", "po_detail"], ["Purchase Receipt Item", "purchase_order_item"]]],
+    "Purchase Invoice": ["Purchase Invoice Item", "purchase", []],
+    "Sales Order": ["Sales Order Item", "sales", [["Sales Invoice Item", "so_detail"], ["Delivery Note Item", "so_detail"]]],
+    "Sales Invoice": ["Sales Invoice Item", "sales", []]}
+if act == "item_fix":
+    if_dt = fd.get("doctype") or ""
+    if_name = fd.get("name") or ""
+    if if_dt not in IF_DTS:
+        frappe.throw("Item code / HSN can be changed here only on purchase and sales orders and invoices.")
+    if_cfg = IF_DTS[if_dt]
+    if not ok and if_cfg[1] not in AREAS:
+        frappe.throw("Your login cannot change " + if_cfg[1] + " documents.")
+    if_doc = frappe.get_doc(if_dt, if_name)
+    if if_doc.docstatus == 2:
+        frappe.throw("This document is cancelled.")
+    if if_dt == "Sales Invoice" and (if_doc.get("irn") or "") and not ok:
+        frappe.throw("This invoice has an e-invoice (IRN). Its items cannot be changed here – ask the administrator.")
+    if_rows = json.loads(fd.get("rows") or "[]")
+    if_by = {}
+    for it in if_doc.get("items") or []:
+        if_by[it.name] = it
+    if_done = []
+    for rw in if_rows:
+        it = if_by.get(rw.get("row") or "")
+        if not it:
+            continue
+        new_ic = (rw.get("item_code") or "").strip()
+        new_hsn = (rw.get("gst_hsn_code") or "").strip().replace(" ", "")
+        if not new_ic:
+            frappe.throw("Row " + str(it.idx) + ": choose the item code.")
+        if not frappe.db.exists("Item", new_ic):
+            frappe.throw("Row " + str(it.idx) + ": item " + new_ic + " does not exist.")
+        if new_hsn and (not new_hsn.isdigit() or len(new_hsn) not in (4, 6, 8)):
+            frappe.throw("Row " + str(it.idx) + ": HSN / SAC code must be 4, 6 or 8 digits.")
+        upd = {}
+        if new_ic != it.item_code:
+            if new_hsn == (it.get("gst_hsn_code") or ""):
+                new_hsn = frappe.db.get_value("Item", new_ic, "gst_hsn_code") or new_hsn
+            upd["item_code"] = new_ic
+            upd["item_name"] = frappe.db.get_value("Item", new_ic, "item_name") or new_ic
+            if (it.description or "") in ("", it.item_name or "", it.item_code or ""):
+                upd["description"] = frappe.db.get_value("Item", new_ic, "description") or upd["item_name"]
+        if new_hsn and new_hsn != (it.get("gst_hsn_code") or ""):
+            upd["gst_hsn_code"] = new_hsn
+        if not upd:
+            continue
+        frappe.db.set_value(if_cfg[0], it.name, upd, update_modified=False)
+        # the same row in documents made from this one (not cancelled)
+        for lk in if_cfg[2]:
+            for lr in sql("select c.name from `tab" + lk[0] + "` c join `tab" + lk[0][:-5] + "` p on p.name=c.parent where c." + lk[1] + "=%s and p.docstatus<2", it.name):
+                frappe.db.set_value(lk[0], lr[0], upd, update_modified=False)
+        # keep the item's own HSN filled when it was empty
+        if upd.get("gst_hsn_code") and not frappe.db.get_value("Item", new_ic, "gst_hsn_code"):
+            frappe.db.set_value("Item", new_ic, "gst_hsn_code", upd["gst_hsn_code"])
+        msg = "Row " + str(it.idx) + ": "
+        if upd.get("item_code"):
+            msg = msg + "item " + it.item_code + " → " + new_ic
+        if upd.get("gst_hsn_code"):
+            msg = msg + (", " if upd.get("item_code") else "") + "HSN " + (it.get("gst_hsn_code") or "–") + " → " + upd["gst_hsn_code"]
+        if_done.append(msg)
+    if if_done:
+        if_doc.add_comment("Info", "Item / HSN changed by " + user + " (Lite ERP): " + "; ".join(if_done))
+    out = {"changed": if_done}
     done = True
 
 # search every bill imported from Tally (all suppliers) by supplier bill no. / amount / date
