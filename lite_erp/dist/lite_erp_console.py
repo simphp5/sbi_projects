@@ -5813,7 +5813,18 @@ table.fmt th { background: #e8f0fe; }
 /* HR: attendance completion bar */
 .att-tile .attbar { height: 6px; border-radius: 4px; background: var(--bg-gray, #e5e7eb); overflow: hidden; margin: 4px 0 2px; }
 .att-tile .attbar i { display: block; height: 100%; background: #16a34a; border-radius: 4px; }
-.att-tile .v.neg + .attbar i { background: #f59e0b; }'''
+.att-tile .v.neg + .attbar i { background: #f59e0b; }
+/* the menu fits Lite ERP's own width (the desk sidebar or zoom can make it narrower than the screen) */
+.lx { container-type: inline-size; container-name: lx; }
+@container lx (max-width: 1450px) { .m-btn { padding: 0 9px; } }
+@container lx (max-width: 1320px) { .m-btn { padding: 0 7px; font-size: 12.5px; } .m-btn .car { display: none; } .lx-brand { padding-right: 10px; } }
+@container lx (max-width: 1150px) { .m-btn { padding: 0 6px; font-size: 12px; } .m-btn svg { display: none; } }
+/* last resort: the menu wraps to a second line instead of hiding items */
+@container lx (max-width: 1000px) and (min-width: 861px) {
+  .lx-top { height: auto; flex-wrap: wrap; }
+  .lx-menu { flex-wrap: wrap; }
+  .m-btn { height: 40px; }
+}'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
