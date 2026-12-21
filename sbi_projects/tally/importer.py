@@ -17,6 +17,8 @@ from frappe.utils import add_days, add_months, cint, flt, get_first_day, get_las
 from sbi_projects.tally import tallyxml as tx
 from sbi_projects.tally.invoices import invoice_plan, make_invoice, remove_doc as _remove_doc
 from sbi_projects.tally.common import imports_on, master_key, settings, set_settings, short, write_log
+from sbi_projects.tally import costcentres as ccmod
+from sbi_projects.tally import orders as ordmod
 
 VOUCHER_DOCTYPES = ("Journal Entry", "Sales Invoice", "Purchase Invoice")
 PARTY_GROUPS = {"sundry debtors": "Customer", "sundry creditors": "Supplier"}
@@ -163,20 +165,39 @@ def default_group_rows(company):
 
 # ================================================================ masters
 def masters_jobs(s):
-	if cint(s.current_alt_mst_id) and cint(s.current_alt_mst_id) == cint(s.last_alt_mst_id):
+	unchanged = cint(s.current_alt_mst_id) and cint(s.current_alt_mst_id) == cint(s.last_alt_mst_id)
+	cc_needed = ccmod.enabled(s) and imports_on(s) and not ccmod.cost_centres_read(s)
+	if unchanged and not cc_needed:
 		return [], False
-	jobs = [
-		{"id": "groups", "xml": tx.groups_request(s.tally_company)},
-		{"id": "ledgers", "xml": tx.ledgers_request(s.tally_company)},
-	]
-	if cint(s.import_stock_items) and imports_on(s):
-		jobs.append({"id": "items", "xml": tx.stock_items_request(s.tally_company)})
+	jobs = []
+	if not unchanged:
+		jobs += [
+			{"id": "groups", "xml": tx.groups_request(s.tally_company)},
+			{"id": "ledgers", "xml": tx.ledgers_request(s.tally_company)},
+		]
+		if cint(s.import_stock_items) and imports_on(s):
+			jobs.append({"id": "items", "xml": tx.stock_items_request(s.tally_company)})
+	if ccmod.enabled(s) and imports_on(s):
+		jobs.append({"id": "costcentres", "xml": tx.cost_centres_request(s.tally_company)})
 	return jobs, False
+
+
+def _sync_cost_centres(s, by_id):
+	cc = by_id.get("costcentres")
+	if not cc:
+		return
+	if cc.get("error"):
+		set_settings(last_agent_error=short("Reading Tally cost centres failed: " + cc["error"], 500))
+		return
+	ccmod.sync_cost_centres(s, tx.parse_cost_centres(cc["response"]))
 
 
 def process_masters(results):
 	s = settings()
 	by_id = {r["id"]: r for r in results}
+	if "ledgers" not in by_id:  # only the cost centre list was asked for this round
+		_sync_cost_centres(s, by_id)
+		return
 	for rid in ("groups", "ledgers"):
 		if by_id.get(rid, {}).get("error"):
 			set_settings(last_agent_error=short("Reading Tally " + rid + " failed: " + by_id[rid]["error"], 500))
@@ -232,6 +253,7 @@ def process_masters(results):
 	if items and not items.get("error") and cint(s.import_stock_items) and imports_on(s):
 		_sync_items(s, tx.parse_stock_items(items["response"]))
 
+	_sync_cost_centres(s, by_id)
 	set_settings(last_alt_mst_id=cint(s.current_alt_mst_id))
 
 
@@ -481,23 +503,34 @@ def process_import_vouchers(results):
 
 	exported = {(n or "").strip().lower() for n in frappe.get_all("Tally Sync Log",
 		filters={"direction": "Export", "record_type": "Voucher"}, pluck="tally_name")}
+	# Entries already made from THIS Tally company. Tally voucher GUIDs are the company's GUID + a running
+	# number, so a company split off from another (new financial year) repeats the old company's GUIDs:
+	# matching across Tally companies would take an old year's entry for this year's voucher.
 	live = {}
 	for dt in VOUCHER_DOCTYPES:
-		if not frappe.get_meta(dt).has_field("tally_guid"):
+		meta = frappe.get_meta(dt)
+		if not meta.has_field("tally_guid"):
 			continue
+		fields = ["name", "tally_guid", "tally_alter_id", "docstatus", "posting_date"]
+		if meta.has_field("tally_company"):
+			fields.append("tally_company")
 		for r in frappe.get_all(dt, filters={"tally_guid": ["is", "set"], "docstatus": ["<", 2], "company": s.company},
-				fields=["name", "tally_guid", "tally_alter_id", "docstatus", "posting_date"], limit_page_length=0):
+				fields=fields, limit_page_length=0):
+			if not _same_tally_company(s, r.get("tally_company")):
+				continue
 			r.doctype = dt
 			live[r.tally_guid] = r
 	kept_as_je = set(frappe.get_all("Tally Sync Log", filters={"direction": "Import", "record_type": "Voucher",
-		"message": ["like", "Kept as Journal Entry%"]}, pluck="tally_guid"))
+		"message": ["like", "Kept as Journal Entry%"], "tally_company": s.tally_company}, pluck="tally_guid"))
 	index = LedgerIndex(s.company)
+	s.pindex = ccmod.ProjectIndex(s.company) if ccmod.enabled(s) else None
+	match_until = getdate(s.match_until) if s.get("match_until") else None
 	start = getdate(s.start_date)
 	seen = set()
 	dup_check = cint(s.duplicate_check)
 	force = {g.strip() for g in (s.force_import_guids or "").split() if g.strip()}
 	skipped_logs = {r.tally_guid: r for r in frappe.get_all("Tally Sync Log",
-		filters={"direction": "Import", "record_type": "Voucher", "status": "Skipped"},
+		filters={"direction": "Import", "record_type": "Voucher", "status": "Skipped", "tally_company": s.tally_company},
 		fields=["tally_guid", "reference_doctype", "reference_name"], limit_page_length=0) if r.tally_guid}
 	claimed = {(r.reference_doctype, r.reference_name) for r in skipped_logs.values() if r.reference_name}
 	forced_done = set()
@@ -509,10 +542,16 @@ def process_import_vouchers(results):
 		if v["optional"] or _is_ours(v, exported):
 			continue
 		je = live.get(v["guid"])
-		key = "V|I|" + v["guid"]
+		key = "V|I|" + (s.get("key_prefix") or "") + v["guid"]
 		label = (v["vtype"] + " " + v["number"]).strip()
 		frappe.db.savepoint("tally_vch")
 		try:
+			if match_until and getdate(v["date"]) <= match_until and not je and v["guid"] not in force:
+				# already in ERPNext from the Tally company this one was split from: take it over, never make a new one
+				je = _take_over(s, v, label, key)
+				if not je:
+					continue
+				live[v["guid"]] = je
 			if v["cancelled"] or v["deleted"]:
 				if je:
 					_remove_doc(je.doctype, je.name)
@@ -522,6 +561,10 @@ def process_import_vouchers(results):
 			plan = invoice_plan(s, v, index)
 			unchanged = je and cint(je.tally_alter_id) == v["alter_id"]
 			if unchanged and (not plan or je.doctype != "Journal Entry" or v["guid"] in kept_as_je):
+				note = _refresh_existing(s, v, index, je)
+				if note:
+					write_log(key, "Import", "Voucher", "Success", je.doctype, je.name, label, v["guid"], v["date"],
+						_amount(v), note)
 				continue
 			if not je and dup_check and v["guid"] not in force:
 				prev = skipped_logs.get(v["guid"])
@@ -543,6 +586,7 @@ def process_import_vouchers(results):
 						_remove_doc(je.doctype, je.name)
 					new_dt, new = plan[0], make_invoice(s, v, plan)
 					note = "Draft " + plan[0] + " - check and submit" + (" (replaces " + je.name + ")" if je else "")
+					note += _order_note(s, new_dt, new)
 				except Exception as e:
 					frappe.db.rollback(save_point="tally_inv")
 					reason = short(_err(e), 600)
@@ -585,11 +629,11 @@ def process_import_vouchers(results):
 			frappe.db.savepoint("tally_vch")
 			try:
 				_remove_doc(je.doctype, je.name)
-				write_log("V|I|" + guid, "Import", "Voucher", "Deleted", je.doctype, je.name,
+				write_log("V|I|" + (s.get("key_prefix") or "") + guid, "Import", "Voucher", "Deleted", je.doctype, je.name,
 					message="Deleted in Tally - " + je.doctype + " cancelled")
 			except Exception as e:
 				frappe.db.rollback(save_point="tally_vch")
-				write_log("V|I|" + guid, "Import", "Voucher", "Failed", je.doctype, je.name,
+				write_log("V|I|" + (s.get("key_prefix") or "") + guid, "Import", "Voucher", "Failed", je.doctype, je.name,
 					message="Deleted in Tally, but cancelling in ERPNext failed: " + short(_err(e), 900))
 
 	if forced_done:
@@ -713,13 +757,24 @@ def _je_rows(s, v, index, with_refs):
 	def add(base, net, **extra):
 		if not round(net, 2):
 			return
-		row = dict(base, cost_center=cost_center, **extra)
+		row = dict(base, **extra)
+		row.setdefault("cost_center", cost_center)
+		if not row.get("cost_center"):
+			row["cost_center"] = cost_center
 		row["debit_in_account_currency"] = round(net, 2) if net > 0 else 0
 		row["credit_in_account_currency"] = round(-net, 2) if net < 0 else 0
 		rows.append(row)
 
+	pindex = s.get("pindex")
 	for line in v["lines"]:
 		base = _resolve(index, s.company, line["ledger"])
+		if line.get("cc") and pindex is not None and not (base.get("party") and line["bills"]):
+			for part_net, project, part_cc in ccmod.split_line(line, line["net"], pindex):
+				if project:
+					add(base, part_net, project=project, cost_center=part_cc or cost_center)
+				else:
+					add(base, part_net)
+			continue
 		if base.get("party") and line["bills"]:
 			used = 0.0
 			for bill_name, bill_type, amt in line["bills"]:
@@ -755,6 +810,187 @@ def _je_type(s, v, rows):
 	return "Journal Entry"
 
 
+# ---------------------------------------------------------------- Tally companies, cost centres, orders
+def _same_tally_company(s, tally_company):
+	"""Is an ERPNext entry (by its recorded Tally company) one of this Tally company's?"""
+	if not (tally_company or "").strip():
+		return bool(s.get("primary"))  # entries from before the Tally company was recorded on them
+	return tally_company.strip().lower() == (s.tally_company or "").strip().lower()
+
+
+def _take_over(s, v, label, key):
+	"""A voucher dated on/before 'Match Existing Entries Until': the same entry is already in ERPNext from the
+	Tally company this one was split from. Re-key that entry to this Tally company (by voucher number + date)
+	instead of making a new one. Returns the entry (as in `live`) or None."""
+	found = []
+	for dt in VOUCHER_DOCTYPES:
+		meta = frappe.get_meta(dt)
+		if not meta.has_field("tally_voucher"):
+			continue
+		fields = ["name", "tally_guid", "tally_alter_id", "docstatus", "posting_date"]
+		fields.append("total_debit as amount" if dt == "Journal Entry" else "grand_total as amount")
+		if meta.has_field("tally_company"):
+			fields.append("tally_company")
+		for r in frappe.get_all(dt, filters={"company": s.company, "tally_voucher": short(label, 140),
+				"posting_date": v["date"], "docstatus": ["<", 2]}, fields=fields, limit_page_length=0):
+			if r.get("tally_company") and _same_tally_company(s, r.tally_company):
+				continue
+			r.doctype = dt
+			found.append(r)
+	if len(found) != 1:
+		write_log(key, "Import", "Voucher", "Skipped", None, None, label, v["guid"], v["date"], _amount(v),
+			("Several entries" if found else "No entry") + " in ERPNext with this voucher number and date, and it is dated on or "
+			"before 'Match Existing Entries Until' - not imported. Use 'Import Anyway' if it should come in.")
+		return None
+	r = found[0]
+	same_amount = abs(flt(r.amount) - _amount(v)) <= 1
+	values = {"tally_guid": v["guid"], "tally_alter_id": v["alter_id"] if same_amount or r.doctype != "Journal Entry" else 0}
+	if frappe.get_meta(r.doctype).has_field("tally_company"):
+		values["tally_company"] = short(s.tally_company, 140)
+	frappe.db.set_value(r.doctype, r.name, values, update_modified=False)
+	write_log(key, "Import", "Voucher", "Linked", r.doctype, r.name, label, v["guid"], v["date"], _amount(v),
+		"Same entry as before (taken over from " + (r.get("tally_company") or "the earlier Tally company") + ")" +
+		("" if same_amount else " - amount differs in Tally, updated"))
+	return frappe._dict(name=r.name, doctype=r.doctype, tally_guid=v["guid"], tally_alter_id=values["tally_alter_id"],
+		docstatus=r.docstatus, posting_date=r.posting_date)
+
+
+def _order_note(s, doctype, name):
+	if not ordmod.enabled(s) or doctype not in ordmod.SPEC:
+		return ""
+	frappe.db.savepoint("tally_order")
+	try:
+		made = ordmod.attach_order(doctype, name)
+		return (" - " + made) if made else ""
+	except Exception as e:
+		frappe.db.rollback(save_point="tally_order")
+		return " - order not made: " + short(_err(e), 300)
+
+
+def _bank_matched(name):
+	return bool(frappe.db.sql("select 1 from `tabBank Transaction Payments` where payment_document='Journal Entry' "
+		"and payment_entry=%s limit 1", name))
+
+
+def _je_projects(s, v, index, je):
+	"""Put the projects from Tally cost centres on an existing Journal Entry. Lines and amounts are the same,
+	so the rows and their ledger postings are updated in place (bank matching stays). Only when one ledger
+	line is split over several projects is the entry re-posted."""
+	want = _je_rows(s, v, index, False)
+	have = frappe.get_all("Journal Entry Account", filters={"parent": je.name, "parenttype": "Journal Entry"},
+		fields=["name", "account", "party", "debit_in_account_currency as dr", "credit_in_account_currency as cr",
+			"project", "cost_center"], order_by="idx", limit_page_length=0)
+	pool = {}
+	for h in have:
+		pool.setdefault((h.account, h.party or "", round(flt(h.dr), 2), round(flt(h.cr), 2)), []).append(h)
+	pairs = []
+	for w in want:
+		k = (w["account"], w.get("party") or "", round(flt(w["debit_in_account_currency"]), 2),
+			round(flt(w["credit_in_account_currency"]), 2))
+		if not pool.get(k):
+			pairs = None
+			break
+		pairs.append((w, pool[k].pop(0)))
+	if pairs is None or any(pool.values()):
+		# the lines differ (a ledger split over several projects): re-post, unless a bank line is matched to it
+		if je.docstatus != 1 or _bank_matched(je.name):
+			return "", None
+		new = _make_je(s, v, index, amend=je.name)
+		return "Re-posted as " + new + " with the projects of its Tally cost centres", new
+	changes = [(w, h) for w, h in pairs if (w.get("project") or "") != (h.project or "")]
+	if not changes:
+		return "", None
+	for w, h in changes:
+		frappe.db.set_value("Journal Entry Account", h.name, {"project": w.get("project"), "cost_center": w.get("cost_center")},
+			update_modified=False)
+	if je.docstatus == 1:
+		# ledger postings: one GL row per account + party (+ old cost centre / project) - move them together
+		groups = {}
+		for w, h in pairs:
+			groups.setdefault((h.account, h.party or ""), set()).add((w.get("project") or "", w.get("cost_center") or ""))
+		for (account, party), targets in groups.items():
+			if len(targets) != 1:
+				continue  # rows of one account going to different projects: left as they are
+			project, cost_center = next(iter(targets))
+			frappe.db.sql("update `tabGL Entry` set project=%s, cost_center=%s where voucher_type='Journal Entry' "
+				"and voucher_no=%s and account=%s and ifnull(party, '')=%s and is_cancelled=0",
+				(project or None, cost_center, je.name, account, party))
+	return "Projects from Tally cost centres set on " + str(len(changes)) + " line(s)", None
+
+
+def _inv_projects(s, v, je):
+	"""Draft invoice from Tally: put the projects of the Tally cost centres on its lines (a ledger split over
+	several projects becomes one line per project). Submitted invoices are left alone."""
+	if je.docstatus != 0:
+		return ""
+	pindex = s.get("pindex")
+	doc = frappe.get_doc(je.doctype, je.name)
+	by_ledger = {}
+	for line in v["lines"]:
+		if line.get("cc"):
+			by_ledger[(line["ledger"] or "").strip().lower()] = line
+	rows, changed = [], 0
+	for it in doc.items:
+		line = by_ledger.get((it.item_name or it.description or "").strip().lower())
+		if not line or it.get("purchase_order") or it.get("sales_order"):
+			rows.append(it)
+			continue
+		parts = ccmod.split_line(line, line["net"], pindex)
+		total = sum(p[0] for p in parts) or 1
+		if len(parts) == 1:
+			project, cc = parts[0][1], parts[0][2]
+			if project and it.project != project:
+				it.project = project
+				it.cost_center = cc or it.cost_center
+				changed += 1
+			rows.append(it)
+			continue
+		for part_net, project, cc in parts:
+			new = frappe.copy_doc(it)
+			new.rate = round(flt(it.rate) * part_net / total, 2)
+			new.project = project
+			if cc:
+				new.cost_center = cc
+			rows.append(new)
+		changed += 1
+	if not changed:
+		return ""
+	doc.set("items", [])
+	for r in rows:
+		doc.append("items", r.as_dict() if hasattr(r, "as_dict") else r)
+	projects = {r.get("project") for r in doc.items}
+	if len(projects) == 1 and next(iter(projects)):
+		doc.project = next(iter(projects))
+	doc.flags.ignore_permissions = True
+	doc.save()
+	return "Projects from Tally cost centres set on " + str(changed) + " line(s)"
+
+
+def _refresh_existing(s, v, index, je):
+	"""An unchanged voucher already in ERPNext: add what newer syncs know (projects from cost centres, the order
+	of a draft invoice). Returns a note for the log, or ''."""
+	notes = []
+	frappe.db.savepoint("tally_refresh")
+	try:
+		if s.get("pindex") is not None and any(l.get("cc") for l in v["lines"]):
+			if je.doctype == "Journal Entry":
+				note, new = _je_projects(s, v, index, je)
+				if new:
+					je.name = new
+			else:
+				note = _inv_projects(s, v, je)
+			if note:
+				notes.append(note)
+		if je.doctype in ordmod.SPEC and frappe.db.get_value(je.doctype, je.name, "docstatus") == 0:
+			made = _order_note(s, je.doctype, je.name)
+			if made:
+				notes.append(made.strip(" -"))
+	except Exception as e:
+		frappe.db.rollback(save_point="tally_refresh")
+		return "Projects / order not updated: " + short(_err(e), 300)
+	return "; ".join(notes)
+
+
 def _make_je(s, v, index, amend=None):
 	if not v["lines"]:
 		raise frappe.ValidationError("Voucher has no ledger lines")
@@ -776,6 +1012,8 @@ def _make_je(s, v, index, amend=None):
 		je.tally_voucher = short(v["vtype"] + " " + v["number"], 140)
 		je.tally_alter_id = v["alter_id"]
 		je.tally_sync_status = "Synced"
+		if je.meta.has_field("tally_company"):
+			je.tally_company = short(s.tally_company, 140)
 		for row in rows:
 			je.append("accounts", row)
 		return je

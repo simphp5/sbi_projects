@@ -164,7 +164,20 @@ def tally_date_text(value):
 
 VOUCHER_FETCH = ("Date, Guid, AlterId, VoucherTypeName, VoucherNumber, Narration, Reference, RemoteId, "
 	"PartyLedgerName, IsCancelled, IsDeleted, IsOptional, IsInvoice, AllLedgerEntries.*, "
-	"AllLedgerEntries.BillAllocations.*, AllInventoryEntries.*, AllInventoryEntries.AccountingAllocations.*")
+	"AllLedgerEntries.BillAllocations.*, AllInventoryEntries.*, AllInventoryEntries.AccountingAllocations.*, "
+	"AllLedgerEntries.CategoryAllocations.*, AllLedgerEntries.CategoryAllocations.CostCentreAllocations.*, "
+	"AllInventoryEntries.AccountingAllocations.CategoryAllocations.*, "
+	"AllInventoryEntries.AccountingAllocations.CategoryAllocations.CostCentreAllocations.*")
+
+
+def cost_centres_request(company):
+	"""Tally cost centres (Shiv Bharat keeps one per site / project)."""
+	return (
+		"<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE>"
+		"<ID>ERPCostCentres</ID></HEADER><BODY><DESC>" + _static(company) +
+		"<TDL><TDLMESSAGE><COLLECTION NAME=\"ERPCostCentres\" ISMODIFY=\"No\"><TYPE>Cost Centre</TYPE>"
+		"<FETCH>Name, Parent, Guid, AlterId, Category</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>"
+	)
 
 
 def daybook_request(company, from_date, to_date):
@@ -421,6 +434,13 @@ def _net_lines(entries):
 			lines[key] = {"ledger": ledger, "net": 0.0, "bills": {}}
 			order.append(key)
 		lines[key]["net"] += -parse_amount(_t(e, "AMOUNT"))
+		# cost centre split of this ledger line (Tally: category -> cost centre allocations)
+		for cat in e.findall("CATEGORYALLOCATIONS.LIST"):
+			for cc in cat.findall("COSTCENTREALLOCATIONS.LIST"):
+				ccname = _t(cc, "NAME")
+				if ccname:
+					lines[key].setdefault("cc", {})
+					lines[key]["cc"][ccname] = lines[key]["cc"].get(ccname, 0.0) - parse_amount(_t(cc, "AMOUNT"))
 		for b in e.findall("BILLALLOCATIONS.LIST"):
 			bname = _t(b, "NAME")
 			if not bname:
@@ -432,6 +452,7 @@ def _net_lines(entries):
 		ln = lines[k]
 		ln["net"] = round(ln["net"], 2)
 		ln["bills"] = [(r, t, round(a, 2)) for (r, t), a in ln["bills"].items() if round(a, 2)]
+		ln["cc"] = [(n, round(a, 2)) for n, a in (ln.get("cc") or {}).items() if round(a, 2)]
 		if ln["net"]:
 			clean_lines.append(ln)
 	return clean_lines
@@ -476,4 +497,15 @@ def parse_vouchers(text):
 			"lines": clean_lines,
 			"imbalance": _imbalance(clean_lines),
 		})
+	return out
+
+
+def parse_cost_centres(text):
+	"""-> [{name, parent, guid, alter_id, category}] ('' parent for top-level cost centres)"""
+	out = []
+	for el in parse_xml(text).iter("COSTCENTRE"):
+		name = _name(el)
+		if name:
+			out.append({"name": name, "parent": _parent(el), "guid": _t(el, "GUID"),
+				"alter_id": _int(_t(el, "ALTERID")), "category": _t(el, "CATEGORY")})
 	return out

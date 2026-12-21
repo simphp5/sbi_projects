@@ -17,6 +17,10 @@ VOUCHER_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Payment Entry", "Journ
 def setup_tally():
 	_role()
 	_custom_fields()
+	try:
+		backfill_tally_company()
+	except Exception:
+		frappe.log_error(title="Tally company backfill")
 	_cards_and_charts()
 	_workspace()
 	try:
@@ -79,7 +83,14 @@ def _custom_fields():
 	fields = {dt: _sync_fields() for dt in VOUCHER_DOCTYPES if dt != "Journal Entry"}
 	fields["Sales Invoice"] = _sync_fields([dict(f) for f in inv_extra])
 	fields["Purchase Invoice"] = _sync_fields([dict(f) for f in inv_extra])
-	fields["Journal Entry"] = _sync_fields(je_extra)
+	fields["Journal Entry"] = _sync_fields(je_extra + [
+		{"fieldname": "tally_company", "label": "Tally Company", "fieldtype": "Data", "read_only": 1,
+			"allow_on_submit": 1, "no_copy": 1, "insert_after": "tally_alter_id",
+			"description": "The Tally company this entry came from (a new year's company can repeat an old one's voucher IDs)."}])
+	fields["Project"] = [
+		{"fieldname": "tally_cost_centre", "label": "Tally Cost Centre", "fieldtype": "Data", "no_copy": 1,
+			"search_index": 1, "insert_after": "cost_center", "in_standard_filter": 1,
+			"description": "Vouchers booked to this cost centre in Tally come into ERPNext on this project."}]
 	fields["Account"] = _master_fields("account_type") + [
 		{"fieldname": "tally_hsn", "label": "Tally HSN/SAC", "fieldtype": "Data", "read_only": 1, "no_copy": 1,
 			"insert_after": "tally_ledger_name", "description": "HSN/SAC on the Tally ledger, used for invoice lines."}]
@@ -334,3 +345,26 @@ def _tally_sidebar():
 
 def _block(block_type, data):
 	return {"id": frappe.generate_hash(length=10), "type": block_type, "data": data}
+
+
+def backfill_tally_company():
+	"""Entries from Tally made before 'Tally Company' was kept on them: take it from their Sync Log row,
+	otherwise from the Tally company most of that ERPNext company's imports came from. Runs on every
+	migrate and only touches entries that still have no Tally company."""
+	for dt in ("Journal Entry", "Sales Invoice", "Purchase Invoice"):
+		meta = frappe.get_meta(dt)
+		if not (meta.has_field("tally_company") and meta.has_field("tally_guid")):
+			continue
+		tab = "`tab" + dt + "`"
+		frappe.db.sql(
+			"update " + tab + " d join `tabTally Sync Log` l on l.reference_doctype=%s and l.reference_name=d.name "
+			"set d.tally_company=l.tally_company where ifnull(d.tally_guid, '')!='' and ifnull(d.tally_company, '')='' "
+			"and ifnull(l.tally_company, '')!='' and l.direction='Import'", dt)
+		for company, in frappe.db.sql("select distinct company from " + tab +
+				" where ifnull(tally_guid, '')!='' and ifnull(tally_company, '')=''"):
+			top = frappe.db.sql("select tally_company from `tabTally Sync Log` where company=%s and direction='Import' "
+				"and record_type='Voucher' and ifnull(tally_company, '')!='' group by tally_company order by count(*) desc "
+				"limit 1", company)
+			if top:
+				frappe.db.sql("update " + tab + " set tally_company=%s where company=%s and ifnull(tally_guid, '')!='' "
+					"and ifnull(tally_company, '')=''", (top[0][0], company))

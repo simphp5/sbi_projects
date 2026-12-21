@@ -112,3 +112,23 @@ The stages run in this order on every cycle: `status → masters → export_mast
 - **Inventory is not carried.** Stock movements and stock vouchers are out of scope. Stock-in-Hand ledgers and Stock accounts are skipped.
 - **Cost centres are not carried.** Imported entries use the cost centre set in Tally Settings, or the company default.
 - **The integration was built and unit-tested without a live TallyPrime.** Run the first sync on a **copy of the Tally company** and check the results in the Sync Log. In particular, confirm that deleting in Tally after an ERPNext cancellation works on your TallyPrime release.
+
+## Cost centres, projects and orders (Dec 2026)
+
+- **Cost centres are projects.** The masters stage also reads Tally's cost centre list. Each cost centre that has no
+  children is matched to an ERPNext Project (stored as `Project.tally_cost_centre`): first by an earlier link, then
+  by the same name, then by the same project code at the start (e.g. `CP036 …`). When nothing matches, a Project
+  (with its own cost centre) is made. Setting: *Tally Cost Centres are Projects*.
+- **Voucher lines carry their project.** Each ledger line's cost centre split becomes one ERPNext row per project,
+  with the project and the project's own cost centre (a group cost centre gives its *General* head). Entries already
+  in ERPNext get the projects too: rows and ledger postings are updated in place (bank matching stays); only a line
+  split over several projects is re-posted.
+- **Orders.** Each purchase / sales invoice from Tally gets its order: an open Purchase Order of the same supplier
+  and total is used, otherwise a Purchase / Sales Order is made from the invoice lines and submitted (sales orders use
+  the `SAL-ORD-` series, never the tax invoices' `SBI/` series). Setting: *Make the Purchase / Sales Order…*.
+- **One Tally company never matches another's entries.** Tally GUIDs are the company GUID + a running number, so a
+  company split off for a new year repeats the old company's GUIDs. Entries keep their `tally_company`, matching and
+  Sync Log keys are per Tally company.
+- **Taking over a split company.** On the company row, *Match Existing Entries Until* = the last date the old company
+  was synced. Vouchers up to that date are matched to the entries already in ERPNext by voucher number + date and
+  re-keyed to the new company (never made again); later vouchers import normally.

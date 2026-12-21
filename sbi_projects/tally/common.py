@@ -98,7 +98,7 @@ def contexts(s=None, include_disabled=False):
 			row=r.name, rowkey=r.name, primary=primary,
 			key_prefix="" if primary else r.tally_company.strip() + "|",
 			company=r.erpnext_company, tally_company=r.tally_company.strip(),
-			start_date=r.start_date or s.start_date,
+			start_date=r.start_date or s.start_date, match_until=r.get("match_until"),
 			current_alt_mst_id=r.current_alt_mst_id, last_alt_mst_id=r.last_alt_mst_id,
 			current_alt_vch_id=r.current_alt_vch_id, last_alt_vch_id=r.last_alt_vch_id,
 			cancel_cursor=r.cancel_cursor, tally_reachable=r.reachable,

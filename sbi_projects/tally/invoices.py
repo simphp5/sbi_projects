@@ -14,6 +14,7 @@ import frappe
 from frappe.utils import cint, flt
 
 from sbi_projects.tally.common import short
+from sbi_projects.tally.costcentres import split_line
 
 ITEM_PREFIX = "TALLY-"
 NOT_ITEM_TYPES = ("Tax", "Round Off", "Bank", "Cash", "Receivable", "Payable", "Stock", "Depreciation",
@@ -74,6 +75,7 @@ def make_invoice(s, v, plan, amend_from=None):
 	"""Create the DRAFT invoice for a Tally voucher; returns its name. Raises if ERPNext refuses."""
 	dt, party, party_line, others = plan
 	cost_center = s.get("default_cost_center") or frappe.get_cached_value("Company", s.company, "cost_center")
+	pindex = s.get("pindex")
 	items, taxes = [], []
 	for line, account in others:
 		amount = round(_contribution(dt, line["net"]), 2)
@@ -81,13 +83,22 @@ def make_invoice(s, v, plan, amend_from=None):
 			continue
 		acc_type = frappe.get_cached_value("Account", account, "account_type") or ""
 		report = frappe.get_cached_value("Account", account, "report_type")
-		if amount > 0 and acc_type not in NOT_ITEM_TYPES and (report == "Profit and Loss" or acc_type == "Fixed Asset"
-				or dt == "Purchase Invoice"):
-			items.append((line["ledger"], account, amount))
-		else:
-			taxes.append((line["ledger"], account, amount))
+		is_item = amount > 0 and acc_type not in NOT_ITEM_TYPES and (report == "Profit and Loss" or acc_type == "Fixed Asset"
+			or dt == "Purchase Invoice")
+		# one line per Tally cost centre (= project) of this ledger
+		for part_net, project, part_cc in split_line(line, line["net"], pindex if is_item else None):
+			part = round(_contribution(dt, part_net), 2)
+			if not part:
+				continue
+			if is_item and part > 0:
+				items.append((line["ledger"], account, part, project, part_cc))
+			else:
+				taxes.append((line["ledger"], account, part, project, part_cc))
 	if not items:
 		raise frappe.ValidationError("No income / expense line to use as an invoice item")
+	projects = {p for _, _, _, p, _ in items}
+	one_project = next(iter(projects)) if len(projects) == 1 else None
+	one_cc = next(iter({c for _, _, _, _, c in items})) if one_project else None
 
 	doc = frappe.new_doc(dt)
 	doc.company = s.company
@@ -117,15 +128,20 @@ def make_invoice(s, v, plan, amend_from=None):
 		doc.disable_rounded_total = 1  # Tally's own round-off ledger comes in as a tax row
 
 	acc_field = "income_account" if dt == "Sales Invoice" else "expense_account"
-	for ledger, account, amount in items:
-		doc.append("items", {
+	if one_project:
+		doc.project = one_project
+	for ledger, account, amount, project, part_cc in items:
+		row = {
 			"item_code": service_item(ledger, account, dt, s), "item_name": ledger.strip()[:140],
 			"description": ledger.strip(), "qty": 1, "rate": amount, "uom": "Nos", "conversion_factor": 1,
-			acc_field: account, "cost_center": cost_center,
-		})
-	for ledger, account, amount in taxes:
+			acc_field: account, "cost_center": part_cc or cost_center,
+		}
+		if project:
+			row["project"] = project
+		doc.append("items", row)
+	for ledger, account, amount, project, part_cc in taxes:
 		row = {"charge_type": "Actual", "account_head": account, "description": ledger.strip(),
-			"cost_center": cost_center}
+			"cost_center": part_cc or one_cc or cost_center}
 		if dt == "Purchase Invoice":
 			row.update(category="Total", add_deduct_tax="Add" if amount >= 0 else "Deduct", tax_amount=abs(amount))
 		else:

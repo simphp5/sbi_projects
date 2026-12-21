@@ -47,6 +47,12 @@
    "description": "Leave empty to use the Sync From Date above"
   },
   {
+   "fieldname": "match_until",
+   "fieldtype": "Date",
+   "label": "Match Existing Entries Until",
+   "description": "For a company split off from another (new financial year): vouchers dated up to this date are already in ERPNext from the old company. They are matched to those entries by voucher number and date (and get the cost centres), never made again."
+  },
+  {
    "fieldname": "reachable",
    "fieldtype": "Check",
    "label": "Open in Tally",

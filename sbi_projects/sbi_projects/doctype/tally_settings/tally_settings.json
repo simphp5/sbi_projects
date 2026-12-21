@@ -405,6 +405,20 @@
    "options": "Cost Center"
   },
   {
+   "fieldname": "cost_centre_projects",
+   "fieldtype": "Check",
+   "default": "1",
+   "label": "Tally Cost Centres are Projects",
+   "description": "Read Tally's cost centres: each one is matched to an ERPNext project (by name or project code) or a new project is made, and voucher lines booked to it come in on that project and its cost centre."
+  },
+  {
+   "fieldname": "create_orders",
+   "fieldtype": "Check",
+   "default": "1",
+   "label": "Make the Purchase / Sales Order for Invoices from Tally",
+   "description": "Each purchase / sales invoice from Tally gets its order: an open purchase order with the same supplier and total is used, otherwise an order is made from the invoice lines and submitted."
+  },
+  {
    "fieldname": "sb_group_map",
    "fieldtype": "Section Break",
    "label": "Group Map",
