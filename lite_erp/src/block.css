@@ -27,7 +27,12 @@
 .m-sub a { display: block; padding: 8px 16px; color: var(--text-color); text-decoration: none; cursor: pointer; white-space: nowrap; }
 .m-sub a:hover { background: var(--sb-red-soft); color: var(--sb-red-dark); }
 .m-sub a .d { display: block; font-size: 11px; color: var(--text-muted); }
-#company { flex: 0 1 240px; min-width: 120px; align-self: center; height: 30px; max-width: 260px; border-radius: 6px; border: 0; padding: 0 8px; font-size: 12px; background: rgba(255,255,255,.16); color: #fff; }
+/* company: its own thin row above the menu, so the menu has the full width */
+.lx-strip { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 34px; background: var(--sb-red-dark); color: #fff; position: relative; z-index: 21; }
+.lx-strip-l { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .75; }
+.lx-strip-sp { flex: 1; }
+.lx-strip .lx-help { width: 26px; height: 26px; margin-left: 0; }
+#company { flex: 0 1 auto; min-width: 160px; max-width: 420px; height: 26px; border-radius: 6px; border: 0; padding: 0 8px; font-size: 12.5px; font-weight: 600; background: rgba(255,255,255,.16); color: #fff; cursor: pointer; }
 #company option { color: #111; }
 
 /* ---------- breadcrumb ---------- */
@@ -102,7 +107,6 @@ h2.t { color: var(--sb-red-dark); }
 @media (max-width: 1180px) {
   .m-btn { padding: 0 9px; font-size: 12px; }
   .lx-brand { font-size: 14px; padding-right: 10px; }
-  #company { flex-basis: 170px; }
 }
 @media (max-width: 900px) {
   .m-btn .car { display: none; }
@@ -146,8 +150,8 @@ h2.t { color: var(--sb-red-dark); }
 .mapgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
 .mapgrid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--text-muted); margin: 0; }
 .mapgrid select { height: 30px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; background: var(--card-bg); color: var(--text-color); font-size: 12px; }
-@media (max-width: 1500px) { .m-btn { padding: 0 10px; } #company { flex-basis: 200px; } }
-@media (max-width: 1320px) { .m-btn { padding: 0 7px; font-size: 12px; } .m-btn .car { display: none; } .lx-logo { height: 30px; } #company { flex-basis: 160px; } }
+@media (max-width: 1500px) { .m-btn { padding: 0 10px; } }
+@media (max-width: 1320px) { .m-btn { padding: 0 7px; font-size: 12px; } .m-btn .car { display: none; } .lx-logo { height: 30px; } }
 @media (max-width: 900px) { .bt-a { padding-left: 12px; } .bt-h { flex-wrap: wrap; } }
 
 /* =================================================================== polish */
@@ -336,7 +340,7 @@ label.btn { margin: 0; }
   .lx-top { justify-content: space-between; }
   .lx-brand { border-right: 0; flex: 1; }
   .lx-logo { height: 28px; }
-  #company { flex: 0 1 140px; min-width: 90px; font-size: 11px; }
+  #company { min-width: 0; flex: 1 1 auto; font-size: 11.5px; }
   .lx-view { padding: 12px; }
   .sub { margin-left: 0; }
   .tiles, .tiles.home { grid-template-columns: repeat(2, 1fr); }
@@ -710,7 +714,7 @@ table.fmt th { background: #e8f0fe; }
 .srq-h { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .srq-docs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 /* phones: Lite ERP for Administrator / owner; staff see only their own screens opened from SBI Office */
-.lx.phone-only .lx-menu, .lx.phone-only .lx-burger, .lx.phone-only #company, .lx.phone-only .mnav { display: none !important; }
+.lx.phone-only .lx-menu, .lx.phone-only .lx-burger, .lx.phone-only #company, .lx.phone-only .lx-strip-l, .lx.phone-only .mnav { display: none !important; }
 .lx-phonewall { min-height: 80vh; display: grid; place-items: center; padding: 20px; }
 .lx-phonewall .pw-in { max-width: 380px; text-align: center; background: var(--card-bg, #fff); border: 1px solid var(--border-color); border-radius: 20px; padding: 26px 20px; box-shadow: 0 12px 36px rgba(0,0,0,.08); }
 .lx-phonewall .pw-ic { font-size: 40px; }
