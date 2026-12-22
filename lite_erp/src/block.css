@@ -736,3 +736,9 @@ table.fmt th { background: #e8f0fe; }
   .lx-menu { flex-wrap: wrap; }
   .m-btn { height: 40px; }
 }
+/* home: period chips */
+.perbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 2px; }
+.perbar .pchip { border: 1px solid var(--border-color); background: var(--card-bg, #fff); color: var(--text-color); border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+.perbar .pchip:hover { border-color: var(--sb-red); color: var(--sb-red); }
+.perbar .pchip.on { background: var(--sb-red); border-color: var(--sb-red); color: #fff; font-weight: 600; }
+.perbar input[type=date] { height: 28px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; font-size: 12px; }

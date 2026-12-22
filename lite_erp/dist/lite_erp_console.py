@@ -619,8 +619,24 @@ if act == "home":
     pf["m"] = frappe.utils.get_first_day(today)
     pf["fy"] = fd.get("fy_from") or pf["m"]
     pf["due"] = frappe.utils.add_days(today, 30)
+    # the period the person picked on the home page (this month by default)
+    pf["pf"] = fd.get("p_from") or pf["m"]
+    pf["pt"] = fd.get("p_to") or today
     one = lambda q: float(sql(q, pf)[0][0] or 0)
     k = {}
+    k["billed_period"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s")
+    k["received_period"] = one("select sum(base_received_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Receive' and posting_date between %(pf)s and %(pt)s")
+    k["purchased_period"] = one("select sum(base_grand_total) from `tabPurchase Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s")
+    k["paid_period"] = one("select sum(base_paid_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Pay' and posting_date between %(pf)s and %(pt)s")
+    k["si_count"] = int(one("select count(*) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s"))
+    k["pi_count"] = int(one("select count(*) from `tabPurchase Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s"))
+    k["po_open"] = int(one("select count(*) from `tabPurchase Order` where docstatus=1 and company=%(c)s and per_billed < 100 and status not in ('Closed', 'Completed', 'On Hold')"))
+    k["po_open_value"] = one("select sum(base_grand_total * (100 - per_billed) / 100) from `tabPurchase Order` where docstatus=1 and company=%(c)s and per_billed < 100 and status not in ('Closed', 'Completed', 'On Hold')")
+    k["leave_waiting"] = 0
+    if frappe.db.exists("DocType", "Leave Application"):
+        k["leave_waiting"] = int(one("select count(*) from `tabLeave Application` where docstatus=0 and status='Open' and company=%(c)s"))
+    if frappe.db.exists("DocType", "Attendance Request"):
+        k["leave_waiting"] = k["leave_waiting"] + int(one("select count(*) from `tabAttendance Request` where docstatus=0 and company=%(c)s"))
     k["billed_month"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(m)s and %(d)s")
     k["billed_fy"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(fy)s and %(d)s")
     k["received_month"] = one("select sum(base_received_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Receive' and posting_date between %(m)s and %(d)s")
@@ -689,6 +705,48 @@ if act == "home":
         from `tabSales Invoice` where company=%(c)s and docstatus < 2 order by creation desc limit 6""", pf, as_dict=1)
     out["purchases"] = sql("""select name, posting_date, supplier party, project, base_grand_total grand_total, status, docstatus
         from `tabPurchase Invoice` where company=%(c)s and docstatus < 2 order by creation desc limit 6""", pf, as_dict=1)
+    # who did what in the period (Administrator and the owner only)
+    if ok:
+        ua = {}
+        UA_TYPES = [["Sales Invoice", "Sales invoice", 1], ["Purchase Invoice", "Purchase bill", 1], ["Purchase Order", "Purchase order", 1],
+            ["Sales Order", "Sales order", 1], ["Quotation", "Quotation", 1], ["Payment Entry", "Payment", 1],
+            ["Material Request", "Material request", 1], ["Lead", "Lead", 1], ["Opportunity", "Opportunity", 1],
+            ["Site Expense Entry", "Site expense", 0], ["Site Cash Issue", "Cash to site", 0], ["Project", "Project", 1]]
+        feed = []
+        for ut in UA_TYPES:
+            if not frappe.db.exists("DocType", ut[0]):
+                continue
+            cw = " and company=%(c)s" if ut[2] and frappe.get_meta(ut[0]).has_field("company") else ""
+            for r in sql("select owner, count(*) n, max(creation) last from `tab" + ut[0] + "` where date(creation) between %(pf)s and %(pt)s"
+                    + cw + " and owner not like 'tally.%%' group by owner", pf, as_dict=1):
+                u = ua.setdefault(r.owner, {"user": r.owner, "made": {}, "total": 0, "last_action": None, "last_login": None, "logins": 0})
+                u["made"][ut[1]] = int(r.n)
+                u["total"] = u["total"] + int(r.n)
+                if not u["last_action"] or str(r.last) > str(u["last_action"]):
+                    u["last_action"] = str(r.last)
+            for r in sql("select name, owner, creation, docstatus from `tab" + ut[0] + "` where date(creation) between %(pf)s and %(pt)s"
+                    + cw + " and owner not like 'tally.%%' order by creation desc limit 8", pf, as_dict=1):
+                feed.append({"doctype": ut[0], "label": ut[1], "name": r.name, "owner": r.owner, "at": str(r.creation), "docstatus": r.docstatus})
+        if frappe.db.exists("DocType", "Activity Log"):
+            for r in sql("""select user, count(*) n, max(creation) last from `tabActivity Log` where operation='Login' and status='Success'
+                    and date(creation) between %(pf)s and %(pt)s and user not like 'tally.%%' and user != 'Guest' group by user""", pf, as_dict=1):
+                u = ua.setdefault(r.user, {"user": r.user, "made": {}, "total": 0, "last_action": None, "last_login": None, "logins": 0})
+                u["logins"] = int(r.n)
+                u["last_login"] = str(r.last)
+        names = {}
+        if ua:
+            for r in frappe.get_all("User", filters={"name": ["in", list(ua.keys())]}, fields=["name", "full_name"]):
+                names[r.name] = r.full_name or r.name
+        rows_ua = []
+        for key in ua:
+            u = ua[key]
+            u["full_name"] = names.get(key) or key
+            rows_ua.append(u)
+        rows_ua.sort(key=lambda x: (x["total"], x["logins"]), reverse=True)
+        feed.sort(key=lambda x: x["at"], reverse=True)
+        for f in feed:
+            f["by"] = names.get(f["owner"]) or f["owner"]
+        out["activity"] = {"users": rows_ua[:30], "feed": feed[:12]}
     done = True
 
 # ================================================================== HR: attendance for a day, a salary month or any dates
@@ -5824,7 +5882,13 @@ table.fmt th { background: #e8f0fe; }
   .lx-top { height: auto; flex-wrap: wrap; }
   .lx-menu { flex-wrap: wrap; }
   .m-btn { height: 40px; }
-}'''
+}
+/* home: period chips */
+.perbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 2px; }
+.perbar .pchip { border: 1px solid var(--border-color); background: var(--card-bg, #fff); color: var(--text-color); border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+.perbar .pchip:hover { border-color: var(--sb-red); color: var(--sb-red); }
+.perbar .pchip.on { background: var(--sb-red); border-color: var(--sb-red); color: #fff; font-weight: 600; }
+.perbar input[type=date] { height: 28px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; font-size: 12px; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -5857,6 +5921,7 @@ const num = (v) => {
 	return n.toLocaleString("en-IN");
 };
 const dt = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
+const dtm = (d) => (d ? dt(d) + " " + String(d).slice(11, 16) : "");
 const slug = (doctype) => doctype.toLowerCase().replace(/ /g, "-");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Administrator: ?staff_view=1 shows Lite ERP the way staff see it (amounts hidden) until the tab is closed
@@ -6542,6 +6607,21 @@ function frameForms() {
 		tallyCheck(frm, true);
 	} });
 	w.__lx_tallyCheck = tallyCheck;
+	// ERPNext's Report View fixes its table height when it is built; built while Lite ERP's page area was hidden it is
+	// 0 px tall and the rows never draw (the list looks empty). Give it its height back once it can be seen.
+	if (!w.__lx_dtFix) {
+		w.__lx_dtFix = w.setInterval(() => {
+			try {
+				const lv = w.cur_list, tbl = lv && lv.datatable;
+				if (!tbl || !tbl.bodyScrollable || !tbl.bodyScrollable.offsetParent) return;
+				const rows = tbl.datamanager && tbl.datamanager.getRows ? tbl.datamanager.getRows() : [];
+				if (tbl.bodyScrollable.clientHeight === 0 && rows.length) {
+					tbl.bodyScrollable.style.height = "";
+					tbl.refresh(rows);
+				}
+			} catch (e) { /* next tick */ }
+		}, 700);
+	}
 	// choosing the project puts that project's own site store on the rows (the save does the same, see "SBI Store From Project")
 	const storeFollow = async (frm, rows) => {
 		const pr = (r) => (r && r.project) || frm.doc.project;
@@ -8964,6 +9044,7 @@ function periodRange(p) {
 	if (p === "last_month") return [d(y, m - 1, 1), d(y, m, 0)];
 	if (p === "quarter") return [d(y, qs, 1), d(y, qs + 3, 0)];
 	if (p === "last_quarter") return [d(y, qs - 3, 1), d(y, qs, 0)];
+	if (p === "half") return m >= 3 && m <= 8 ? [d(y, 3, 1), d(y, 9, 0)] : m >= 9 ? [d(y, 9, 1), d(y + 1, 3, 0)] : [d(y - 1, 9, 1), d(y, 3, 0)];
 	if (p === "last_fy") return [d(fy - 1, 3, 1), d(fy, 3, 0)];
 	if (p === "custom") return [S.from || d(fy, 3, 1), S.to || d(fy + 1, 3, 0)];
 	return [d(fy, 3, 1), d(fy + 1, 3, 0)];
@@ -9220,7 +9301,13 @@ async function viewHome() {
 	if (!S.company) { showView(`<div class="hint">Pick a company (top right).</div>`); return; }
 	loading();
 	const fy = periodRange("fy");
-	const d = await call("home", { fy_from: fy[0] });
+	// the period for the money cards: this month (default), last month, quarter, half year, year or own dates
+	let hp = S.homePer;
+	if (!hp) { try { hp = sessionStorage.getItem("sbi_home_per") || "month"; } catch (e) { hp = "month"; } S.homePer = hp; }
+	const pr = hp === "custom" ? [S.homeFrom || fy[0], S.homeTo || frappe.datetime.get_today()] : periodRange(hp);
+	const PER = { month: "this month", last_month: "last month", quarter: "this quarter", half: "this half-year", fy: "this year" };
+	const perTxt = hp === "custom" ? dt(pr[0]) + " – " + dt(pr[1]) : PER[hp] || "this month";
+	const d = await call("home", { fy_from: fy[0], p_from: pr[0], p_to: pr[1] });
 	const k = d.kpi || {};
 	const name = (frappe.session.user_fullname || "").split(" ")[0];
 	const tile = (label, value, sub, go, cls, icon, tone) => `<div class="tile ti-${tone || "blue"} ${go ? "go" : ""}" ${go ? `data-go="${go}"` : ""}>
@@ -9231,16 +9318,23 @@ async function viewHome() {
 			<div class="hero-acts"><a class="hero-btn" data-go="sales" data-m="sales">${ICON("receipt")} Bill a milestone</a>
 			<a class="hero-btn" data-go="purchase" data-m="purchase">${ICON("cart")} Purchase from BOQ</a>
 			<a class="hero-btn ${bankStale ? "warnb" : ""}" data-go="bank-upload" data-m="bank">${ICON("upload")} Upload bank statement</a></div></div>
+		<div class="perbar"><span class="muted">Figures for</span>
+			${[["month", "This month"], ["last_month", "Last month"], ["quarter", "This quarter"], ["half", "Half year"], ["fy", "This year"], ["custom", "Dates…"]]
+				.map((x) => `<button class="pchip ${hp === x[0] ? "on" : ""}" data-act="home-per" data-p="${x[0]}">${x[1]}</button>`).join("")}
+			${hp === "custom" ? `<input type="date" id="hp-from" value="${pr[0]}"> to <input type="date" id="hp-to" value="${pr[1]}"> <button class="btn sm" data-act="home-per" data-p="custom-go">Show</button>` : ""}
+			<span class="muted">${esc(dt(pr[0]))} – ${esc(dt(pr[1]))}</span></div>
 		<div class="tiles home">
-			${tile("Sales billed this month", money(k.billed_month), "this year " + money(k.billed_fy), "list:Sales Invoice", "", "trend", "blue")}
-			${tile("Received this month", money(k.received_month), "from customers", "receive", "", "inbox", "green")}
+			${tile("Sales billed · " + perTxt, money(k.billed_period), (k.si_count || 0) + " invoice(s) · this year " + money(k.billed_fy), "list:Sales Invoice", "", "trend", "blue")}
+			${tile("Received · " + perTxt, money(k.received_period), "from customers", "receive", "", "inbox", "green")}
 			${tile("To receive from customers", money(k.receivable), k.receivable_overdue ? `<span class="neg">overdue ${money(k.receivable_overdue)}</span>` : "nothing overdue", "report:Accounts Receivable", "", "clock", "amber")}
-			${tile("Purchases this month", money(k.purchased_month), "paid " + money(k.paid_month), "list:Purchase Invoice", "", "cart", "violet")}
+			${tile("Purchases · " + perTxt, money(k.purchased_period), (k.pi_count || 0) + " bill(s) · paid " + money(k.paid_period), "list:Purchase Invoice", "", "cart", "violet")}
 			${tile("To pay suppliers", money(k.payable), k.payable_overdue ? `<span class="neg">overdue ${money(k.payable_overdue)}</span>` : "nothing overdue", "report:Accounts Payable", "", "outbox", "red")}
 			${tile("Bank and cash balance", money(k.bank_cash), "all bank and cash ledgers", "report:General Ledger", "", "bank", "teal")}
 			${tile("Cash with sites", money(k.cash_sites), "given less spent", "cash-position", k.cash_sites < 0 ? "neg" : "", "wallet", "amber")}
 			<div class="tile ti-red go" data-go="gst" id="home-gst"><div class="tic">${ICON("percent")}</div><div class="tbody"><div class="l">GST to pay</div><div class="v muted">\u2026</div><div class="s">as on today</div></div></div>
 			${tile("Site labour today", String(k.labour_today || 0), "punched in", "hr", "", "users", "teal")}
+			${tile("Purchase orders open", String(k.po_open || 0), "not billed yet " + money(k.po_open_value), "list:Purchase Order", "", "cart", "violet")}
+			${tile("Requests waiting", String(k.leave_waiting || 0), "leave / attendance to approve", "list:Leave Application", k.leave_waiting ? "neg" : "", "clock", k.leave_waiting ? "amber" : "green")}
 			${tile("Bank statement uploaded", k.bank_last ? dt(k.bank_last) : "never", (k.bank_to_check || 0) + " entries to check", "bank",
 				bankStale ? "neg" : "", bankStale ? "alert" : "check", bankStale ? "red" : "green")}
 		</div>
@@ -9278,6 +9372,28 @@ async function viewHome() {
 	});
 	if (!rows.length) h += `<tr><td colspan="4" class="hint">No invoices yet.</td></tr>`;
 	h += `</tbody></table></div></div>`;
+	if (d.activity) {
+		const ua = d.activity.users || [], feed = d.activity.feed || [];
+		h += `<div class="two"><div class="box"><h3>${ICON("users")} User activity <span class="muted">${esc(perTxt)}</span></h3>`;
+		if (ua.length) {
+			h += `<table><thead><tr><th>User</th><th>Logins</th><th>Made</th><th>Last action</th></tr></thead><tbody>`;
+			ua.forEach((u) => {
+				const made = Object.keys(u.made || {}).map((x) => `<span class="pill blue">${u.made[x]} ${esc(x.toLowerCase())}</span>`).join(" ");
+				h += `<tr><td><b>${esc(u.full_name)}</b><div class="muted">${esc(u.user)}</div></td>
+					<td>${u.logins || 0}${u.last_login ? `<div class="muted">last ${esc(dtm(u.last_login))}</div>` : ""}</td>
+					<td>${made || `<span class="muted">nothing</span>`}</td>
+					<td>${u.last_action ? esc(dtm(u.last_action)) : `<span class="muted">–</span>`}</td></tr>`;
+			});
+			h += `</tbody></table>`;
+		} else h += `<div class="hint">No logins or entries in this period.</div>`;
+		h += `</div><div class="box"><h3>${ICON("clock")} Latest entries by people <span class="muted">${esc(perTxt)}</span></h3>`;
+		if (feed.length) {
+			h += `<table><tbody>${feed.map((f) => `<tr class="click" data-act="open" data-dt="${esc(f.doctype)}" data-name="${esc(f.name)}">
+				<td>${esc(f.label)} <b>${esc(f.name)}</b>${f.docstatus === 0 ? ` <span class="pill orange">draft</span>` : ""}</td>
+				<td>${esc(f.by)}</td><td class="muted r">${esc(dtm(f.at))}</td></tr>`).join("")}</tbody></table>`;
+		} else h += `<div class="hint">Nothing entered in this period.</div>`;
+		h += `</div></div>`;
+	}
 	showView(h);
 	// the GST balance is a heavier query - fill it in once the page is showing
 	const today = frappe.datetime.get_today();
@@ -12492,6 +12608,16 @@ R.addEventListener("click", async (e) => {
 	else if (a === "hr-emp") viewHrEmp(el.dataset.e);
 	else if (a === "hr-att") { e.stopPropagation(); hrAttDialog(el.dataset.e || "", el.dataset.d || ""); }
 	else if (a === "hr-pending") { S.hrPendOnly = !S.hrPendOnly; viewHr(); }
+	else if (a === "home-per") {
+		const p = el.dataset.p;
+		if (p === "custom-go") {
+			S.homeFrom = (q("#hp-from") || {}).value || S.homeFrom; S.homeTo = (q("#hp-to") || {}).value || S.homeTo;
+		} else {
+			S.homePer = p;
+			try { sessionStorage.setItem("sbi_home_per", p); } catch (er) { /* ok */ }
+		}
+		viewHome();
+	}
 	else if (a === "m-day") { const r = R.querySelector(`.mpun[data-day="${el.dataset.i}"]`); if (r) r.classList.toggle("hide"); }
 	else if (a === "m-back") { S.mBack = Number(el.dataset.b) || 0; if (S.current) S.current(); }
 	else if (a === "ar-save") {

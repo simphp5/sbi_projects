@@ -593,8 +593,24 @@ if act == "home":
     pf["m"] = frappe.utils.get_first_day(today)
     pf["fy"] = fd.get("fy_from") or pf["m"]
     pf["due"] = frappe.utils.add_days(today, 30)
+    # the period the person picked on the home page (this month by default)
+    pf["pf"] = fd.get("p_from") or pf["m"]
+    pf["pt"] = fd.get("p_to") or today
     one = lambda q: float(sql(q, pf)[0][0] or 0)
     k = {}
+    k["billed_period"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s")
+    k["received_period"] = one("select sum(base_received_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Receive' and posting_date between %(pf)s and %(pt)s")
+    k["purchased_period"] = one("select sum(base_grand_total) from `tabPurchase Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s")
+    k["paid_period"] = one("select sum(base_paid_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Pay' and posting_date between %(pf)s and %(pt)s")
+    k["si_count"] = int(one("select count(*) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s"))
+    k["pi_count"] = int(one("select count(*) from `tabPurchase Invoice` where docstatus=1 and company=%(c)s and posting_date between %(pf)s and %(pt)s"))
+    k["po_open"] = int(one("select count(*) from `tabPurchase Order` where docstatus=1 and company=%(c)s and per_billed < 100 and status not in ('Closed', 'Completed', 'On Hold')"))
+    k["po_open_value"] = one("select sum(base_grand_total * (100 - per_billed) / 100) from `tabPurchase Order` where docstatus=1 and company=%(c)s and per_billed < 100 and status not in ('Closed', 'Completed', 'On Hold')")
+    k["leave_waiting"] = 0
+    if frappe.db.exists("DocType", "Leave Application"):
+        k["leave_waiting"] = int(one("select count(*) from `tabLeave Application` where docstatus=0 and status='Open' and company=%(c)s"))
+    if frappe.db.exists("DocType", "Attendance Request"):
+        k["leave_waiting"] = k["leave_waiting"] + int(one("select count(*) from `tabAttendance Request` where docstatus=0 and company=%(c)s"))
     k["billed_month"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(m)s and %(d)s")
     k["billed_fy"] = one("select sum(base_grand_total) from `tabSales Invoice` where docstatus=1 and company=%(c)s and posting_date between %(fy)s and %(d)s")
     k["received_month"] = one("select sum(base_received_amount) from `tabPayment Entry` where docstatus=1 and company=%(c)s and payment_type='Receive' and posting_date between %(m)s and %(d)s")
@@ -663,6 +679,48 @@ if act == "home":
         from `tabSales Invoice` where company=%(c)s and docstatus < 2 order by creation desc limit 6""", pf, as_dict=1)
     out["purchases"] = sql("""select name, posting_date, supplier party, project, base_grand_total grand_total, status, docstatus
         from `tabPurchase Invoice` where company=%(c)s and docstatus < 2 order by creation desc limit 6""", pf, as_dict=1)
+    # who did what in the period (Administrator and the owner only)
+    if ok:
+        ua = {}
+        UA_TYPES = [["Sales Invoice", "Sales invoice", 1], ["Purchase Invoice", "Purchase bill", 1], ["Purchase Order", "Purchase order", 1],
+            ["Sales Order", "Sales order", 1], ["Quotation", "Quotation", 1], ["Payment Entry", "Payment", 1],
+            ["Material Request", "Material request", 1], ["Lead", "Lead", 1], ["Opportunity", "Opportunity", 1],
+            ["Site Expense Entry", "Site expense", 0], ["Site Cash Issue", "Cash to site", 0], ["Project", "Project", 1]]
+        feed = []
+        for ut in UA_TYPES:
+            if not frappe.db.exists("DocType", ut[0]):
+                continue
+            cw = " and company=%(c)s" if ut[2] and frappe.get_meta(ut[0]).has_field("company") else ""
+            for r in sql("select owner, count(*) n, max(creation) last from `tab" + ut[0] + "` where date(creation) between %(pf)s and %(pt)s"
+                    + cw + " and owner not like 'tally.%%' group by owner", pf, as_dict=1):
+                u = ua.setdefault(r.owner, {"user": r.owner, "made": {}, "total": 0, "last_action": None, "last_login": None, "logins": 0})
+                u["made"][ut[1]] = int(r.n)
+                u["total"] = u["total"] + int(r.n)
+                if not u["last_action"] or str(r.last) > str(u["last_action"]):
+                    u["last_action"] = str(r.last)
+            for r in sql("select name, owner, creation, docstatus from `tab" + ut[0] + "` where date(creation) between %(pf)s and %(pt)s"
+                    + cw + " and owner not like 'tally.%%' order by creation desc limit 8", pf, as_dict=1):
+                feed.append({"doctype": ut[0], "label": ut[1], "name": r.name, "owner": r.owner, "at": str(r.creation), "docstatus": r.docstatus})
+        if frappe.db.exists("DocType", "Activity Log"):
+            for r in sql("""select user, count(*) n, max(creation) last from `tabActivity Log` where operation='Login' and status='Success'
+                    and date(creation) between %(pf)s and %(pt)s and user not like 'tally.%%' and user != 'Guest' group by user""", pf, as_dict=1):
+                u = ua.setdefault(r.user, {"user": r.user, "made": {}, "total": 0, "last_action": None, "last_login": None, "logins": 0})
+                u["logins"] = int(r.n)
+                u["last_login"] = str(r.last)
+        names = {}
+        if ua:
+            for r in frappe.get_all("User", filters={"name": ["in", list(ua.keys())]}, fields=["name", "full_name"]):
+                names[r.name] = r.full_name or r.name
+        rows_ua = []
+        for key in ua:
+            u = ua[key]
+            u["full_name"] = names.get(key) or key
+            rows_ua.append(u)
+        rows_ua.sort(key=lambda x: (x["total"], x["logins"]), reverse=True)
+        feed.sort(key=lambda x: x["at"], reverse=True)
+        for f in feed:
+            f["by"] = names.get(f["owner"]) or f["owner"]
+        out["activity"] = {"users": rows_ua[:30], "feed": feed[:12]}
     done = True
 
 # ================================================================== HR: attendance for a day, a salary month or any dates
