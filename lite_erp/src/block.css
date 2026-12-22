@@ -742,3 +742,4 @@ table.fmt th { background: #e8f0fe; }
 .perbar .pchip:hover { border-color: var(--sb-red); color: var(--sb-red); }
 .perbar .pchip.on { background: var(--sb-red); border-color: var(--sb-red); color: #fff; font-weight: 600; }
 .perbar input[type=date] { height: 28px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; font-size: 12px; }
+.amt-s { cursor: help; border-bottom: 1px dotted currentColor; }

@@ -24,6 +24,14 @@ const money = (v) => {
 	const n = Number(v || 0);
 	return (n < 0 ? "-" : "") + "₹ " + Math.abs(Math.round(n)).toLocaleString("en-IN");
 };
+// short amount for cards: ₹ 25.58 L / ₹ 2.04 Cr (below one lakh as it is); hover shows the exact amount
+const moneyS = (v) => {
+	const full = money(v);
+	const n = Number(v || 0), a = Math.abs(n);
+	if (full === "—" || a < 100000) return full;
+	const short = a >= 10000000 ? (a / 10000000).toFixed(2).replace(/\.?0+$/, "") + " Cr" : (a / 100000).toFixed(2).replace(/\.?0+$/, "") + " L";
+	return `<span class="amt-s" title="${full}">${n < 0 ? "-" : ""}₹ ${short}</span>`;
+};
 const num = (v) => {
 	const n = Math.round(Number(v || 0) * 1000) / 1000;
 	return n.toLocaleString("en-IN");
@@ -3432,16 +3440,16 @@ async function viewHome() {
 			${hp === "custom" ? `<input type="date" id="hp-from" value="${pr[0]}"> to <input type="date" id="hp-to" value="${pr[1]}"> <button class="btn sm" data-act="home-per" data-p="custom-go">Show</button>` : ""}
 			<span class="muted">${esc(dt(pr[0]))} – ${esc(dt(pr[1]))}</span></div>
 		<div class="tiles home">
-			${tile("Sales billed · " + perTxt, money(k.billed_period), (k.si_count || 0) + " invoice(s) · this year " + money(k.billed_fy), "list:Sales Invoice", "", "trend", "blue")}
-			${tile("Received · " + perTxt, money(k.received_period), "from customers", "receive", "", "inbox", "green")}
-			${tile("To receive from customers", money(k.receivable), k.receivable_overdue ? `<span class="neg">overdue ${money(k.receivable_overdue)}</span>` : "nothing overdue", "report:Accounts Receivable", "", "clock", "amber")}
-			${tile("Purchases · " + perTxt, money(k.purchased_period), (k.pi_count || 0) + " bill(s) · paid " + money(k.paid_period), "list:Purchase Invoice", "", "cart", "violet")}
-			${tile("To pay suppliers", money(k.payable), k.payable_overdue ? `<span class="neg">overdue ${money(k.payable_overdue)}</span>` : "nothing overdue", "report:Accounts Payable", "", "outbox", "red")}
-			${tile("Bank and cash balance", money(k.bank_cash), "all bank and cash ledgers", "report:General Ledger", "", "bank", "teal")}
-			${tile("Cash with sites", money(k.cash_sites), "given less spent", "cash-position", k.cash_sites < 0 ? "neg" : "", "wallet", "amber")}
+			${tile("Sales billed · " + perTxt, moneyS(k.billed_period), (k.si_count || 0) + " invoice(s) · this year " + moneyS(k.billed_fy), "list:Sales Invoice", "", "trend", "blue")}
+			${tile("Received · " + perTxt, moneyS(k.received_period), "from customers", "receive", "", "inbox", "green")}
+			${tile("To receive from customers", moneyS(k.receivable), k.receivable_overdue ? `<span class="neg">overdue ${moneyS(k.receivable_overdue)}</span>` : "nothing overdue", "report:Accounts Receivable", "", "clock", "amber")}
+			${tile("Purchases · " + perTxt, moneyS(k.purchased_period), (k.pi_count || 0) + " bill(s) · paid " + moneyS(k.paid_period), "list:Purchase Invoice", "", "cart", "violet")}
+			${tile("To pay suppliers", moneyS(k.payable), k.payable_overdue ? `<span class="neg">overdue ${moneyS(k.payable_overdue)}</span>` : "nothing overdue", "report:Accounts Payable", "", "outbox", "red")}
+			${tile("Bank and cash balance", moneyS(k.bank_cash), "all bank and cash ledgers", "report:General Ledger", "", "bank", "teal")}
+			${tile("Cash with sites", moneyS(k.cash_sites), "given less spent", "cash-position", k.cash_sites < 0 ? "neg" : "", "wallet", "amber")}
 			<div class="tile ti-red go" data-go="gst" id="home-gst"><div class="tic">${ICON("percent")}</div><div class="tbody"><div class="l">GST to pay</div><div class="v muted">\u2026</div><div class="s">as on today</div></div></div>
 			${tile("Site labour today", String(k.labour_today || 0), "punched in", "hr", "", "users", "teal")}
-			${tile("Purchase orders open", String(k.po_open || 0), "not billed yet " + money(k.po_open_value), "list:Purchase Order", "", "cart", "violet")}
+			${tile("Purchase orders open", String(k.po_open || 0), "not billed yet " + moneyS(k.po_open_value), "list:Purchase Order", "", "cart", "violet")}
 			${tile("Requests waiting", String(k.leave_waiting || 0), "leave / attendance to approve", "list:Leave Application", k.leave_waiting ? "neg" : "", "clock", k.leave_waiting ? "amber" : "green")}
 			${tile("Bank statement uploaded", k.bank_last ? dt(k.bank_last) : "never", (k.bank_to_check || 0) + " entries to check", "bank",
 				bankStale ? "neg" : "", bankStale ? "alert" : "check", bankStale ? "red" : "green")}
@@ -3513,7 +3521,7 @@ async function viewHome() {
 		const tp = g.to_pay || 0;
 		el.querySelector(".l").textContent = tp >= 0 ? "GST to pay" : "Input credit carried forward";
 		v.className = "v " + (tp > 0 ? "neg" : "");
-		v.textContent = money(Math.abs(tp));
+		v.innerHTML = moneyS(Math.abs(tp));
 	}).catch(() => {});
 }
 
