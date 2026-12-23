@@ -1330,86 +1330,125 @@ frappe.ui.form.on("Sales Invoice", {
 
 # Lists: rows that came from Tally get an orange bar and a "Tally" / "Tally · draft" tag;
 # Tally drafts also show the status "Tally draft" (click it to list only those)
-TALLY_LIST_JS = """// SBI: mark rows that came from Tally (orange bar + tag). Drafts from Tally show "Tally draft".
+TALLY_LIST_JS = """// SBI: rows that came from Tally. This financial year = green, older years = orange, drafts darker.
+// Button "Tally: this year" lists only this year's Tally entries, newest first.
 (function () {
 	const DT = "__DT__";
 	const s = (frappe.listview_settings[DT] = frappe.listview_settings[DT] || {});
 	if (s.__sbi_tally) return;
 	s.__sbi_tally = 1;
-	s.add_fields = (s.add_fields || []).concat(["tally_guid", "docstatus"]);
+	function fyStart() {
+		const d = frappe.datetime.now_date();
+		const y = parseInt(d.slice(0, 4), 10), m = parseInt(d.slice(5, 7), 10);
+		return (m >= 4 ? y : y - 1) + "-04-01";
+	}
+	const FY = fyStart();
+	const FYL = FY.slice(2, 4) + "-" + String(parseInt(FY.slice(2, 4), 10) + 1).padStart(2, "0");
+	s.add_fields = (s.add_fields || []).concat(["tally_guid", "docstatus", "posting_date"]);
 	const oldInd = s.get_indicator;
 	s.get_indicator = function (doc) {
 		if (doc.tally_guid && cint(doc.docstatus) === 0) return [__("Tally draft"), "orange", "tally_guid,is,set|docstatus,=,0"];
 		return oldInd ? oldInd.apply(this, arguments) : undefined;
 	};
-	if (!document.getElementById("sbi-tally-css")) {
+	if (!document.getElementById("sbi-tally-css2")) {
 		const st = document.createElement("style");
-		st.id = "sbi-tally-css";
+		st.id = "sbi-tally-css2";
 		st.textContent = ".sbi-tally-row{box-shadow:inset 4px 0 0 #f59e0b;background:#fffaf0}"
+			+ ".sbi-tally-row.sbi-tally-cur{box-shadow:inset 4px 0 0 #16a34a;background:#effaf3}"
 			+ "[data-theme=dark] .sbi-tally-row{background:rgba(245,158,11,.10)}"
-			+ ".sbi-tally-tag{flex:none;font-size:11px;font-weight:600;line-height:18px;padding:0 8px;border-radius:9px;background:#e0f2fe;color:#075985;margin-right:8px;white-space:nowrap}"
-			+ ".sbi-tally-tag.draft{background:#fde68a;color:#92400e}";
+			+ "[data-theme=dark] .sbi-tally-row.sbi-tally-cur{background:rgba(22,163,74,.12)}"
+			+ ".sbi-tally-tag{flex:none;font-size:11px;font-weight:600;line-height:18px;padding:0 8px;border-radius:9px;background:#fde68a;color:#92400e;margin-right:8px;white-space:nowrap}"
+			+ ".sbi-tally-tag.cur{background:#bbf7d0;color:#14532d}"
+			+ ".dt-row.sbi-tally-row .dt-cell{background:#fff7e6 !important}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-draft .dt-cell{background:#fdefc3 !important}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-cur .dt-cell{background:#effaf3 !important}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-cur.sbi-tally-draft .dt-cell{background:#d9f5e3 !important}"
+			+ "[data-theme=dark] .dt-row.sbi-tally-row .dt-cell{background:rgba(245,158,11,.12) !important}"
+			+ "[data-theme=dark] .dt-row.sbi-tally-row.sbi-tally-cur .dt-cell{background:rgba(22,163,74,.14) !important}"
+			+ ".dt-row.sbi-tally-row .dt-cell--col-0{box-shadow:inset 4px 0 0 #f59e0b}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-cur .dt-cell--col-0{box-shadow:inset 4px 0 0 #16a34a}"
+			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content{color:#b45309;font-weight:700}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-cur .dt-cell--col-1 .dt-cell__content{color:#15803d}";
 		document.head.appendChild(st);
 	}
+	function tagText(cur, draft) {
+		return (cur ? "Tally " + FYL : "Tally old year") + (draft ? " \\u00b7 draft" : "");
+	}
 	function mark(lv) {
-		if (!lv || !lv.$result) return;
+		if (!lv || !lv.$result || lv.datatable) return;
 		const by = {};
 		(lv.data || []).forEach((d) => (by[d.name] = d));
 		lv.$result.find(".list-row-container").each(function () {
 			const cb = this.querySelector(".list-row-checkbox");
 			const d = cb && by[cb.getAttribute("data-name")];
 			const t = !!(d && d.tally_guid);
+			const cur = t && (d.posting_date || "") >= FY;
 			this.classList.toggle("sbi-tally-row", t);
+			this.classList.toggle("sbi-tally-cur", cur);
 			let tag = this.querySelector(".sbi-tally-tag");
 			if (!t) { if (tag) tag.remove(); return; }
 			const subj = this.querySelector(".list-subject");
 			if (!tag && subj) {
 				tag = document.createElement("span");
 				tag.className = "sbi-tally-tag";
-				tag.title = "This entry came from Tally";
 				subj.insertBefore(tag, subj.children[1] || null);
 			}
 			if (!tag) return;
 			const draft = cint(d.docstatus) === 0;
-			tag.textContent = draft ? "Tally \u00b7 draft" : "Tally";
-			tag.classList.toggle("draft", draft);
+			tag.textContent = tagText(cur, draft);
+			tag.title = "This entry came from Tally";
+			tag.classList.toggle("cur", cur);
 		});
 	}
+	function thisYear(lv) {
+		const add = [[DT, "tally_guid", "is", "set"], [DT, "posting_date", ">=", FY]];
+		Promise.resolve(lv.filter_area.remove ? lv.filter_area.remove("posting_date") : null)
+			.then(() => lv.filter_area.add(add))
+			.then(() => { try { lv.sort_selector.set_value("posting_date", "desc"); } catch (e) { /* ignore */ } lv.refresh(); });
+	}
+	function addButton(lv) {
+		if (!lv || !lv.page || lv.__sbi_tally_btn === lv.page) return;
+		lv.__sbi_tally_btn = lv.page;
+		try {
+			lv.page.add_inner_button(__("Tally: this year (" + FYL + ")"), () => thisYear(lv));
+			lv.page.add_inner_button(__("Tally: all years"), () => {
+				Promise.resolve(lv.filter_area.remove ? lv.filter_area.remove("posting_date") : null)
+					.then(() => lv.filter_area.add([[DT, "tally_guid", "is", "set"]]))
+					.then(() => lv.refresh());
+			});
+		} catch (e) { /* ignore */ }
+	}
+	const oldOnload = s.onload;
+	s.onload = function (lv) {
+		if (oldOnload) oldOnload.apply(this, arguments);
+		addButton(lv);
+	};
 	const oldRefresh = s.refresh;
 	s.refresh = function (lv) {
 		if (oldRefresh) oldRefresh.apply(this, arguments);
+		addButton(lv);
 		mark(lv);
 		setTimeout(() => mark(lv), 300);
 	};
-	// Report View (table): colour the rows that came from Tally
-	const KEY = "__sbi_tally_rep_" + DT;
+	// Report View (table)
+	const KEY = "__sbi_tally_rep2_" + DT;
 	if (window[KEY]) return;
 	window[KEY] = 1;
-	if (!document.getElementById("sbi-tally-rep-css")) {
-		const st2 = document.createElement("style");
-		st2.id = "sbi-tally-rep-css";
-		st2.textContent = ".dt-row.sbi-tally-row .dt-cell{background:#fff7e6 !important}"
-			+ ".dt-row.sbi-tally-row.sbi-tally-draft .dt-cell{background:#fdefc3 !important}"
-			+ "[data-theme=dark] .dt-row.sbi-tally-row .dt-cell{background:rgba(245,158,11,.12) !important}"
-			+ ".dt-row.sbi-tally-row .dt-cell--col-0{box-shadow:inset 4px 0 0 #f59e0b}"
-			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content{color:#b45309;font-weight:700}"
-			+ "";
-		document.head.appendChild(st2);
-	}
 	const known = {};
 	let busy = false;
 	async function load(names) {
 		const want = names.filter((n) => !(n in known));
 		for (let i = 0; i < want.length; i += 150) {
 			const part = want.slice(i, i + 150);
-			const r = await frappe.db.get_list(DT, { filters: { name: ["in", part], tally_guid: ["is", "set"] }, fields: ["name", "docstatus"], limit: part.length });
+			const r = await frappe.db.get_list(DT, { filters: { name: ["in", part], tally_guid: ["is", "set"] }, fields: ["name", "docstatus", "posting_date"], limit: part.length });
 			part.forEach((n) => (known[n] = null));
-			(r || []).forEach((x) => (known[x.name] = cint(x.docstatus)));
+			(r || []).forEach((x) => (known[x.name] = { ds: cint(x.docstatus), cur: (x.posting_date || "") >= FY }));
 		}
 	}
 	async function markReport() {
 		const lv = window.cur_list;
 		if (!lv || lv.doctype !== DT || !lv.datatable || !lv.$result || busy) return;
+		addButton(lv);
 		const data = lv.data || [];
 		busy = true;
 		try {
@@ -1426,11 +1465,12 @@ TALLY_LIST_JS = """// SBI: mark rows that came from Tally (orange bar + tag). Dr
 		lv.$result[0].querySelectorAll(".dt-row[data-row-index]").forEach((row) => {
 			if (row.closest(".dt-header") || row.classList.contains("dt-row-filter")) return;
 			const d = data[parseInt(row.getAttribute("data-row-index"), 10)];
-			const ds = d ? known[d.name] : null;
-			const t = ds !== null && ds !== undefined;
+			const k = d ? known[d.name] : null;
+			const t = !!k;
 			row.classList.toggle("sbi-tally-row", t);
-			row.classList.toggle("sbi-tally-draft", t && ds === 0);
-			if (t) row.title = ds === 0 ? "From Tally (draft)" : "From Tally";
+			row.classList.toggle("sbi-tally-cur", t && k.cur);
+			row.classList.toggle("sbi-tally-draft", t && k.ds === 0);
+			if (t) row.title = "From " + tagText(k.cur, k.ds === 0);
 		});
 	}
 	let tm = null;
