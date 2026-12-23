@@ -2277,6 +2277,7 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     if gcat not in ("Registered Regular", "Registered Composition", "SEZ", "Tax Deductor", "Tax Collector", "Input Service Distributor", "UIN Holders"):
         gcat = "Registered Regular"
 
+    PN_REUSED = 0
     if act == "party_new":
         pname = (fd.get("party_name") or "").strip()
         if not pname:
@@ -2285,8 +2286,24 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             dup = frappe.db.get_value(PDT, {"gstin": gin}, "name")
             if dup:
                 frappe.throw(PDT + " " + dup + " already has GSTIN " + gin + ". Choose it from the list.")
-        if frappe.db.exists(PDT, pname):
-            frappe.throw(PDT + " " + pname + " already exists. Choose it from the list.")
+        # already in the list under this name (e.g. brought in from Tally without its GSTIN): use it, add the GSTIN
+        nmc = "customer_name" if PDT == "Customer" else "supplier_name"
+        same_p = frappe.db.exists(PDT, pname) or (sql("select name from `tab" + PDT + "` where lower(" + nmc + ")=lower(%s) or lower(name)=lower(%s) limit 1", (pname, pname)) or [[None]])[0][0]
+        if same_p:
+            old_g = (frappe.db.get_value(PDT, same_p, "gstin") or "") if gst_fields else ""
+            if gin and old_g and old_g.upper() != gin:
+                frappe.throw(PDT + " " + same_p + " is already in the list with GSTIN " + old_g + ". Choose it from the list" +
+                    " (search by its name); a different GSTIN for it is another branch – open the " + PDT.lower() + " and add that address there.")
+            PN_REUSED = 1
+        if PN_REUSED:
+            party = same_p
+            if gst_fields and gin and not old_g:
+                upd = {"gstin": gin, "gst_category": gcat}
+                if frappe.get_meta(PDT).has_field("pan") and not frappe.db.get_value(PDT, same_p, "pan"):
+                    upd["pan"] = gin[2:12]
+                frappe.db.set_value(PDT, same_p, upd)
+    if act == "party_new" and not PN_REUSED:
+        pname = (fd.get("party_name") or "").strip()
         pd = frappe.new_doc(PDT)
         if PDT == "Customer":
             pd.customer_name = pname
@@ -2309,7 +2326,7 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
         pd.flags.ignore_permissions = True
         pd.insert(ignore_permissions=True)
         party = pd.name
-    else:
+    elif act != "party_new":
         party = fd.get("party") or ""
         if not party or not frappe.db.exists(PDT, party):
             frappe.throw("Choose the " + PDT.lower() + " first.")
@@ -2492,7 +2509,8 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},
         "email": pmail, "mobile": pmob, "rcm": p_rcm, "rcm_template": rcm_t}
     if act == "party_new":
-        out["created"] = 1
+        out["created"] = 0 if PN_REUSED else 1
+        out["reused"] = PN_REUSED
     done = True
 
 
@@ -7299,15 +7317,23 @@ async function pfFind(party) {
 			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
 		`<div class="g g3" style="margin-top:8px"><label>New ${who} name<input id="pf-new" value="${isGin ? "" : esc(qv)}" placeholder="Name as on the GST certificate"></label>
 			<label>GSTIN (if registered)<input id="pf-gin" value="${isGin ? esc(gin) : ""}" placeholder="15 letters / numbers"></label>
-			<div style="align-self:end"><button class="btn" data-act="pf-new">+ Add new ${who}</button></div></div>`;
+			<div></div>
+			<label>Billing address (street)<input id="pf-a1" placeholder="Door no., street, area – as on the bill"></label>
+			<label>City<input id="pf-city" placeholder="e.g. Perambalur"></label>
+			<label>PIN code<input id="pf-pin" inputmode="numeric" maxlength="6" placeholder="6 digits"></label></div>
+			<div class="muted small" style="margin:4px 0">With a GSTIN, the address is needed: GST on the bill is checked against it. If the ${who} is already in the list without a GSTIN, it is used and the GSTIN is added to it.</div>
+			<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}</button></div>`;
 }
 async function pfNew() {
 	const P = S.pf;
 	const nm = (val("#pf-new") || "").trim(), gin = (val("#pf-gin") || "").trim().toUpperCase();
 	if (!nm) { frappe.msgprint(__("Type the name.")); return; }
-	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company });
+	const a1 = (val("#pf-a1") || "").trim(), city = (val("#pf-city") || "").trim(), pin = (val("#pf-pin") || "").trim();
+	if (gin && (!a1 || !city)) { frappe.msgprint(__("With a GSTIN, give the billing address (street and city) as on the bill.")); return; }
+	if (pin && !/^\d{6}$/.test(pin)) { frappe.msgprint(__("PIN code must be 6 digits.")); return; }
+	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company, address_line1: a1, city: city, pincode: pin });
 	const made = r.party || r.name || nm;
-	frappe.show_alert({ message: __("{0} added.", [made]), indicator: "green" }, 4);
+	frappe.show_alert({ message: r.reused ? __("{0} was already in the list – GSTIN and address added to it.", [made]) : __("{0} added.", [made]), indicator: "green" }, 6);
 	pfFind(made);
 }
 function pfProjects() {

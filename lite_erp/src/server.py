@@ -2251,6 +2251,7 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     if gcat not in ("Registered Regular", "Registered Composition", "SEZ", "Tax Deductor", "Tax Collector", "Input Service Distributor", "UIN Holders"):
         gcat = "Registered Regular"
 
+    PN_REUSED = 0
     if act == "party_new":
         pname = (fd.get("party_name") or "").strip()
         if not pname:
@@ -2259,8 +2260,24 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             dup = frappe.db.get_value(PDT, {"gstin": gin}, "name")
             if dup:
                 frappe.throw(PDT + " " + dup + " already has GSTIN " + gin + ". Choose it from the list.")
-        if frappe.db.exists(PDT, pname):
-            frappe.throw(PDT + " " + pname + " already exists. Choose it from the list.")
+        # already in the list under this name (e.g. brought in from Tally without its GSTIN): use it, add the GSTIN
+        nmc = "customer_name" if PDT == "Customer" else "supplier_name"
+        same_p = frappe.db.exists(PDT, pname) or (sql("select name from `tab" + PDT + "` where lower(" + nmc + ")=lower(%s) or lower(name)=lower(%s) limit 1", (pname, pname)) or [[None]])[0][0]
+        if same_p:
+            old_g = (frappe.db.get_value(PDT, same_p, "gstin") or "") if gst_fields else ""
+            if gin and old_g and old_g.upper() != gin:
+                frappe.throw(PDT + " " + same_p + " is already in the list with GSTIN " + old_g + ". Choose it from the list" +
+                    " (search by its name); a different GSTIN for it is another branch – open the " + PDT.lower() + " and add that address there.")
+            PN_REUSED = 1
+        if PN_REUSED:
+            party = same_p
+            if gst_fields and gin and not old_g:
+                upd = {"gstin": gin, "gst_category": gcat}
+                if frappe.get_meta(PDT).has_field("pan") and not frappe.db.get_value(PDT, same_p, "pan"):
+                    upd["pan"] = gin[2:12]
+                frappe.db.set_value(PDT, same_p, upd)
+    if act == "party_new" and not PN_REUSED:
+        pname = (fd.get("party_name") or "").strip()
         pd = frappe.new_doc(PDT)
         if PDT == "Customer":
             pd.customer_name = pname
@@ -2283,7 +2300,7 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
         pd.flags.ignore_permissions = True
         pd.insert(ignore_permissions=True)
         party = pd.name
-    else:
+    elif act != "party_new":
         party = fd.get("party") or ""
         if not party or not frappe.db.exists(PDT, party):
             frappe.throw("Choose the " + PDT.lower() + " first.")
@@ -2466,7 +2483,8 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},
         "email": pmail, "mobile": pmob, "rcm": p_rcm, "rcm_template": rcm_t}
     if act == "party_new":
-        out["created"] = 1
+        out["created"] = 0 if PN_REUSED else 1
+        out["reused"] = PN_REUSED
     done = True
 
 

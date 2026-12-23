@@ -1406,15 +1406,23 @@ async function pfFind(party) {
 			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
 		`<div class="g g3" style="margin-top:8px"><label>New ${who} name<input id="pf-new" value="${isGin ? "" : esc(qv)}" placeholder="Name as on the GST certificate"></label>
 			<label>GSTIN (if registered)<input id="pf-gin" value="${isGin ? esc(gin) : ""}" placeholder="15 letters / numbers"></label>
-			<div style="align-self:end"><button class="btn" data-act="pf-new">+ Add new ${who}</button></div></div>`;
+			<div></div>
+			<label>Billing address (street)<input id="pf-a1" placeholder="Door no., street, area – as on the bill"></label>
+			<label>City<input id="pf-city" placeholder="e.g. Perambalur"></label>
+			<label>PIN code<input id="pf-pin" inputmode="numeric" maxlength="6" placeholder="6 digits"></label></div>
+			<div class="muted small" style="margin:4px 0">With a GSTIN, the address is needed: GST on the bill is checked against it. If the ${who} is already in the list without a GSTIN, it is used and the GSTIN is added to it.</div>
+			<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}</button></div>`;
 }
 async function pfNew() {
 	const P = S.pf;
 	const nm = (val("#pf-new") || "").trim(), gin = (val("#pf-gin") || "").trim().toUpperCase();
 	if (!nm) { frappe.msgprint(__("Type the name.")); return; }
-	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company });
+	const a1 = (val("#pf-a1") || "").trim(), city = (val("#pf-city") || "").trim(), pin = (val("#pf-pin") || "").trim();
+	if (gin && (!a1 || !city)) { frappe.msgprint(__("With a GSTIN, give the billing address (street and city) as on the bill.")); return; }
+	if (pin && !/^\d{6}$/.test(pin)) { frappe.msgprint(__("PIN code must be 6 digits.")); return; }
+	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company, address_line1: a1, city: city, pincode: pin });
 	const made = r.party || r.name || nm;
-	frappe.show_alert({ message: __("{0} added.", [made]), indicator: "green" }, 4);
+	frappe.show_alert({ message: r.reused ? __("{0} was already in the list – GSTIN and address added to it.", [made]) : __("{0} added.", [made]), indicator: "green" }, 6);
 	pfFind(made);
 }
 function pfProjects() {
