@@ -1381,6 +1381,65 @@ TALLY_LIST_JS = """// SBI: mark rows that came from Tally (orange bar + tag). Dr
 		mark(lv);
 		setTimeout(() => mark(lv), 300);
 	};
+	// Report View (table): colour the rows that came from Tally
+	const KEY = "__sbi_tally_rep_" + DT;
+	if (window[KEY]) return;
+	window[KEY] = 1;
+	if (!document.getElementById("sbi-tally-rep-css")) {
+		const st2 = document.createElement("style");
+		st2.id = "sbi-tally-rep-css";
+		st2.textContent = ".dt-row.sbi-tally-row .dt-cell{background:#fff7e6 !important}"
+			+ ".dt-row.sbi-tally-row.sbi-tally-draft .dt-cell{background:#fdefc3 !important}"
+			+ "[data-theme=dark] .dt-row.sbi-tally-row .dt-cell{background:rgba(245,158,11,.12) !important}"
+			+ ".dt-row.sbi-tally-row .dt-cell--col-0{box-shadow:inset 4px 0 0 #f59e0b}"
+			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content{color:#b45309;font-weight:700}"
+			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content::after{content:'T';display:inline-block;margin-left:3px;padding:0 4px;border-radius:6px;background:#f59e0b;color:#fff;font-size:10px;line-height:14px}";
+		document.head.appendChild(st2);
+	}
+	const known = {};
+	let busy = false;
+	async function load(names) {
+		const want = names.filter((n) => !(n in known));
+		for (let i = 0; i < want.length; i += 150) {
+			const part = want.slice(i, i + 150);
+			const r = await frappe.db.get_list(DT, { filters: { name: ["in", part], tally_guid: ["is", "set"] }, fields: ["name", "docstatus"], limit: part.length });
+			part.forEach((n) => (known[n] = null));
+			(r || []).forEach((x) => (known[x.name] = cint(x.docstatus)));
+		}
+	}
+	async function markReport() {
+		const lv = window.cur_list;
+		if (!lv || lv.doctype !== DT || !lv.datatable || !lv.$result || busy) return;
+		const data = lv.data || [];
+		busy = true;
+		try {
+			if (lv.__sbi_tally_data !== data) {
+				lv.__sbi_tally_data = data;
+				data.forEach((d) => { if (d && d.name) delete known[d.name]; });
+			}
+			await load(data.map((d) => d && d.name).filter(Boolean));
+		} catch (e) {
+			busy = false;
+			return;
+		}
+		busy = false;
+		lv.$result[0].querySelectorAll(".dt-row[data-row-index]").forEach((row) => {
+			if (row.closest(".dt-header") || row.classList.contains("dt-row-filter")) return;
+			const d = data[parseInt(row.getAttribute("data-row-index"), 10)];
+			const ds = d ? known[d.name] : null;
+			const t = ds !== null && ds !== undefined;
+			row.classList.toggle("sbi-tally-row", t);
+			row.classList.toggle("sbi-tally-draft", t && ds === 0);
+			if (t) row.title = ds === 0 ? "From Tally (draft)" : "From Tally";
+		});
+	}
+	let tm = null;
+	new MutationObserver(() => {
+		const lv = window.cur_list;
+		if (!lv || lv.doctype !== DT || !lv.datatable) return;
+		clearTimeout(tm);
+		tm = setTimeout(markReport, 200);
+	}).observe(document.body, { childList: true, subtree: true });
 })();
 """
 for tl_dt in ["Purchase Invoice", "Sales Invoice", "Journal Entry"]:
