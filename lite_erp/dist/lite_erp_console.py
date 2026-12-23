@@ -12208,6 +12208,7 @@ async function bankMakePi(txn) {
 		title: __("Purchase bill for this payment · {0}", [money(amt)]), size: "large",
 		fields: [
 			{ fieldtype: "HTML", fieldname: "head" },
+			{ fieldtype: "Section Break" },
 			{ fieldtype: "Link", fieldname: "supplier", label: __("Supplier"), options: "Supplier", reqd: 1, default: sup0,
 				description: __("Pick the one with GSTIN. Not in the list? Use + New supplier below.") },
 			{ fieldtype: "HTML", fieldname: "newsup" },
