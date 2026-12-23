@@ -8187,15 +8187,15 @@ async function viewDc(kind) {
 	if (box && qv) { box.focus(); box.setSelectionRange(qv.length, qv.length); }
 }
 
-async function dcDetail(dt, name, kind) {
-	S.here = () => dcDetail(dt, name, kind);
+async function dcDetail(pdt, name, kind) {
+	S.here = () => dcDetail(pdt, name, kind);
 	S.current = S.here;
 	setMenu("dc");
-	kind = kind || (dt === "Supplier" ? (S.dcKind === "subs" ? "subs" : "vendors") : "clients");
+	kind = kind || (pdt === "Supplier" ? (S.dcKind === "subs" ? "subs" : "vendors") : "clients");
 	saveNav({ v: "go", key: "dc:" + kind, menu: "dc" });
 	loading();
 	let r;
-	try { r = await call("dc_get", { doctype: dt, name: name }); } catch (e) { return; }
+	try { r = await call("dc_get", { doctype: pdt, name: name }); } catch (e) { return; }
 	const x = r.rec, K = DC_KINDS[kind] || DC_KINDS.clients;
 	S.dcRec = r;
 	crumbs([["Data Centre", null], [K[0], () => viewDc(kind)], [x.pname, null]]);
@@ -8207,34 +8207,34 @@ async function dcDetail(dt, name, kind) {
 		? `<table><thead><tr><th>${hd || "No."}</th><th>Date</th><th>Project</th><th class="r">${r.hide_amounts ? "" : "Amount"}</th><th>Status</th></tr></thead><tbody>${rows.map((d0) => docRow(d0, ddt, fn ? fn(d0) : "")).join("")}</tbody></table>`
 		: `<div class="hint">None yet.</div>`}</div>`;
 	const contacts = (x.contacts || []).slice();
-	if (dt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
+	if (pdt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
 	let h = `<div class="dc-head"><div><h2 class="t">${esc(x.pname)}</h2>
-			<div class="dc-tags">${dt === "Lead" ? `<span class="pill blue">Lead · ${esc(x.lead_status || "")}</span>` : `<span class="pill">${dt === "Customer" ? "Customer" : "Supplier"}</span>`}
+			<div class="dc-tags">${pdt === "Lead" ? `<span class="pill blue">Lead · ${esc(x.lead_status || "")}</span>` : `<span class="pill">${pdt === "Customer" ? "Customer" : "Supplier"}</span>`}
 				${x.subcontractor ? `<span class="pill orange">Subcontractor</span>` : ""}
 				${x.disabled ? `<span class="pill red">Inactive</span>` : `<span class="pill green">Active</span>`}
-				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : dt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
+				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : pdt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
 				<span class="muted">· ${esc(x.name)}</span></div></div>
 			<div class="dc-acts">${r.can_edit ? `<button class="btn pri" data-act="dc-edit">✎ Edit details &amp; contacts</button>` : ""}
 				<button class="btn" data-act="dc-files">📎 Files (${(x.files || []).length})</button>
-				${dt !== "Lead" && r.can_edit ? `<button class="btn" data-act="dc-gst">GSTIN / address</button>` : ""}
+				${pdt !== "Lead" && r.can_edit ? `<button class="btn" data-act="dc-gst">GSTIN / address</button>` : ""}
 				<button class="btn" data-act="dc-form">Open full form ↗</button></div></div>
 		<div class="grid2"><div class="box"><h3>Contact persons <span class="muted">${contacts.length}</span></h3>${contacts.length ? `<table><thead><tr><th>Name</th><th>Designation</th><th>Mobile</th><th>E-mail</th></tr></thead><tbody>${contacts.map((c) => `<tr>
 				<td><b>${esc((c.first_name || "") + " " + (c.last_name || ""))}</b>${Number(c.is_primary) ? ` <span class="pill green">main</span>` : ""}</td><td>${esc(c.designation || "")}</td>
 				<td>${c.mobile ? `<a href="tel:${esc(c.mobile)}">${esc(c.mobile)}</a>` : ""}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}</td></tr>`).join("")}</tbody></table>`
 				: `<div class="hint">No contact person yet.${r.can_edit ? " Click “Edit details & contacts” to add." : ""}</div>`}
-			${dt === "Lead" && (x.contact2 || {}).name ? `<div class="muted" style="margin-top:6px">2nd contact: <b>${esc(x.contact2.name)}</b> ${esc(x.contact2.mobile || "")}</div>` : ""}
-			${dt === "Lead" && (x.architect || {}).name ? `<div class="muted">Architect / consultant: <b>${esc(x.architect.name)}</b> ${esc(x.architect.mobile || "")} ${esc(x.architect.email || "")}</div>` : ""}</div>
+			${pdt === "Lead" && (x.contact2 || {}).name ? `<div class="muted" style="margin-top:6px">2nd contact: <b>${esc(x.contact2.name)}</b> ${esc(x.contact2.mobile || "")}</div>` : ""}
+			${pdt === "Lead" && (x.architect || {}).name ? `<div class="muted">Architect / consultant: <b>${esc(x.architect.name)}</b> ${esc(x.architect.mobile || "")} ${esc(x.architect.email || "")}</div>` : ""}</div>
 			<div class="box"><h3>Details</h3><table class="kv"><tbody>
 				<tr><td>Referred by</td><td><b>${esc(x.referred_by || "—")}</b>${x.referred_mobile ? " · " + esc(x.referred_mobile) : ""}</td></tr>
 				<tr><td>Status</td><td>${x.disabled ? "Inactive" : "Active"}</td></tr>
 				${(x.addresses || []).map((a) => `<tr><td>Address</td><td>${esc([a.address_line1, a.address_line2, a.city, a.state, a.pincode].filter(Boolean).join(", "))}${a.gstin ? `<div class="muted">GSTIN ${esc(a.gstin)}</div>` : ""}</td></tr>`).join("")}
 				<tr><td>Remarks</td><td>${x.remarks ? esc(x.remarks).replace(/\n/g, "<br>") : `<span class="muted">—</span>`}</td></tr></tbody></table></div></div>`;
-	if (dt === "Customer" || dt === "Lead") h += table("Quotations given by SBI", x.quotations || [], "Quotation", "Quotation");
-	if (dt === "Customer") {
+	if (pdt === "Customer" || pdt === "Lead") h += table("Quotations given by SBI", x.quotations || [], "Quotation", "Quotation");
+	if (pdt === "Customer") {
 		h += table("Customer POs / sales orders (work given to SBI)", x.orders || [], "Sales Order", "Sales order", (d0) => `${d0.po_no ? `<div class="muted">Customer PO <b>${esc(d0.po_no)}</b>${d0.po_date ? " · " + dt(d0.po_date) : ""}</div>` : ""}${d0.files ? ` <a class="muted" data-act="dc-docfiles" data-dt="Sales Order" data-n="${esc(d0.name)}">📎 ${d0.files}</a>` : ""}`);
 		h += table("Sales invoices", x.invoices || [], "Sales Invoice", "Invoice");
 	}
-	if (dt === "Supplier") {
+	if (pdt === "Supplier") {
 		h += table(x.subcontractor ? "Work orders / purchase orders" : "Purchase orders", x.orders || [], "Purchase Order", "PO", (d0) => (Number(d0.subcontract) ? ` <span class="pill orange">subcontract</span>` : ""));
 		h += table("Bills (purchase invoices)", x.invoices || [], "Purchase Invoice", "Bill", (d0) => (d0.bill_no ? `<div class="muted">bill ${esc(d0.bill_no)}</div>` : ""));
 	}
@@ -12958,7 +12958,7 @@ function docLinesWatch(dlg, amt, target, o, inn) {
 			table = cat === "No GST" ? `<div class="small text-muted" style="margin-bottom:6px">No GST on this ${inn ? "invoice" : "bill"}.</div>`
 				: !tp ? `<div class="small text-warning" style="margin-bottom:6px">Pick the taxes template.</div>`
 				: `<table class="table table-sm table-bordered small" style="margin-bottom:6px"><thead><tr><th>Tax account</th><th class="text-right">Rate (for 18%)</th><th class="text-right">Amount</th></tr></thead><tbody>${trs.join("")}</tbody></table>`;
-			if (!inn && cat !== "No GST" && cat.indexOf("Reverse") < 0 && dlg.__gstin === "") table += `<div class="small text-danger">This supplier has no GSTIN: choose No GST or Reverse Charge, or add the GSTIN first.</div>`;
+			if (!inn && cat && cat !== "No GST" && String(cat).indexOf("Reverse") < 0 && dlg.__gstin === "") table += `<div class="small text-danger">This supplier has no GSTIN: choose No GST or Reverse Charge, or add the GSTIN first.</div>`;
 			dlg.fields_dict.tax_tbl.$wrapper.html(table);
 		}
 		const total = c.net + addT - dedT;
