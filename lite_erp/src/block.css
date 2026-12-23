@@ -786,3 +786,9 @@ table.fmt th { background: #e8f0fe; }
 @container (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
 table.kv td:first-child { color: var(--text-muted); width: 120px; white-space: nowrap; vertical-align: top; }
 .pill.blue { background: #dbeafe; color: #1e40af; }
+
+.dc-filt { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; font-size: 12.5px; }
+.dc-filt .chip { border: 1px solid var(--border-color); background: transparent; border-radius: 14px; padding: 3px 12px; font-size: 12.5px; cursor: pointer; }
+.dc-filt .chip.on { background: #c8102e; border-color: #c8102e; color: #fff; }
+.dc-filt select { font-size: 12.5px; }
+.dcl tr.tot td { border-top: 2px solid var(--border-color); }

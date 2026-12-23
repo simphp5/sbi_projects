@@ -4180,8 +4180,35 @@ if act == "dc_list":
     elif names.get("Supplier"):
         for orr in sql("""select supplier, count(*) from `tabPurchase Order` where supplier in %s and docstatus < 2 group by supplier""", (names["Supplier"],)):
             omap["Supplier|" + orr[0]] = orr[1]
+    # business value: this financial year and the year before, from the ledger (ERP bills and Tally entries alike),
+    # all companies. Customers: billed (debit); suppliers / subcontractors: purchases booked (credit)
+    fy_f = fd.get("fy_from") or ""
+    fy_t = fd.get("fy_to") or ""
+    if not fy_f or not fy_t:
+        tdy = frappe.utils.nowdate()
+        yy = int(tdy[:4]) if tdy[5:7] >= "04" else int(tdy[:4]) - 1
+        fy_f = str(yy) + "-04-01"
+        fy_t = str(yy + 1) + "-03-31"
+    py_f = frappe.utils.add_years(fy_f, -1)
+    py_t = frappe.utils.add_years(fy_t, -1)
+    vmap = {}
+    if not HIDE_AMT:
+        for ptp in ["Customer", "Supplier"]:
+            if not names.get(ptp):
+                continue
+            col = "debit" if ptp == "Customer" else "credit"
+            for gr in sql("select party, sum(case when posting_date between %(f)s and %(t)s then " + col + """ else 0 end),
+                    sum(case when posting_date between %(pf)s and %(pt)s then """ + col + """ else 0 end)
+                    from `tabGL Entry` where party_type=%(ptp)s and party in %(p)s and is_cancelled=0 and posting_date between %(pf)s and %(t)s
+                    group by party""", {"f": fy_f, "t": fy_t, "pf": py_f, "pt": py_t, "ptp": ptp, "p": names[ptp]}):
+                vmap[ptp + "|" + gr[0]] = [frappe.utils.flt(gr[1]), frappe.utils.flt(gr[2])]
+    out["fy"] = [fy_f, fy_t]
+    out["py"] = [str(py_f), str(py_t)]
     for r in rows:
         k = r.dt + "|" + r.name
+        vv = vmap.get(k) or [0, 0]
+        r["v_fy"] = vv[0]
+        r["v_py"] = vv[1]
         cs = cmap.get(k) or []
         r["contacts"] = len(cs)
         first = cs[0] if cs else None

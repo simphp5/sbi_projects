@@ -1465,37 +1465,81 @@ async function viewDc(kind) {
 	let r;
 	try { r = await call("dc_list", { kind: kind, q: qv, show_inactive: off ? 1 : 0 }); } catch (e) { showView(`<div class="hint">Could not open the Data Centre.</div>`); return; }
 	S.dcCan = r;
-	const rows = r.rows || [];
+	S.dcRows = r.rows || [];
+	S.dcView = S.dcView || {};
+	S.dcView[kind] = S.dcView[kind] || { type: "all", sort: kind === "clients" ? "type" : "fy" };
+	const fyL = (r.fy || [])[0] ? "FY " + String(r.fy[0]).slice(0, 4) + "-" + String(r.fy[1]).slice(2, 4) : "This FY";
+	const pyL = (r.py || [])[0] ? "FY " + String(r.py[0]).slice(0, 4) + "-" + String(r.py[1]).slice(2, 4) : "Last FY";
+	S.dcFyL = [fyL, pyL];
+	const rows = S.dcRows;
 	const nCust = rows.filter((x) => x.dt === "Customer").length, nLead = rows.filter((x) => x.dt === "Lead").length;
+	const word = kind === "clients" ? "billed" : "purchases";
 	let h = `<h2 class="t">${esc(K[0])} <span class="muted">${rows.length}${kind === "clients" ? ` · ${nCust} customers, ${nLead} leads` : ""}</span></h2>
 		<div class="sub">${kind === "clients" ? "Customers (they gave SBI a PO / work) and leads (enquiries not yet converted). Click a name to see contact persons, quotations SBI gave, customer POs and files."
 			: kind === "subs" ? "Suppliers marked Subcontractor, or given a purchase order marked Subcontract. Click a name for contact persons, work orders, bills and files."
-			: "Suppliers SBI buys from. Click a name for contact persons, purchase orders, bills and files."}</div>
-		<div class="bar"><input id="dc-q" value="${esc(qv)}" placeholder="Search name, GSTIN, mobile or e-mail" style="min-width:300px">
+			: "Suppliers SBI buys from. Click a name for contact persons, purchase orders, bills and files."}
+			${r.hide_amounts ? "" : ` Amounts: ${kind === "clients" ? "billed to the client" : "purchases booked"} in ${esc(fyL)} and ${esc(pyL)} (ERP bills and Tally entries, both companies).`}</div>
+		<div class="bar"><input id="dc-q" value="${esc(qv)}" placeholder="Search name, GSTIN, mobile or e-mail" style="min-width:280px">
 			<button class="btn" data-act="dc-search" data-k="${kind}">Search</button>
 			<label class="muted" style="margin:0 8px"><input type="checkbox" data-act="dc-off" data-k="${kind}" ${off ? "checked" : ""}> show inactive</label>
 			<span style="flex:1"></span>
 			${r.can_edit ? (kind === "clients" ? `<button class="btn" data-act="dc-new-lead">+ New lead</button> <button class="btn pri" data-act="dc-new" data-k="${kind}">+ New customer</button>`
 				: `<button class="btn pri" data-act="dc-new" data-k="${kind}">+ New ${esc(K[1])}</button>`) : ""}</div>
+		<div class="dc-filt">${kind === "clients" ? `<span class="muted">Show</span>
+				${[["all", "All " + rows.length], ["Customer", "Customers " + nCust], ["Lead", "Leads " + nLead]].map((t) => `<button class="chip ${S.dcView[kind].type === t[0] ? "on" : ""}" data-act="dc-type" data-k="${kind}" data-t="${t[0]}">${esc(t[1])}</button>`).join("")}` : ""}
+			<span class="muted" style="margin-left:${kind === "clients" ? "14px" : "0"}">Sort by</span>
+			<select id="dc-sort" data-k="${kind}">${[["type", kind === "clients" ? "Customers first, then leads" : "Name A–Z"], ["name", "Name A–Z"], ...(r.hide_amounts ? [] : [["fy", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + fyL], ["py", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + pyL]]),
+				["orders", kind === "clients" ? "Most POs / quotations" : "Most orders"], ["files", "Most files"], ["contact", "Has a contact person"]].filter((o, i, arr) => arr.findIndex((y) => y[0] === o[0]) === i && !(kind !== "clients" && o[0] === "name"))
+				.map((o) => `<option value="${o[0]}" ${S.dcView[kind].sort === o[0] ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>
+			<span class="muted dc-count"></span></div>
 		<div class="box dcl"><table><thead><tr><th>Name</th><th>Contact person</th><th>Mobile / e-mail</th><th>Referred by</th>
-			<th class="r">${kind === "clients" ? "Quotations · POs" : "Orders"}</th><th class="r">Files</th></tr></thead><tbody>`;
+			${r.hide_amounts ? "" : `<th class="r">${esc(fyL)}<div class="muted">${word}</div></th><th class="r">${esc(pyL)}<div class="muted">${word}</div></th>`}
+			<th class="r">${kind === "clients" ? "Quot. · POs" : "Orders"}</th><th class="r">Files</th></tr></thead><tbody id="dc-body"></tbody></table></div>`;
+	showView(h);
+	dcRender(kind);
+	const box = q("#dc-q");
+	if (box) box.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.dcQ[kind] = box.value.trim(); viewDc(kind); } });
+	if (box && qv) { box.focus(); box.setSelectionRange(qv.length, qv.length); }
+	const so = q("#dc-sort");
+	if (so) so.addEventListener("change", () => { S.dcView[kind].sort = so.value; dcRender(kind); });
+}
+// list rows: filter by type, sort, draw (no reload)
+function dcRender(kind) {
+	const r = S.dcCan || {}, V = (S.dcView || {})[kind] || { type: "all", sort: "type" };
+	let rows = (S.dcRows || []).filter((x) => V.type === "all" || x.dt === V.type);
+	const nm = (x) => String(x.pname || x.name).toLowerCase();
+	const by = {
+		type: (a, b) => (a.dt === b.dt ? nm(a).localeCompare(nm(b)) : a.dt === "Customer" ? -1 : 1),
+		name: (a, b) => nm(a).localeCompare(nm(b)),
+		fy: (a, b) => (Number(b.v_fy) - Number(a.v_fy)) || (Number(b.v_py) - Number(a.v_py)) || nm(a).localeCompare(nm(b)),
+		py: (a, b) => (Number(b.v_py) - Number(a.v_py)) || (Number(b.v_fy) - Number(a.v_fy)) || nm(a).localeCompare(nm(b)),
+		orders: (a, b) => ((b.orders || 0) + (b.quotations || 0)) - ((a.orders || 0) + (a.quotations || 0)) || nm(a).localeCompare(nm(b)),
+		files: (a, b) => (b.files || 0) - (a.files || 0) || nm(a).localeCompare(nm(b)),
+		contact: (a, b) => (b.contact ? 1 : 0) - (a.contact ? 1 : 0) || nm(a).localeCompare(nm(b)),
+	};
+	rows = rows.slice().sort(by[V.sort] || by.type);
+	const v = (n) => (Number(n) ? moneyS(n) : `<span class="muted">—</span>`);
+	let h = "", tf = 0, tp = 0;
 	rows.forEach((x) => {
+		tf += Number(x.v_fy || 0); tp += Number(x.v_py || 0);
 		h += `<tr class="dc-row" data-act="dc-open" data-dt="${esc(x.dt)}" data-n="${esc(x.name)}"${x.disabled ? ` style="opacity:.55"` : ""}>
-			<td><b>${esc(x.pname || x.name)}</b> ${x.dt === "Lead" ? `<span class="pill blue" title="Enquiry, not yet a customer">lead${x.lead_status ? " · " + esc(x.lead_status) : ""}</span>` : ""}
+			<td><b>${esc(x.pname || x.name)}</b> ${x.dt === "Lead" ? `<span class="pill blue" title="Enquiry, not yet a customer">lead${x.lead_status ? " · " + esc(x.lead_status) : ""}</span>` : x.dt === "Customer" ? `<span class="pill green">customer</span>` : ""}
 				${x.disabled ? `<span class="pill">inactive</span>` : ""}
 				<div class="muted">${x.gstin ? "GSTIN " + esc(x.gstin) : x.dt === "Lead" ? esc(x.name) : `<span class="neg">no GSTIN</span>`}</div></td>
 			<td>${esc(x.contact || "")}${x.designation ? `<div class="muted">${esc(x.designation)}</div>` : ""}${x.contacts > 1 ? `<div class="muted">+${x.contacts - 1} more</div>` : ""}</td>
 			<td>${x.mobile ? `<a href="tel:${esc(x.mobile)}" onclick="event.stopPropagation()">${esc(x.mobile)}</a>` : ""}${x.email ? `<div class="muted">${esc(x.email)}</div>` : ""}</td>
 			<td>${esc(x.referred || "")}</td>
+			${r.hide_amounts ? "" : `<td class="r">${v(x.v_fy)}</td><td class="r">${v(x.v_py)}</td>`}
 			<td class="r">${kind === "clients" ? `${x.quotations || 0} · ${x.orders || 0}` : (x.orders || 0)}</td>
 			<td class="r">${x.files ? `📎 ${x.files}` : ""}</td></tr>`;
 	});
-	if (!rows.length) h += `<tr><td colspan="6" class="hint">Nothing found${qv ? " for “" + esc(qv) + "”" : ""}.</td></tr>`;
-	h += `</tbody></table></div>`;
-	showView(h);
-	const box = q("#dc-q");
-	if (box) box.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.dcQ[kind] = box.value.trim(); viewDc(kind); } });
-	if (box && qv) { box.focus(); box.setSelectionRange(qv.length, qv.length); }
+	if (!rows.length) h = `<tr><td colspan="8" class="hint">Nothing found.</td></tr>`;
+	else if (!r.hide_amounts) h += `<tr class="tot"><td colspan="4"><b>Total of ${rows.length} shown</b></td><td class="r"><b>${moneyS(tf)}</b></td><td class="r"><b>${moneyS(tp)}</b></td><td colspan="2"></td></tr>`;
+	const body = q("#dc-body");
+	if (body) body.innerHTML = h;
+	const c = q(".dc-count");
+	if (c) c.textContent = rows.length + " shown";
+	R.querySelectorAll('[data-act="dc-type"]').forEach((b) => b.classList.toggle("on", b.dataset.t === V.type));
 }
 
 async function dcDetail(pdt, name, kind) {
@@ -7593,6 +7637,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "dc-open") dcDetail(el.dataset.dt, el.dataset.n, S.dcKind);
 	else if (a === "dc-search") { S.dcQ = S.dcQ || {}; S.dcQ[el.dataset.k] = (val("#dc-q") || "").trim(); viewDc(el.dataset.k); }
 	else if (a === "dc-off") { S.dcOff = S.dcOff || {}; S.dcOff[el.dataset.k] = el.checked; viewDc(el.dataset.k); }
+	else if (a === "dc-type") { S.dcView[el.dataset.k].type = el.dataset.t; dcRender(el.dataset.k); }
 	else if (a === "dc-new") {
 		const k = el.dataset.k;
 		partyDialog(k === "clients" ? "sales" : "purchase", null, {}, async (made) => {
