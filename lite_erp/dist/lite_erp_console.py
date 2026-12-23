@@ -7003,6 +7003,7 @@ function frameReady() {
 		const w = q("#frame").contentWindow;
 		if (w && w.frappe && w.frappe.set_route && w.frappe.model && w.frappe.model.get_new_doc &&
 			w.frappe.boot && w.frappe.boot.user && w.document.readyState === "complete") {
+			frameHist(w);
 			frameStyle();
 			frameCrumbs();
 			frameAmounts();
@@ -7329,7 +7330,7 @@ async function frameGo(args, url, opts) {
 		return w2;
 	}
 	const qs = has ? "?" + Object.keys(opts).map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(opts[k])).join("&") : "";
-	q("#frame").setAttribute("src", url + qs);
+	frameSrc(url + qs);
 	return frameWin();
 }
 
@@ -7678,7 +7679,79 @@ function trackView(key) {
 	} catch (e) { /* tracking never blocks the page */ }
 }
 // remember the screen, so a browser refresh comes back to it (per browser tab)
-function saveNav(n) { try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ } }
+function saveNav(n) { try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ } histPush(n); }
+// ---- browser Back / Forward stay inside Lite ERP
+// every Lite ERP screen is one entry in the browser history; pages inside the form area do not add their own
+// entries (their pushState is turned into replaceState), they report to Lite ERP instead.
+function histPush(n) {
+	if (S.popping || !n) return;
+	try {
+		const cur = history.state && history.state.lx;
+		if (cur && JSON.stringify(cur) === JSON.stringify(n)) return;
+		S.lastPush = Date.now();
+		history.pushState(Object.assign({}, history.state || {}, { lx: n }), "", window.location.href);
+	} catch (e) { /* ignore */ }
+}
+function frameHist(w) {
+	try {
+		if (!w || !w.history || w.__lx_hist) return;
+		w.__lx_hist = 1;
+		const rep = w.history.replaceState.bind(w.history);
+		w.history.pushState = function (st, t, u) {
+			rep(st, t, u);
+			try { framePushed(u); } catch (e) { /* ignore */ }
+		};
+	} catch (e) { /* ignore */ }
+}
+function framePushed(u) {
+	if (S.popping || !u) return;
+	// the move that Lite ERP itself started a moment ago is already in the history
+	if (S.lastPush && Date.now() - S.lastPush < 2500) return;
+	let url;
+	try { const x = new URL(u, window.location.origin); url = x.pathname + x.search; } catch (e) { return; }
+	const n = { v: "furl", url: url, menu: S.menu || "", label: ((S.crumbs || []).slice(-1)[0] || [""])[0] || "" };
+	try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ }
+	histPush(n);
+}
+function frameSrc(url) {
+	const f = q("#frame");
+	try {
+		if (f.getAttribute("src") && f.contentWindow && f.contentWindow.location && f.contentWindow.location.href !== "about:blank") {
+			f.contentWindow.location.replace(url);
+			return;
+		}
+	} catch (e) { /* not reachable: set the address */ }
+	f.setAttribute("src", url);
+}
+async function frameUrl(n) {
+	if (n.menu) setMenu(n.menu);
+	const seg = decodeURIComponent((n.url.split("?")[0].split("/").filter(Boolean)[1] || "")).replace(/-/g, " ");
+	crumbs([[n.label || seg.replace(/\b\w/g, (c) => c.toUpperCase()), null]], openTabLink());
+	showFrame();
+	const w = frameReady();
+	if (w && w.frappe && w.frappe.router) {
+		w.history.replaceState(null, "", n.url);
+		w.frappe.router.route();
+		return w;
+	}
+	frameSrc(n.url);
+	return frameWin();
+}
+// one listener only, even when the page block is drawn again
+if (window.__lx_pop) window.removeEventListener("popstate", window.__lx_pop, true);
+window.__lx_pop = (e) => {
+	const n = e.state && e.state.lx;
+	if (!n || !/\/(desk|app)\/lite-erp/.test(window.location.pathname)) return;
+	// Lite ERP handles its own entries; the desk must not re-draw the page
+	e.stopImmediatePropagation();
+	S.popping = true;
+	try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ }
+	clearTimeout(S.popT);
+	S.popT = setTimeout(() => { S.popping = false; }, 6000);
+	const done = () => { clearTimeout(S.popT); S.popT = setTimeout(() => { S.popping = false; }, 1500); };
+	leaveGuard(() => Promise.resolve(n.v === "furl" ? frameUrl(n) : restoreNav(n)).then(done, done));
+};
+window.addEventListener("popstate", window.__lx_pop, true);
 function readNav() { try { return JSON.parse(sessionStorage.getItem("sbi_lite_nav") || "null"); } catch (x) { return null; } }
 async function restoreNav(n) {
 	try {
@@ -7694,6 +7767,7 @@ async function restoreNav(n) {
 		if (n.v === "empform") return await viewEmpForm(n.name || "");
 		if (n.v === "form") { if (n.menu) setMenu(n.menu); return await frameForm(n.dt, n.name); }
 		if (n.v === "go" && n.key) return go(n.key, n.menu);
+		if (n.v === "furl" && n.url) return await frameUrl(n);
 	} catch (x) { /* fall back to home */ }
 	go("home", "home");
 }
@@ -13320,7 +13394,7 @@ function syncTheme() { const lx = q("#lx"); if (lx) lx.classList.toggle("dark", 
 syncTheme();
 try { new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); } catch (e) { /* ignore */ }
 window.addEventListener("resize", fit);
-q("#frame").addEventListener("load", () => { frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); setTimeout(frameForms, 1200); setTimeout(frameForms, 4000); });
+q("#frame").addEventListener("load", () => { try { frameHist(q("#frame").contentWindow); } catch (e) { /* ignore */ } frameStyle(); setTimeout(frameStyle, 800); setTimeout(frameCrumbs, 1200); setTimeout(frameCrumbs, 4000); setTimeout(frameAmounts, 1200); setTimeout(frameAmounts, 4000); setTimeout(frameForms, 1200); setTimeout(frameForms, 4000); });
 drawMenu();
 drawPhoneMenu();
 call("init").then((d) => {
@@ -13387,6 +13461,7 @@ call("init").then((d) => {
 	try { goKey = sessionStorage.getItem("sbi_lite_go") || ""; sessionStorage.removeItem("sbi_lite_go"); } catch (x) { /* ignore */ }
 	const goMenu = goKey ? MENUS.find((m) => m.items.some((it) => it[0] === goKey)) : null;
 	const lastNav = readNav();
+	try { if (!(history.state && history.state.lx)) history.replaceState(Object.assign({}, history.state || {}, { lx: lastNav || { v: "go", key: "home", menu: "home" } }), "", window.location.href); } catch (x) { /* ignore */ }
 	if (goMenu) go(goKey, goMenu.id);
 	else if (lastNav) restoreNav(lastNav);
 	else go("home", "home");
