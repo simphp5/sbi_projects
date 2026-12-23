@@ -12156,6 +12156,7 @@ async function bankDetails(txn) {
 			let pick = byPur || "";
 			if (!pick && !byPurpose && (kids.indexOf(cur) < 0 && cur !== p.cc)) pick = p.cc_group ? (kids.find((c) => / General - /.test(c)) || "") : p.cc;
 			if (pick && pick !== cur) dlg.set_value("cost_center", pick);
+			setTimeout(() => subcCc(dlg, o), 300);
 		}
 		const v = dlg.get_values(true) || {};
 		if (p && p.customer && v.who === "Client" && !inp.value) { const c = o.customers.find((x) => x.n === p.customer); inp.value = c ? c.nm : p.customer; hint(); }
@@ -12510,6 +12511,7 @@ async function bankMakeDoc(txn, pre) {
 					const p = (o.projects || []).find((y) => y.n === d.get_value("project"));
 					if (p && p.cc && !p.cc_group) d.set_value("cost_center", p.cc);
 					else if (base && d.get_value("cost_center") && (o.cc_parent || {})[d.get_value("cost_center")] !== base) d.set_value("cost_center", "");
+					setTimeout(() => subcCc(d, o), 300);
 				} },
 			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", default: pre.cost_center || x.cost_center || t.cc || "",
 				description: __("After the project is picked, only its cost centers are listed (Material, Manpower …)"),
