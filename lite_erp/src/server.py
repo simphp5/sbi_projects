@@ -721,6 +721,55 @@ if act == "home":
         for f in feed:
             f["by"] = names.get(f["owner"]) or f["owner"]
         out["activity"] = {"users": rows_ua[:30], "feed": feed[:12]}
+    # Tally data that reached ERP this financial year (owner / admin): per Tally company, by kind and month
+    if ok and frappe.db.exists("DocType", "Tally Settings"):
+        tset = frappe.get_doc("Tally Settings")
+        tfy = fd.get("fy_from") or pf["m"]
+        tl = {"fy_from": str(tfy), "enabled": int(tset.get("enabled") or 0), "heartbeat": str(tset.get("last_heartbeat") or ""),
+            "error": tset.get("last_agent_error") or "", "host": tset.get("agent_host") or "", "now": str(frappe.utils.now_datetime()), "companies": []}
+        tl_rows = {}
+        for cm in (tset.get("companies") or []):
+            tl_rows[cm.tally_company] = {"tally_company": cm.tally_company, "company": cm.company or "", "enabled": int(cm.enabled or 0),
+                "total": 0, "first": "", "last": "", "kinds": {"purchase": 0, "sales": 0, "payment": 0, "receipt": 0, "journal": 0},
+                "months": {}, "pi_draft": 0, "si_draft": 0, "pi_sub": 0, "si_sub": 0}
+        for r in sql("""select ifnull(tally_company, '') tc, company, ifnull(tally_voucher, '') tv, posting_date from `tabJournal Entry`
+                where docstatus=1 and ifnull(tally_guid, '') != '' and posting_date >= %(f)s""", {"f": tfy}, as_dict=1):
+            key = r.tc or r.company
+            if key not in tl_rows:
+                tl_rows[key] = {"tally_company": key, "company": r.company, "enabled": 0, "total": 0, "first": "", "last": "",
+                    "kinds": {"purchase": 0, "sales": 0, "payment": 0, "receipt": 0, "journal": 0}, "months": {},
+                    "pi_draft": 0, "si_draft": 0, "pi_sub": 0, "si_sub": 0}
+            row = tl_rows[key]
+            tv = (r.tv or "").lower()
+            kind = "journal"
+            if "purchase" in tv:
+                kind = "purchase"
+            elif "sales" in tv or "gst invoice" in tv or "credit note" in tv:
+                kind = "sales"
+            elif "payment" in tv:
+                kind = "payment"
+            elif "receipt" in tv:
+                kind = "receipt"
+            row["kinds"][kind] = row["kinds"][kind] + 1
+            row["total"] = row["total"] + 1
+            pd_ = str(r.posting_date)
+            if not row["first"] or pd_ < row["first"]:
+                row["first"] = pd_
+            if pd_ > row["last"]:
+                row["last"] = pd_
+            mk = pd_[:7]
+            row["months"][mk] = row["months"].get(mk, 0) + 1
+        for tl_dt in [["Purchase Invoice", "pi"], ["Sales Invoice", "si"]]:
+            for r in sql("select ifnull(tally_company, '') tc, company, docstatus, count(*) n, max(posting_date) last from `tab" + tl_dt[0]
+                    + "` where docstatus < 2 and ifnull(tally_guid, '') != '' and posting_date >= %(f)s group by tc, company, docstatus", {"f": tfy}, as_dict=1):
+                row = tl_rows.get(r.tc or r.company)
+                if not row:
+                    continue
+                row[tl_dt[1] + ("_draft" if r.docstatus == 0 else "_sub")] = int(r.n)
+                if str(r.last) > row["last"]:
+                    row["last"] = str(r.last)
+        tl["companies"] = [tl_rows[x] for x in tl_rows]
+        out["tally"] = tl
     done = True
 
 # ================================================================== HR: attendance for a day, a salary month or any dates

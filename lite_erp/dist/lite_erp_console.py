@@ -747,6 +747,55 @@ if act == "home":
         for f in feed:
             f["by"] = names.get(f["owner"]) or f["owner"]
         out["activity"] = {"users": rows_ua[:30], "feed": feed[:12]}
+    # Tally data that reached ERP this financial year (owner / admin): per Tally company, by kind and month
+    if ok and frappe.db.exists("DocType", "Tally Settings"):
+        tset = frappe.get_doc("Tally Settings")
+        tfy = fd.get("fy_from") or pf["m"]
+        tl = {"fy_from": str(tfy), "enabled": int(tset.get("enabled") or 0), "heartbeat": str(tset.get("last_heartbeat") or ""),
+            "error": tset.get("last_agent_error") or "", "host": tset.get("agent_host") or "", "now": str(frappe.utils.now_datetime()), "companies": []}
+        tl_rows = {}
+        for cm in (tset.get("companies") or []):
+            tl_rows[cm.tally_company] = {"tally_company": cm.tally_company, "company": cm.company or "", "enabled": int(cm.enabled or 0),
+                "total": 0, "first": "", "last": "", "kinds": {"purchase": 0, "sales": 0, "payment": 0, "receipt": 0, "journal": 0},
+                "months": {}, "pi_draft": 0, "si_draft": 0, "pi_sub": 0, "si_sub": 0}
+        for r in sql("""select ifnull(tally_company, '') tc, company, ifnull(tally_voucher, '') tv, posting_date from `tabJournal Entry`
+                where docstatus=1 and ifnull(tally_guid, '') != '' and posting_date >= %(f)s""", {"f": tfy}, as_dict=1):
+            key = r.tc or r.company
+            if key not in tl_rows:
+                tl_rows[key] = {"tally_company": key, "company": r.company, "enabled": 0, "total": 0, "first": "", "last": "",
+                    "kinds": {"purchase": 0, "sales": 0, "payment": 0, "receipt": 0, "journal": 0}, "months": {},
+                    "pi_draft": 0, "si_draft": 0, "pi_sub": 0, "si_sub": 0}
+            row = tl_rows[key]
+            tv = (r.tv or "").lower()
+            kind = "journal"
+            if "purchase" in tv:
+                kind = "purchase"
+            elif "sales" in tv or "gst invoice" in tv or "credit note" in tv:
+                kind = "sales"
+            elif "payment" in tv:
+                kind = "payment"
+            elif "receipt" in tv:
+                kind = "receipt"
+            row["kinds"][kind] = row["kinds"][kind] + 1
+            row["total"] = row["total"] + 1
+            pd_ = str(r.posting_date)
+            if not row["first"] or pd_ < row["first"]:
+                row["first"] = pd_
+            if pd_ > row["last"]:
+                row["last"] = pd_
+            mk = pd_[:7]
+            row["months"][mk] = row["months"].get(mk, 0) + 1
+        for tl_dt in [["Purchase Invoice", "pi"], ["Sales Invoice", "si"]]:
+            for r in sql("select ifnull(tally_company, '') tc, company, docstatus, count(*) n, max(posting_date) last from `tab" + tl_dt[0]
+                    + "` where docstatus < 2 and ifnull(tally_guid, '') != '' and posting_date >= %(f)s group by tc, company, docstatus", {"f": tfy}, as_dict=1):
+                row = tl_rows.get(r.tc or r.company)
+                if not row:
+                    continue
+                row[tl_dt[1] + ("_draft" if r.docstatus == 0 else "_sub")] = int(r.n)
+                if str(r.last) > row["last"]:
+                    row["last"] = str(r.last)
+        tl["companies"] = [tl_rows[x] for x in tl_rows]
+        out["tally"] = tl
     done = True
 
 # ================================================================== HR: attendance for a day, a salary month or any dates
@@ -5997,7 +6046,31 @@ table.fmt th { background: #e8f0fe; }
 .perbar .pchip:hover { border-color: var(--sb-red); color: var(--sb-red); }
 .perbar .pchip.on { background: var(--sb-red); border-color: var(--sb-red); color: #fff; font-weight: 600; }
 .perbar input[type=date] { height: 28px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; font-size: 12px; }
-.amt-s { cursor: help; border-bottom: 1px dotted currentColor; }'''
+.amt-s { cursor: help; border-bottom: 1px dotted currentColor; }
+
+/* home: Tally data in ERP */
+.tlbox .tl-agent { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 12.5px; }
+.tlbox .tl-agent.ok { background: #effaf3; color: #14532d; }
+.tlbox .tl-agent.bad { background: #fef2f2; color: #991b1b; }
+.tlbox .tl-agent svg { flex: none; width: 18px; height: 18px; margin-top: 1px; }
+.tlbox .tl-co { border-top: 1px solid var(--border-color); padding: 10px 0 4px; }
+.tlbox .tl-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 13px; }
+.tlbox .tl-sum { margin-left: auto; font-size: 12.5px; }
+.tlbox .tl-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.tlbox .tl-k { display: inline-flex; gap: 6px; align-items: baseline; padding: 3px 10px; border-radius: 14px; background: #effaf3; color: #14532d; font-size: 12px; }
+.tlbox .tl-k .n { font-weight: 700; font-size: 14px; }
+.tlbox .tl-k.warnk { background: #fde68a; color: #92400e; cursor: pointer; }
+.tlbox .tl-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; margin: 4px 0 8px; }
+.tlbox .tl-m { text-align: center; border-radius: 6px; background: #dcfce7; padding: 3px 0; }
+.tlbox .tl-m .mn { font-size: 10.5px; color: var(--text-muted); }
+.tlbox .tl-m .mv { font-weight: 700; font-size: 13px; color: #166534; }
+.tlbox .tl-m.zero { background: #fee2e2; }
+.tlbox .tl-m.zero .mv { color: #b91c1c; }
+.tlbox .tl-acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
+.lx.dark .tlbox .tl-agent.ok, .lx.dark .tlbox .tl-k, .lx.dark .tlbox .tl-m { background: rgba(22,163,74,.15); color: #bbf7d0; }
+.lx.dark .tlbox .tl-agent.bad, .lx.dark .tlbox .tl-m.zero { background: rgba(220,38,38,.15); color: #fecaca; }
+.lx.dark .tlbox .tl-m .mv { color: inherit; }
+@container (max-width: 640px) { .tlbox .tl-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tlbox .tl-sum { margin-left: 0; width: 100%; } }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -9514,6 +9587,38 @@ function greet() {
 	return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
+// ---- home: what Tally data has reached ERP this financial year (owner / admin)
+const TL_KINDS = [["purchase", "Purchase bills"], ["sales", "Sales invoices"], ["payment", "Payments"], ["receipt", "Receipts"], ["journal", "Journal / other"]];
+function tallyBox(t) {
+	const hb = t.heartbeat ? moment(t.heartbeat) : null;
+	const ago = hb ? moment(t.now).diff(hb, "minutes") : null;
+	const live = ago !== null && ago <= 120;
+	const agoTxt = ago === null ? "never" : ago < 60 ? ago + " min ago" : ago < 2880 ? Math.round(ago / 60) + " hours ago" : Math.round(ago / 1440) + " days ago";
+	// months from the start of the year to this month
+	const months = [];
+	let m = moment(t.fy_from).startOf("month");
+	const endM = moment(t.now).startOf("month");
+	while (m.isSameOrBefore(endM) && months.length < 12) { months.push(m.format("YYYY-MM")); m = m.add(1, "month"); }
+	let h = `<div class="box tlbox"><h3>${ICON("refresh")} Tally data in ERP <span class="muted">this financial year, from ${esc(dt(t.fy_from))}</span></h3>
+		<div class="tl-agent ${live ? "ok" : "bad"}">${live ? ICON("check") : ICON("alert")}
+			<div><b>Tally connector${t.host ? " (" + esc(t.host) + ")" : ""}:</b> ${live ? "working" : "not running"} · last connected ${hb ? esc(dtm(t.heartbeat)) : "never"} <span class="muted">(${esc(agoTxt)})</span>
+			${!live ? `<div>Nothing new comes from Tally until it runs on the Tally PC with the companies open in Tally.</div>` : ""}
+			${t.error ? `<div class="muted">Last message: ${esc(t.error)}</div>` : ""}</div></div>`;
+	(t.companies || []).forEach((c) => {
+		const drafts = (c.pi_draft || 0) + (c.si_draft || 0);
+		h += `<div class="tl-co"><div class="tl-head"><b>${esc(c.tally_company)}</b>${c.company && c.company !== c.tally_company ? ` <span class="muted">→ ${esc(c.company)}</span>` : ""}
+			${c.enabled ? "" : ` <span class="pill red">sync off</span>`}
+			<span class="tl-sum">${c.total || 0} entries${c.first ? ` · ${esc(dt(c.first))} to <b>${esc(dt(c.last))}</b>` : ""}</span></div>
+			<div class="tl-kinds">${TL_KINDS.map((x) => `<span class="tl-k"><span class="n">${(c.kinds || {})[x[0]] || 0}</span>${x[1]}</span>`).join("")}
+			${drafts ? `<span class="tl-k warnk click" data-act="tl-drafts" data-c="${esc(c.company)}" data-tc="${esc(c.tally_company)}"><span class="n">${drafts}</span>Drafts to check</span>` : ""}</div>
+			<div class="tl-months">${months.map((mk) => { const n = (c.months || {})[mk] || 0;
+				return `<div class="tl-m ${n ? "" : "zero"}" title="${n} entries"><div class="mn">${esc(moment(mk + "-01").format("MMM"))}</div><div class="mv">${n}</div></div>`; }).join("")}</div>
+			<div class="tl-acts"><button class="btn sm" data-act="tl-open" data-c="${esc(c.company)}" data-tc="${esc(c.tally_company)}">Open this year's Tally entries</button>
+			<span class="muted">In ERPNext lists: this year's Tally rows are green, older years orange, drafts darker.</span></div></div>`;
+	});
+	if (!(t.companies || []).length) h += `<div class="hint">No Tally company is set up in Tally Settings.</div>`;
+	return h + `</div>`;
+}
 async function viewHome() {
 	S.here = viewHome;
 	S.current = viewHome;
@@ -9564,6 +9669,7 @@ async function viewHome() {
 		<div class="box"><h3>${ICON("clock")} Money owed, by how late</h3>
 			${ageBar("To receive from customers", (d.ageing || {}).receive || {}, "report:Accounts Receivable")}
 			${ageBar("To pay suppliers", (d.ageing || {}).pay || {}, "report:Accounts Payable")}</div></div>`;
+	if (d.tally) h += tallyBox(d.tally);
 	if ((k.draft_si || 0) + (k.draft_pi || 0)) {
 		h += `<div class="warn">${k.draft_si} sales and ${k.draft_pi} purchase invoice(s) are still draft (for example from Tally) and are not in these figures until submitted.</div>`;
 	}
@@ -12829,6 +12935,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "hr-emp") viewHrEmp(el.dataset.e);
 	else if (a === "hr-att") { e.stopPropagation(); hrAttDialog(el.dataset.e || "", el.dataset.d || ""); }
 	else if (a === "hr-pending") { S.hrPendOnly = !S.hrPendOnly; viewHr(); }
+	else if (a === "tl-open" || a === "tl-drafts") {
+		const tf = { tally_guid: ["is", "set"], docstatus: a === "tl-drafts" ? 0 : ["!=", 2] };
+		if (el.dataset.tc) tf.tally_company = el.dataset.tc;
+		if (el.dataset.c && S.company !== el.dataset.c) tf.company = el.dataset.c;
+		frameList(a === "tl-drafts" ? "Purchase Invoice" : "Journal Entry", tf, a === "tl-drafts" ? "Tally drafts to check" : "Tally entries");
+	}
 	else if (a === "home-per") {
 		const p = el.dataset.p;
 		if (p === "custom-go") {

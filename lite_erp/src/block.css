@@ -743,3 +743,27 @@ table.fmt th { background: #e8f0fe; }
 .perbar .pchip.on { background: var(--sb-red); border-color: var(--sb-red); color: #fff; font-weight: 600; }
 .perbar input[type=date] { height: 28px; border: 1px solid var(--border-color); border-radius: 6px; padding: 0 6px; font-size: 12px; }
 .amt-s { cursor: help; border-bottom: 1px dotted currentColor; }
+
+/* home: Tally data in ERP */
+.tlbox .tl-agent { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 12.5px; }
+.tlbox .tl-agent.ok { background: #effaf3; color: #14532d; }
+.tlbox .tl-agent.bad { background: #fef2f2; color: #991b1b; }
+.tlbox .tl-agent svg { flex: none; width: 18px; height: 18px; margin-top: 1px; }
+.tlbox .tl-co { border-top: 1px solid var(--border-color); padding: 10px 0 4px; }
+.tlbox .tl-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 13px; }
+.tlbox .tl-sum { margin-left: auto; font-size: 12.5px; }
+.tlbox .tl-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.tlbox .tl-k { display: inline-flex; gap: 6px; align-items: baseline; padding: 3px 10px; border-radius: 14px; background: #effaf3; color: #14532d; font-size: 12px; }
+.tlbox .tl-k .n { font-weight: 700; font-size: 14px; }
+.tlbox .tl-k.warnk { background: #fde68a; color: #92400e; cursor: pointer; }
+.tlbox .tl-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; margin: 4px 0 8px; }
+.tlbox .tl-m { text-align: center; border-radius: 6px; background: #dcfce7; padding: 3px 0; }
+.tlbox .tl-m .mn { font-size: 10.5px; color: var(--text-muted); }
+.tlbox .tl-m .mv { font-weight: 700; font-size: 13px; color: #166534; }
+.tlbox .tl-m.zero { background: #fee2e2; }
+.tlbox .tl-m.zero .mv { color: #b91c1c; }
+.tlbox .tl-acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
+.lx.dark .tlbox .tl-agent.ok, .lx.dark .tlbox .tl-k, .lx.dark .tlbox .tl-m { background: rgba(22,163,74,.15); color: #bbf7d0; }
+.lx.dark .tlbox .tl-agent.bad, .lx.dark .tlbox .tl-m.zero { background: rgba(220,38,38,.15); color: #fecaca; }
+.lx.dark .tlbox .tl-m .mv { color: inherit; }
+@container (max-width: 640px) { .tlbox .tl-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tlbox .tl-sum { margin-left: 0; width: 100%; } }

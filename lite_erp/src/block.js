@@ -3513,6 +3513,38 @@ function greet() {
 	return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
+// ---- home: what Tally data has reached ERP this financial year (owner / admin)
+const TL_KINDS = [["purchase", "Purchase bills"], ["sales", "Sales invoices"], ["payment", "Payments"], ["receipt", "Receipts"], ["journal", "Journal / other"]];
+function tallyBox(t) {
+	const hb = t.heartbeat ? moment(t.heartbeat) : null;
+	const ago = hb ? moment(t.now).diff(hb, "minutes") : null;
+	const live = ago !== null && ago <= 120;
+	const agoTxt = ago === null ? "never" : ago < 60 ? ago + " min ago" : ago < 2880 ? Math.round(ago / 60) + " hours ago" : Math.round(ago / 1440) + " days ago";
+	// months from the start of the year to this month
+	const months = [];
+	let m = moment(t.fy_from).startOf("month");
+	const endM = moment(t.now).startOf("month");
+	while (m.isSameOrBefore(endM) && months.length < 12) { months.push(m.format("YYYY-MM")); m = m.add(1, "month"); }
+	let h = `<div class="box tlbox"><h3>${ICON("refresh")} Tally data in ERP <span class="muted">this financial year, from ${esc(dt(t.fy_from))}</span></h3>
+		<div class="tl-agent ${live ? "ok" : "bad"}">${live ? ICON("check") : ICON("alert")}
+			<div><b>Tally connector${t.host ? " (" + esc(t.host) + ")" : ""}:</b> ${live ? "working" : "not running"} · last connected ${hb ? esc(dtm(t.heartbeat)) : "never"} <span class="muted">(${esc(agoTxt)})</span>
+			${!live ? `<div>Nothing new comes from Tally until it runs on the Tally PC with the companies open in Tally.</div>` : ""}
+			${t.error ? `<div class="muted">Last message: ${esc(t.error)}</div>` : ""}</div></div>`;
+	(t.companies || []).forEach((c) => {
+		const drafts = (c.pi_draft || 0) + (c.si_draft || 0);
+		h += `<div class="tl-co"><div class="tl-head"><b>${esc(c.tally_company)}</b>${c.company && c.company !== c.tally_company ? ` <span class="muted">→ ${esc(c.company)}</span>` : ""}
+			${c.enabled ? "" : ` <span class="pill red">sync off</span>`}
+			<span class="tl-sum">${c.total || 0} entries${c.first ? ` · ${esc(dt(c.first))} to <b>${esc(dt(c.last))}</b>` : ""}</span></div>
+			<div class="tl-kinds">${TL_KINDS.map((x) => `<span class="tl-k"><span class="n">${(c.kinds || {})[x[0]] || 0}</span>${x[1]}</span>`).join("")}
+			${drafts ? `<span class="tl-k warnk click" data-act="tl-drafts" data-c="${esc(c.company)}" data-tc="${esc(c.tally_company)}"><span class="n">${drafts}</span>Drafts to check</span>` : ""}</div>
+			<div class="tl-months">${months.map((mk) => { const n = (c.months || {})[mk] || 0;
+				return `<div class="tl-m ${n ? "" : "zero"}" title="${n} entries"><div class="mn">${esc(moment(mk + "-01").format("MMM"))}</div><div class="mv">${n}</div></div>`; }).join("")}</div>
+			<div class="tl-acts"><button class="btn sm" data-act="tl-open" data-c="${esc(c.company)}" data-tc="${esc(c.tally_company)}">Open this year's Tally entries</button>
+			<span class="muted">In ERPNext lists: this year's Tally rows are green, older years orange, drafts darker.</span></div></div>`;
+	});
+	if (!(t.companies || []).length) h += `<div class="hint">No Tally company is set up in Tally Settings.</div>`;
+	return h + `</div>`;
+}
 async function viewHome() {
 	S.here = viewHome;
 	S.current = viewHome;
@@ -3563,6 +3595,7 @@ async function viewHome() {
 		<div class="box"><h3>${ICON("clock")} Money owed, by how late</h3>
 			${ageBar("To receive from customers", (d.ageing || {}).receive || {}, "report:Accounts Receivable")}
 			${ageBar("To pay suppliers", (d.ageing || {}).pay || {}, "report:Accounts Payable")}</div></div>`;
+	if (d.tally) h += tallyBox(d.tally);
 	if ((k.draft_si || 0) + (k.draft_pi || 0)) {
 		h += `<div class="warn">${k.draft_si} sales and ${k.draft_pi} purchase invoice(s) are still draft (for example from Tally) and are not in these figures until submitted.</div>`;
 	}
@@ -6828,6 +6861,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "hr-emp") viewHrEmp(el.dataset.e);
 	else if (a === "hr-att") { e.stopPropagation(); hrAttDialog(el.dataset.e || "", el.dataset.d || ""); }
 	else if (a === "hr-pending") { S.hrPendOnly = !S.hrPendOnly; viewHr(); }
+	else if (a === "tl-open" || a === "tl-drafts") {
+		const tf = { tally_guid: ["is", "set"], docstatus: a === "tl-drafts" ? 0 : ["!=", 2] };
+		if (el.dataset.tc) tf.tally_company = el.dataset.tc;
+		if (el.dataset.c && S.company !== el.dataset.c) tf.company = el.dataset.c;
+		frameList(a === "tl-drafts" ? "Purchase Invoice" : "Journal Entry", tf, a === "tl-drafts" ? "Tally drafts to check" : "Tally entries");
+	}
 	else if (a === "home-per") {
 		const p = el.dataset.p;
 		if (p === "custom-go") {
