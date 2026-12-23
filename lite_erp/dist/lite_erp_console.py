@@ -1591,16 +1591,32 @@ if act == "bank_list":
     # the same payment / receipt as entered in Tally (a journal entry from the Tally sync on this bank's ledger):
     # who it was paid to, project, narration - so the invoice can be found or made from it
     bacc = frappe.db.get_value("Bank Account", ba, "account") or ""
+    # Tally may post this bank to a ledger of its own ("City Union Bank - CA" vs "City Union Bank CA Current 299512"):
+    # take every bank ledger of the company with the same name once numbers, "current", "account" and the company are left out
+    baccs = []
+    if bacc:
+        cabbr = (frappe.db.get_value("Company", bco, "abbr") or "").lower()
+        bkey = ""
+        for wd in bacc.lower().replace(" - " + cabbr, " ").replace("-", " ").replace("/", " ").split():
+            if wd.isalpha() and wd not in ("current", "account", "ac", "a", "c", "acc", "bank", cabbr):
+                bkey = bkey + wd
+        for an in frappe.get_all("Account", filters={"company": bco, "is_group": 0, "account_type": "Bank"}, pluck="name"):
+            akey = ""
+            for wd in an.lower().replace(" - " + cabbr, " ").replace("-", " ").replace("/", " ").split():
+                if wd.isalpha() and wd not in ("current", "account", "ac", "a", "c", "acc", "bank", cabbr):
+                    akey = akey + wd
+            if an == bacc or (bkey and akey == bkey):
+                baccs.append(an)
     open_t = []
     for t in txns:
         if not t.st:
             open_t.append(t)
-    if bacc and open_t and frappe.get_meta("Journal Entry").has_field("tally_guid"):
+    if baccs and open_t and frappe.get_meta("Journal Entry").has_field("tally_guid"):
         tl_rows = sql("""select je.name, je.posting_date, ifnull(je.tally_voucher, '') voucher, ifnull(je.user_remark, '') rem,
             ifnull(je.cheque_no, '') chq, a.debit, a.credit from `tabJournal Entry Account` a join `tabJournal Entry` je on je.name = a.parent
-            where je.docstatus=1 and ifnull(je.tally_guid, '') != '' and a.account=%(acc)s
+            where je.docstatus=1 and ifnull(je.tally_guid, '') != '' and a.account in %(acc)s
             and je.posting_date between date_sub(%(f)s, interval 7 day) and date_add(%(t)s, interval 7 day)""",
-            {"acc": bacc, "f": pf["f"], "t": pf["t"]}, as_dict=1)
+            {"acc": baccs, "f": pf["f"], "t": pf["t"]}, as_dict=1)
         tl_used = {}
         for t in open_t:
             amt = frappe.utils.flt(t.deposit) or frappe.utils.flt(t.withdrawal)
@@ -1627,8 +1643,8 @@ if act == "bank_list":
             info = {"je": r.name, "voucher": r.voucher, "date": r.posting_date, "narration": (r.rem or "")[:240], "utr": 1 - best[0][0],
                 "party_type": "", "party": "", "pname": "", "gstin": "", "accounts": [], "project": "", "cost_center": ""}
             for x in sql("""select ifnull(party_type, '') party_type, ifnull(party, '') party, account, ifnull(project, '') project,
-                    ifnull(cost_center, '') cost_center from `tabJournal Entry Account` where parent=%s and account != %s order by idx""",
-                    (r.name, bacc), as_dict=1):
+                    ifnull(cost_center, '') cost_center from `tabJournal Entry Account` where parent=%s and account not in %s order by idx""",
+                    (r.name, baccs), as_dict=1):
                 if x.party and not info["party"]:
                     info["party_type"] = x.party_type
                     info["party"] = x.party
