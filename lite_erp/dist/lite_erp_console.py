@@ -1732,8 +1732,16 @@ if act in ("bank_make_pi", "bank_make_doc"):
     bco = bt.company
     abbr = frappe.db.get_value("Company", bco, "abbr")
     p_gstin = frappe.db.get_value(PDT, party, "gstin") if frappe.get_meta(PDT).has_field("gstin") else ""
-    if gst and not p_gstin and not m_in:
-        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit) or choose GST 0%.")
+    tcat = (data.get("tax_category") or "").strip()
+    ttpl = (data.get("taxes_template") or "").strip()
+    TPLDT = ("Sales" if m_in else "Purchase") + " Taxes and Charges Template"
+    if ttpl and (not frappe.db.exists(TPLDT, ttpl) or frappe.db.get_value(TPLDT, ttpl, "company") != bt.company):
+        frappe.throw("GST template " + ttpl + " is not for this company.")
+    if tcat == "No GST":
+        gst = 0
+        ttpl = ""
+    if gst and not p_gstin and not m_in and tcat not in ("Reverse Charge In-State", "Reverse Charge Out-State"):
+        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit), choose 'No GST', or Reverse Charge.")
     prj = data.get("project") or ""
     if not prj or not frappe.db.exists("Project", prj):
         frappe.throw("Pick the project / site.")
@@ -1794,7 +1802,7 @@ if act in ("bank_make_pi", "bank_make_doc"):
             row = {"item_code": ln["item_code"], "qty": ln["qty"], "rate": ln["rate"], "cost_center": cc, "project": prj}
             if ln["description"]:
                 row["description"] = ln["description"]
-            itt = ("GST " + str(ln["gst"]) + "% - " + abbr) if ln["gst"] else ("Nil-Rated - " + abbr if gst else "")
+            itt = ("GST " + str(ln["gst"]) + "% - " + abbr) if (ln["gst"] and gst) else ("Nil-Rated - " + abbr if gst else "")
             if itt and frappe.db.exists("Item Tax Template", itt):
                 row["item_tax_template"] = itt
             if dtx == ODT:
@@ -1808,11 +1816,16 @@ if act in ("bank_make_pi", "bank_make_doc"):
         d.set("taxes", [])
         d.taxes_and_charges = ""
         if gst:
-            c_gstin = d.get("company_gstin") or "33"
-            same_state = (p_gstin or c_gstin)[:2] == c_gstin[:2]
-            tpl = in_tpl if same_state else out_tpl
-            if frappe.db.exists(("Sales" if m_in else "Purchase") + " Taxes and Charges Template", tpl):
+            tpl = ttpl
+            if not tpl:
+                c_gstin = d.get("company_gstin") or "33"
+                same_state = (p_gstin or c_gstin)[:2] == c_gstin[:2]
+                tpl = in_tpl if same_state else out_tpl
+            if frappe.db.exists(TPLDT, tpl):
                 d.taxes_and_charges = tpl
+                tc_ = tcat or frappe.db.get_value(TPLDT, tpl, "tax_category")
+                if tc_ and tc_ != "No GST" and d.meta.has_field("tax_category") and frappe.db.exists("Tax Category", tc_):
+                    d.tax_category = tc_
                 d.append_taxes_from_master()
         d.flags.ignore_permissions = True
         d.insert()
@@ -1888,6 +1901,23 @@ if act == "bank_det_opts":
     out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
         if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
     out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+    # company GSTIN (state) and the GST templates, for the tax table of bills / invoices made from bank check
+    cg = sql("""select a.gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' order by a.is_your_company_address desc limit 1""", bco) \
+        if frappe.get_meta("Address").has_field("gstin") else []
+    out["company_gstin"] = cg[0][0] if cg else ""
+    out["tax_tpl"] = {}
+    for tdt in ["Purchase Taxes and Charges Template", "Sales Taxes and Charges Template"]:
+        tl = []
+        for tp in frappe.get_all(tdt, filters={"company": bco, "disabled": 0}, fields=["name", "tax_category"]):
+            rows = []
+            for rr in frappe.get_all("Purchase Taxes and Charges" if tdt.startswith("Purchase") else "Sales Taxes and Charges",
+                    filters={"parent": tp.name, "parenttype": tdt}, fields=["account_head", "rate", "charge_type", "description", "idx"]
+                    + (["add_deduct_tax"] if tdt.startswith("Purchase") else []), order_by="idx"):
+                rows.append({"account": rr.account_head, "rate": frappe.utils.flt(rr.rate), "type": rr.charge_type,
+                    "deduct": 1 if rr.get("add_deduct_tax") == "Deduct" else 0})
+            tl.append({"name": tp.name, "category": tp.tax_category or "", "rows": rows})
+        out["tax_tpl"]["purchase" if tdt.startswith("Purchase") else "sales"] = tl
     out["projects"] = sql("""select p.name n, p.project_name nm, ifnull(p.cost_center, '') cc, ifnull(c.is_group, 0) cc_group, ifnull(p.customer, '') customer
         from `tabProject` p left join `tabCost Center` c on c.name = p.cost_center
         where p.company=%s and p.status='Open' order by p.project_name""", bco, as_dict=1)
@@ -12056,6 +12086,8 @@ async function bankDetails(txn) {
 				depends_on: `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`,
 				label: inn ? __("Also make the sales order (SO) first") : __("Also make the purchase order (PO) first") },
 			Object.assign(docLinesField(amt, inn, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`), { reqd: 0 }),
+			...docTaxFields(inn, o, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`),
+			{ fieldtype: "Section Break" },
 			{ fieldtype: "HTML", fieldname: "doc_calc" },
 		],
 		primary_action_label: __("Save and continue"),
@@ -12077,6 +12109,8 @@ async function bankDetails(txn) {
 			if (v.who === "Vendor with GST" && r.doctype === "Supplier" && !r.gstin) h += ` <span class="text-warning">· this vendor has no GSTIN</span>`;
 		}
 		dlg.fields_dict.party_hint.$wrapper.html(h ? `<div style="margin:-6px 0 8px;font-size:12px">${h}</div>` : "");
+		const pk = r.doctype === (inn ? "Customer" : "Supplier") ? r.name : "";
+		if (pk !== dlg.__taxParty) { dlg.__taxParty = pk; docTaxAuto(dlg, inn, o, pk); }
 	};
 	inp.addEventListener("input", hint);
 	inp.addEventListener("awesomplete-selectcomplete", hint);
@@ -12118,7 +12152,8 @@ async function bankDetails(txn) {
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
 	dlg.show();
-	docLinesWatch(dlg, amt, "doc_calc");
+	docLinesWatch(dlg, amt, "doc_calc", o, inn);
+	{ const r0 = bdResolve(o, dlg.get_value("who") || "", inp.value); docTaxAuto(dlg, inn, o, r0.doctype === (inn ? "Customer" : "Supplier") ? r0.name : ""); }
 	setTimeout(() => { ready = true; }, 400);
 	hint();
 }
@@ -12160,6 +12195,7 @@ async function bankDetSave(dlg, t, o, v) {
 		try {
 			const r = await call("bank_make_doc", { txn: t.name, data: JSON.stringify({ party: party, bill_no: v.bill_no || "", bill_date: v.bill_date || t.date,
 				project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines), make_order: v.make_order ? 1 : 0,
+				tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
 				tally: (t.tally || {}).voucher || "" }) });
 			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
 			return bankRefresh();
@@ -12298,14 +12334,74 @@ function docLinesTotal(rows) {
 	(rows || []).forEach((r) => { const n = Number(r.qty || 0) * Number(r.rate || 0); net += n; tax += n * Number(r.gst_rate || 0) / 100; });
 	return { net: net, tax: tax, total: net + tax };
 }
-function docLinesWatch(dlg, amt, target) {
-	const show = () => {
+// GST part, as on the standard form: tax category (In-State / Out-State / Reverse Charge), the taxes template and its tax table
+const TAX_CATS = ["In-State", "Out-State", "Reverse Charge In-State", "Reverse Charge Out-State", "No GST"];
+function docTaxFields(inn, o, depends) {
+	const tpls = ((o.tax_tpl || {})[inn ? "sales" : "purchase"]) || [];
+	const dep = (f) => (depends ? Object.assign(f, { depends_on: depends }) : f);
+	return [
+		dep({ fieldtype: "Section Break", label: __("Taxes (GST)") }),
+		dep({ fieldtype: "Select", fieldname: "tax_category", label: __("Tax category"), options: TAX_CATS, default: "In-State",
+			description: __("From the GSTIN: same state = In-State (CGST + SGST), other state = Out-State (IGST)") }),
+		dep({ fieldtype: "Column Break" }),
+		dep({ fieldtype: "Select", fieldname: "taxes_template", label: __("Sales / purchase taxes and charges template"), options: [""].concat(tpls.map((y) => y.name)) }),
+		dep({ fieldtype: "Section Break" }),
+		dep({ fieldtype: "HTML", fieldname: "tax_tbl" }),
+	];
+}
+function docTaxTplFor(o, inn, cat) {
+	const tpls = ((o.tax_tpl || {})[inn ? "sales" : "purchase"]) || [];
+	if (cat === "No GST") return "";
+	const t = tpls.find((y) => y.category === cat);
+	return t ? t.name : "";
+}
+// party picked: set the tax category from its GSTIN (and so the template)
+async function docTaxAuto(dlg, inn, o, party) {
+	if (!dlg.fields_dict.tax_category) return;
+	let g = "";
+	if (party) { try { g = (await frappe.db.get_value(inn ? "Customer" : "Supplier", party, "gstin")).message.gstin || ""; } catch (e) { g = ""; } }
+	const cg = String(o.company_gstin || "33");
+	const cat = !g ? (inn ? "In-State" : "No GST") : (g.slice(0, 2) === cg.slice(0, 2) ? "In-State" : "Out-State");
+	dlg.__gstin = g;
+	if (dlg.get_value("tax_category") !== cat) await dlg.set_value("tax_category", cat);
+	else await dlg.set_value("taxes_template", docTaxTplFor(o, inn, cat));
+}
+function docLinesWatch(dlg, amt, target, o, inn) {
+	if (dlg.fields_dict.tax_category) {
+		dlg.fields_dict.tax_category.df.onchange = () => dlg.set_value("taxes_template", docTaxTplFor(o, inn, dlg.get_value("tax_category")));
+		dlg.fields_dict.taxes_template.df.onchange = () => setTimeout(show, 50);
+	}
+	function show() {
 		const rows = (dlg.fields_dict.lines && dlg.fields_dict.lines.grid) ? dlg.fields_dict.lines.grid.get_data() : [];
 		const c = docLinesTotal(rows);
-		const diff = c.total - Number(amt || 0);
-		dlg.fields_dict[target].$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Before GST <b>${money(c.net)}</b> + GST <b>${money(c.tax)}</b> = <b>${money(c.total)}</b>
+		const cat = dlg.fields_dict.tax_category ? dlg.get_value("tax_category") : "";
+		let addT = c.tax, dedT = 0, table = "";
+		if (dlg.fields_dict.tax_category) {
+			const tpls = ((o.tax_tpl || {})[inn ? "sales" : "purchase"]) || [];
+			const tp = tpls.find((y) => y.name === dlg.get_value("taxes_template"));
+			addT = 0;
+			const trs = [];
+			if (cat !== "No GST" && tp) {
+				tp.rows.forEach((r) => {
+					// templates are written for 18%: each line's own GST % scales the row
+					let v = 0;
+					rows.forEach((l) => { v += Number(l.qty || 0) * Number(l.rate || 0) * Number(l.gst_rate || 0) / 18 * Number(r.rate || 0) / 100; });
+					if (r.deduct) dedT += v; else addT += v;
+					trs.push(`<tr><td>${frappe.utils.escape_html(String(r.account).replace(/ - [A-Z]+$/, ""))}</td><td class="text-right">${r.rate}%</td>
+						<td class="text-right ${r.deduct ? "text-danger" : ""}">${r.deduct ? "− " : ""}${money(v)}</td></tr>`);
+				});
+			}
+			table = cat === "No GST" ? `<div class="small text-muted" style="margin-bottom:6px">No GST on this ${inn ? "invoice" : "bill"}.</div>`
+				: !tp ? `<div class="small text-warning" style="margin-bottom:6px">Pick the taxes template.</div>`
+				: `<table class="table table-sm table-bordered small" style="margin-bottom:6px"><thead><tr><th>Tax account</th><th class="text-right">Rate (for 18%)</th><th class="text-right">Amount</th></tr></thead><tbody>${trs.join("")}</tbody></table>`;
+			if (!inn && cat !== "No GST" && cat.indexOf("Reverse") < 0 && dlg.__gstin === "") table += `<div class="small text-danger">This supplier has no GSTIN: choose No GST or Reverse Charge, or add the GSTIN first.</div>`;
+			dlg.fields_dict.tax_tbl.$wrapper.html(table);
+		}
+		const total = c.net + addT - dedT;
+		const diff = total - Number(amt || 0);
+		dlg.fields_dict[target].$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Before GST <b>${money(c.net)}</b> + GST <b>${money(addT)}</b>${dedT ? ` − reverse charge <b>${money(dedT)}</b>` : ""} = <b>${money(total)}</b>
 			· bank ${money(amt)}${Math.abs(diff) > 1 ? ` <span class="text-warning">· difference ${money(diff)} (part payment / advance? It is still matched.)</span>` : ` <span class="text-success">· same as the bank amount</span>`}</div>`);
-	};
+	}
 	dlg.$wrapper.on("change input blur", ".grid-body input, .grid-body select", () => setTimeout(show, 50));
 	const iv = setInterval(() => { if (!dlg.$wrapper.is(":visible")) { clearInterval(iv); return; } show(); }, 1200);
 	show();
@@ -12357,7 +12453,8 @@ async function bankMakeDoc(txn, pre) {
 			{ fieldtype: "HTML", fieldname: "head" },
 			{ fieldtype: "Section Break" },
 			{ fieldtype: "Link", fieldname: "party", label: inn ? __("Customer") : __("Supplier"), options: PDT, reqd: 1, default: party0,
-				description: __("Pick the one with GSTIN. Not in the list? Use + New {0} below.", [who]), onchange: () => showOpen() },
+				description: __("Pick the one with GSTIN. Not in the list? Use + New {0} below.", [who]),
+				onchange: () => { showOpen(); docTaxAuto(d, inn, o, d.get_value("party")); } },
 			{ fieldtype: "HTML", fieldname: "newp" },
 			{ fieldtype: "Column Break" },
 			{ fieldtype: "Data", fieldname: "bill_no", label: inn ? __("Customer's PO / reference (optional)") : __("Supplier's bill no."), reqd: inn ? 0 : 1 },
@@ -12381,6 +12478,8 @@ async function bankMakeDoc(txn, pre) {
 				} },
 			{ fieldtype: "Section Break", description: inn ? "" : __("Use a service / non-stock item for services and site expenses: it goes straight to expenses.") },
 			docLinesField(amt, inn),
+			...docTaxFields(inn, o),
+			{ fieldtype: "Section Break" },
 			{ fieldtype: "HTML", fieldname: "calc" },
 			{ fieldtype: "Check", fieldname: "make_order", default: 1,
 				label: inn ? __("Also make the sales order (SO) first, and bill the invoice from it") : __("Also make the purchase order (PO) first, and bill this from it") },
@@ -12392,6 +12491,7 @@ async function bankMakeDoc(txn, pre) {
 			try {
 				const r = await call("bank_make_doc", { txn: txn, data: JSON.stringify({ party: v.party, bill_no: v.bill_no || "", bill_date: v.bill_date,
 					project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines),
+					tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
 					make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
 				d.hide();
 				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
@@ -12405,7 +12505,8 @@ async function bankMakeDoc(txn, pre) {
 	d.fields_dict.newp.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New ${who}</button>`);
 	d.fields_dict.newp.$wrapper.find("button").on("click", () => partyDialog(inn ? "sales" : "purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("party", made); }));
 	d.show();
-	docLinesWatch(d, amt, "calc");
+	docLinesWatch(d, amt, "calc", o, inn);
+	docTaxAuto(d, inn, o, d.get_value("party"));
 	showOpen();
 }
 const bankMakePi = (txn) => bankMakeDoc(txn);

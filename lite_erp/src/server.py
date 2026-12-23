@@ -1706,8 +1706,16 @@ if act in ("bank_make_pi", "bank_make_doc"):
     bco = bt.company
     abbr = frappe.db.get_value("Company", bco, "abbr")
     p_gstin = frappe.db.get_value(PDT, party, "gstin") if frappe.get_meta(PDT).has_field("gstin") else ""
-    if gst and not p_gstin and not m_in:
-        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit) or choose GST 0%.")
+    tcat = (data.get("tax_category") or "").strip()
+    ttpl = (data.get("taxes_template") or "").strip()
+    TPLDT = ("Sales" if m_in else "Purchase") + " Taxes and Charges Template"
+    if ttpl and (not frappe.db.exists(TPLDT, ttpl) or frappe.db.get_value(TPLDT, ttpl, "company") != bt.company):
+        frappe.throw("GST template " + ttpl + " is not for this company.")
+    if tcat == "No GST":
+        gst = 0
+        ttpl = ""
+    if gst and not p_gstin and not m_in and tcat not in ("Reverse Charge In-State", "Reverse Charge Out-State"):
+        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit), choose 'No GST', or Reverse Charge.")
     prj = data.get("project") or ""
     if not prj or not frappe.db.exists("Project", prj):
         frappe.throw("Pick the project / site.")
@@ -1768,7 +1776,7 @@ if act in ("bank_make_pi", "bank_make_doc"):
             row = {"item_code": ln["item_code"], "qty": ln["qty"], "rate": ln["rate"], "cost_center": cc, "project": prj}
             if ln["description"]:
                 row["description"] = ln["description"]
-            itt = ("GST " + str(ln["gst"]) + "% - " + abbr) if ln["gst"] else ("Nil-Rated - " + abbr if gst else "")
+            itt = ("GST " + str(ln["gst"]) + "% - " + abbr) if (ln["gst"] and gst) else ("Nil-Rated - " + abbr if gst else "")
             if itt and frappe.db.exists("Item Tax Template", itt):
                 row["item_tax_template"] = itt
             if dtx == ODT:
@@ -1782,11 +1790,16 @@ if act in ("bank_make_pi", "bank_make_doc"):
         d.set("taxes", [])
         d.taxes_and_charges = ""
         if gst:
-            c_gstin = d.get("company_gstin") or "33"
-            same_state = (p_gstin or c_gstin)[:2] == c_gstin[:2]
-            tpl = in_tpl if same_state else out_tpl
-            if frappe.db.exists(("Sales" if m_in else "Purchase") + " Taxes and Charges Template", tpl):
+            tpl = ttpl
+            if not tpl:
+                c_gstin = d.get("company_gstin") or "33"
+                same_state = (p_gstin or c_gstin)[:2] == c_gstin[:2]
+                tpl = in_tpl if same_state else out_tpl
+            if frappe.db.exists(TPLDT, tpl):
                 d.taxes_and_charges = tpl
+                tc_ = tcat or frappe.db.get_value(TPLDT, tpl, "tax_category")
+                if tc_ and tc_ != "No GST" and d.meta.has_field("tax_category") and frappe.db.exists("Tax Category", tc_):
+                    d.tax_category = tc_
                 d.append_taxes_from_master()
         d.flags.ignore_permissions = True
         d.insert()
@@ -1862,6 +1875,23 @@ if act == "bank_det_opts":
     out["cost_centers"] = frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0, "disabled": 0}, pluck="name", order_by="name") \
         if frappe.get_meta("Cost Center").has_field("disabled") else frappe.get_all("Cost Center", filters={"company": bco, "is_group": 0}, pluck="name", order_by="name")
     out["default_cc"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+    # company GSTIN (state) and the GST templates, for the tax table of bills / invoices made from bank check
+    cg = sql("""select a.gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' order by a.is_your_company_address desc limit 1""", bco) \
+        if frappe.get_meta("Address").has_field("gstin") else []
+    out["company_gstin"] = cg[0][0] if cg else ""
+    out["tax_tpl"] = {}
+    for tdt in ["Purchase Taxes and Charges Template", "Sales Taxes and Charges Template"]:
+        tl = []
+        for tp in frappe.get_all(tdt, filters={"company": bco, "disabled": 0}, fields=["name", "tax_category"]):
+            rows = []
+            for rr in frappe.get_all("Purchase Taxes and Charges" if tdt.startswith("Purchase") else "Sales Taxes and Charges",
+                    filters={"parent": tp.name, "parenttype": tdt}, fields=["account_head", "rate", "charge_type", "description", "idx"]
+                    + (["add_deduct_tax"] if tdt.startswith("Purchase") else []), order_by="idx"):
+                rows.append({"account": rr.account_head, "rate": frappe.utils.flt(rr.rate), "type": rr.charge_type,
+                    "deduct": 1 if rr.get("add_deduct_tax") == "Deduct" else 0})
+            tl.append({"name": tp.name, "category": tp.tax_category or "", "rows": rows})
+        out["tax_tpl"]["purchase" if tdt.startswith("Purchase") else "sales"] = tl
     out["projects"] = sql("""select p.name n, p.project_name nm, ifnull(p.cost_center, '') cc, ifnull(c.is_group, 0) cc_group, ifnull(p.customer, '') customer
         from `tabProject` p left join `tabCost Center` c on c.name = p.cost_center
         where p.company=%s and p.status='Open' order by p.project_name""", bco, as_dict=1)
