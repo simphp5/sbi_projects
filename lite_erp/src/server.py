@@ -2259,6 +2259,16 @@ if act == "party_find":
             rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where disabled=0 and (name like %s or " + nmf + " like %s" +
                 (" or gstin like %s" if has_g else "") + ") order by modified desc limit 12", (lk, lk, lk) if has_g else (lk, lk), as_dict=1)
     out = {"kind": KIND, "doctype": PDT, "rows": rows, "projects": []}
+    # a party without GSTIN (often a copy made from a Tally ledger name): offer the same-name party that has the GSTIN
+    if has_g and (len(rows) == 1 or pick) and rows and not rows[0].gstin:
+        fw = ""
+        for wd in (rows[0].pname or rows[0].name or "").replace(".", " ").split():
+            if len(wd) >= 3:
+                fw = wd
+                break
+        if fw:
+            out["similar"] = sql("select name, " + nmf + " pname, gstin from `tab" + PDT + "` where disabled=0 and ifnull(gstin, '') != '' and name != %s and ("
+                + nmf + " like %s or name like %s) order by modified desc limit 5", (rows[0].name, fw + "%", fw + "%"), as_dict=1)
     if len(rows) == 1 or pick:
         pn = rows[0].name if rows else pick
         if PDT == "Customer":

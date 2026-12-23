@@ -1503,15 +1503,19 @@ async function pfFind(party) {
 	if (rows.length === 1 || party) {
 		P.party = rows[0] ? rows[0].name : party;
 		P.projects = r.projects || [];
+		const noG = rows[0] && !rows[0].gstin;
+		const sim = r.similar || [];
 		q("#pf-res").innerHTML = `<div class="hint ok">✔ <b>${esc(rows[0] ? rows[0].pname || rows[0].name : party)}</b>${rows[0] && rows[0].gstin ? " · GSTIN " + esc(rows[0].gstin) : " · no GSTIN"}
-			<a data-act="pf-change">change</a></div>`;
+			<a data-act="pf-change">change</a></div>` + (noG ? `<div class="warn"><b>This ${who} has no GSTIN, so no GST will be added</b> to the ${esc(P.word)}.
+			${sim.length ? `Did you mean ${sim.map((x) => `<a data-act="pf-pick" data-n="${esc(x.name)}"><b>${esc(x.pname || x.name)}</b> (GSTIN ${esc(x.gstin)})</a>`).join(" or ")}? Click it to use that one.`
+				: `If the bill has GST, add the GSTIN first: Purchase → Suppliers → Edit.`}</div>` : "");
 		pfProjects();
 		return;
 	}
 	P.party = null;
 	q("#pf-proj").classList.add("hide");
 	q("#pf-res").innerHTML = (rows.length ? `<div class="muted small">Choose one:</div><div class="cards">${rows.map((x) => `<div class="card" data-act="pf-pick" data-n="${esc(x.name)}">
-			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
+			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${x.gstin ? esc(x.gstin) : `<span class="neg">no GSTIN – no GST</span>`}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
 		`<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}${isGin ? " with GSTIN " + esc(gin) : qv ? " “" + esc(qv) + "”" : ""}</button></div>`;
 }
 async function pfNew() {

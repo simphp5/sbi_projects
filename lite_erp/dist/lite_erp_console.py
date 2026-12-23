@@ -2285,6 +2285,16 @@ if act == "party_find":
             rows = sql("select name, " + nmf + " pname, " + gcol + " gstin from `tab" + PDT + "` where disabled=0 and (name like %s or " + nmf + " like %s" +
                 (" or gstin like %s" if has_g else "") + ") order by modified desc limit 12", (lk, lk, lk) if has_g else (lk, lk), as_dict=1)
     out = {"kind": KIND, "doctype": PDT, "rows": rows, "projects": []}
+    # a party without GSTIN (often a copy made from a Tally ledger name): offer the same-name party that has the GSTIN
+    if has_g and (len(rows) == 1 or pick) and rows and not rows[0].gstin:
+        fw = ""
+        for wd in (rows[0].pname or rows[0].name or "").replace(".", " ").split():
+            if len(wd) >= 3:
+                fw = wd
+                break
+        if fw:
+            out["similar"] = sql("select name, " + nmf + " pname, gstin from `tab" + PDT + "` where disabled=0 and ifnull(gstin, '') != '' and name != %s and ("
+                + nmf + " like %s or name like %s) order by modified desc limit 5", (rows[0].name, fw + "%", fw + "%"), as_dict=1)
     if len(rows) == 1 or pick:
         pn = rows[0].name if rows else pick
         if PDT == "Customer":
@@ -7578,15 +7588,19 @@ async function pfFind(party) {
 	if (rows.length === 1 || party) {
 		P.party = rows[0] ? rows[0].name : party;
 		P.projects = r.projects || [];
+		const noG = rows[0] && !rows[0].gstin;
+		const sim = r.similar || [];
 		q("#pf-res").innerHTML = `<div class="hint ok">✔ <b>${esc(rows[0] ? rows[0].pname || rows[0].name : party)}</b>${rows[0] && rows[0].gstin ? " · GSTIN " + esc(rows[0].gstin) : " · no GSTIN"}
-			<a data-act="pf-change">change</a></div>`;
+			<a data-act="pf-change">change</a></div>` + (noG ? `<div class="warn"><b>This ${who} has no GSTIN, so no GST will be added</b> to the ${esc(P.word)}.
+			${sim.length ? `Did you mean ${sim.map((x) => `<a data-act="pf-pick" data-n="${esc(x.name)}"><b>${esc(x.pname || x.name)}</b> (GSTIN ${esc(x.gstin)})</a>`).join(" or ")}? Click it to use that one.`
+				: `If the bill has GST, add the GSTIN first: Purchase → Suppliers → Edit.`}</div>` : "");
 		pfProjects();
 		return;
 	}
 	P.party = null;
 	q("#pf-proj").classList.add("hide");
 	q("#pf-res").innerHTML = (rows.length ? `<div class="muted small">Choose one:</div><div class="cards">${rows.map((x) => `<div class="card" data-act="pf-pick" data-n="${esc(x.name)}">
-			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
+			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${x.gstin ? esc(x.gstin) : `<span class="neg">no GSTIN – no GST</span>`}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
 		`<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}${isGin ? " with GSTIN " + esc(gin) : qv ? " “" + esc(qv) + "”" : ""}</button></div>`;
 }
 async function pfNew() {
