@@ -5799,6 +5799,7 @@ async function bankDetSave(dlg, t, o, v) {
 		frappe.show_alert({ message: __("Saved — no invoice ({0})", [v.reason]), indicator: "green" }, 4);
 		return bankRefresh();
 	}
+	if (pdt === (Number(t.deposit || 0) > 0 ? "Customer" : "Supplier")) return bankMakeDoc(t.name, { party: party, project: v.project || "", cost_center: v.cost_center });
 	bankInvoiceStep(t, d, o);
 }
 
@@ -5853,7 +5854,7 @@ function bankInvoiceStep(t, d, o) {
 		if (k === "open") return frameForm(b.dt, b.n, back);
 		if (k === "from-order") return frameMapped(inn ? "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice"
 			: "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice", b.n, { cost_center: t.cc }, back, "New " + idt + " from " + b.n);
-		if (k === "new-inv") return frameNew(idt, vals, null, back);
+		if (k === "new-inv") return bankMakeDoc(t.name, { party: t.party, project: t.project, cost_center: t.cc });
 		if (k === "new-order") return frameNew(odt, vals, null, back);
 		if (k === "lead-cust") return frameMapped("erpnext.crm.doctype.lead.lead.make_customer", t.party, {}, back, "New customer from " + t.party);
 		if (k === "new-party") return frameNew(inn ? "Customer" : "Supplier", inn ? { customer_name: t.pname } : { supplier_name: t.pname }, null, back);
@@ -5876,8 +5877,7 @@ function tallyLine(t) {
 			${isParty && acc ? ` <span class="muted">· ${esc(acc)}</span>` : ""}
 			${x.project ? ` · project <b>${esc(pLabel(findProject(x.project) || { name: x.project }))}</b>` : ""}
 			${x.narration ? `<div class="muted tl-n">“${esc(x.narration)}”</div>` : ""}</div>
-		<div class="tl-a">${!inn ? `<button class="btn sm pri" data-act="bk-mkpi" data-txn="${esc(t.name)}">＋ Make purchase bill here &amp; match</button>` : ""}
-			${right ? `<button class="btn sm" data-act="bk-tl" data-txn="${esc(t.name)}">${inn ? "Use Tally details → find / make the sales invoice" : "Find an existing bill / order"}</button>` : ""}
+		<div class="tl-a"><button class="btn sm pri" data-act="bk-mkpi" data-txn="${esc(t.name)}">＋ Make ${inn ? "sales invoice (and SO)" : "purchase bill (and PO)"} here &amp; match</button>
 			<button class="btn sm" data-act="bk-tl-no" data-txn="${esc(t.name)}">No invoice needed (as in Tally)</button></div></div>`;
 }
 async function bankTallyUse(txn, noInvoice) {
@@ -5911,71 +5911,116 @@ async function bankTallyUse(txn, noInvoice) {
 	bankInvoiceStep(t, d, o);
 }
 
-// make the supplier's bill for a payment in a popup, submit it and match it to the bank line
-async function bankMakePi(txn) {
+// make the order (ticked by default) and the invoice for a bank line in a popup, submit them and match the line
+// money out: supplier's bill (purchase invoice) + purchase order; money in: sales invoice + sales order
+async function bankMakeDoc(txn, pre) {
 	const t = (S.bankRows || {})[txn];
 	if (!t) return;
+	pre = pre || {};
 	const x = t.tally || {};
-	const amt = Number(t.withdrawal || 0);
-	const sup0 = x.party_type === "Supplier" ? x.party : (t.pdt === "Supplier" ? t.party : "");
+	const inn = Number(t.deposit || 0) > 0;
+	const amt = Number(inn ? t.deposit : t.withdrawal);
+	const PDT = inn ? "Customer" : "Supplier";
+	const who = inn ? "customer" : "supplier";
+	const o = await bankDetOpts();
+	const party0 = pre.party || (x.party_type === PDT ? x.party : "") || (t.pdt === PDT ? t.party : "");
 	const E = frappe.utils.escape_html;
 	const expenseInTally = x.je && !x.party && (x.accounts || []).length;
 	let d = null;
+	const ccBase = (prj) => {
+		const p = (o.projects || []).find((y) => y.n === prj);
+		return p && p.cc ? (p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "") : "";
+	};
 	const calc = () => {
 		const v = d.get_values(true) || {};
 		const g = Number(v.gst_rate || 0), tot = Number(v.total || 0);
 		const tx = g ? tot - tot / (1 + g / 100) : 0;
 		d.fields_dict.calc.$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Taxable <b>${money(tot - tx)}</b> + GST ${g}% <b>${money(tx)}</b> = <b>${money(tot)}</b></div>`);
 	};
+	const showOpen = async () => {
+		const pty = d.get_value("party");
+		const w = d.fields_dict.open.$wrapper;
+		if (!pty) { w.html(""); return; }
+		let r = {};
+		try { r = await call("bank_party_docs", { txn: txn, party_doctype: PDT, party: pty }); } catch (e) { return; }
+		const inv = r.invoices || [];
+		w.html(inv.length ? `<div class="small" style="margin:4px 0 10px"><b>Already has a ${inn ? "sales invoice" : "bill"}?</b> Match it instead of making a new one:
+			${inv.slice(0, 6).map((y) => `<div style="margin-top:4px"><button class="btn btn-xs btn-default" data-m="${E(y.name)}">Match</button> <b>${E(y.name)}</b> · ${dt(y.date)} · ${money(y.g)}
+				${Number(y.o) > 0 ? `<span class="text-muted">due ${money(y.o)}</span>` : ""} ${Math.abs(Number(y.g) - amt) <= 1 || Math.abs(Number(y.o) - amt) <= 1 ? `<span class="text-success">same amount</span>` : ""}</div>`).join("")}</div>` : "");
+		w.find("[data-m]").on("click", async (e) => {
+			const n = e.currentTarget.dataset.m;
+			d.hide();
+			await call("bank_set", { txn: txn, status: "Matched", doctype: inn ? "Sales Invoice" : "Purchase Invoice", name: n });
+			frappe.show_alert({ message: __("Matched to {0}", [n]), indicator: "green" });
+			bankRefresh();
+		});
+	};
 	d = new frappe.ui.Dialog({
-		title: __("Purchase bill for this payment · {0}", [money(amt)]), size: "large",
+		title: inn ? __("Sales invoice for this receipt · {0}", [money(amt)]) : __("Purchase bill for this payment · {0}", [money(amt)]), size: "large",
 		fields: [
 			{ fieldtype: "HTML", fieldname: "head" },
 			{ fieldtype: "Section Break" },
-			{ fieldtype: "Link", fieldname: "supplier", label: __("Supplier"), options: "Supplier", reqd: 1, default: sup0,
-				description: __("Pick the one with GSTIN. Not in the list? Use + New supplier below.") },
-			{ fieldtype: "HTML", fieldname: "newsup" },
+			{ fieldtype: "Link", fieldname: "party", label: inn ? __("Customer") : __("Supplier"), options: PDT, reqd: 1, default: party0,
+				description: __("Pick the one with GSTIN. Not in the list? Use + New {0} below.", [who]), onchange: () => showOpen() },
+			{ fieldtype: "HTML", fieldname: "newp" },
 			{ fieldtype: "Column Break" },
-			{ fieldtype: "Data", fieldname: "bill_no", label: __("Supplier's bill no."), reqd: 1 },
-			{ fieldtype: "Date", fieldname: "bill_date", label: __("Bill date"), reqd: 1, default: t.date },
+			{ fieldtype: "Data", fieldname: "bill_no", label: inn ? __("Customer's PO / reference (optional)") : __("Supplier's bill no."), reqd: inn ? 0 : 1 },
+			{ fieldtype: "Date", fieldname: "bill_date", label: inn ? __("Invoice date") : __("Bill date"), reqd: 1, default: t.date },
 			{ fieldtype: "Section Break" },
-			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", default: x.project || t.project || "",
-				get_query: () => ({ filters: { company: S.company, status: "Open" } }) },
-			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", default: x.cost_center || t.cc || "",
-				get_query: () => ({ filters: { company: S.company, is_group: 0 } }) },
+			{ fieldtype: "HTML", fieldname: "open" },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", reqd: 1, default: pre.project || x.project || t.project || "",
+				get_query: () => ({ filters: { company: S.company, status: "Open" } }),
+				onchange: () => {
+					const base = ccBase(d.get_value("project"));
+					const p = (o.projects || []).find((y) => y.n === d.get_value("project"));
+					if (p && p.cc && !p.cc_group) d.set_value("cost_center", p.cc);
+					else if (base && d.get_value("cost_center") && (o.cc_parent || {})[d.get_value("cost_center")] !== base) d.set_value("cost_center", "");
+				} },
+			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", default: pre.cost_center || x.cost_center || t.cc || "",
+				description: __("After the project is picked, only its cost centers are listed (Material, Manpower …)"),
+				get_query: () => {
+					const base = ccBase(d && d.get_value("project"));
+					return base ? { filters: { company: S.company, is_group: 0, parent_cost_center: base } } : { filters: { company: S.company, is_group: 0 } };
+				} },
 			{ fieldtype: "Column Break" },
 			{ fieldtype: "Link", fieldname: "item_code", label: __("Item / service"), options: "Item", reqd: 1,
-				description: __("Material or service bought"), get_query: () => ({ filters: { disabled: 0 } }) },
-			{ fieldtype: "Data", fieldname: "description", label: __("Description"), default: "" },
+				description: inn ? __("What was sold or billed") : __("Material or service bought (a service / non-stock item goes straight to expenses)"),
+				get_query: () => ({ filters: { disabled: 0 } }) },
+			{ fieldtype: "Data", fieldname: "description", label: __("Description") },
 			{ fieldtype: "Section Break" },
-			{ fieldtype: "Currency", fieldname: "total", label: __("Bill total (with GST)"), reqd: 1, default: amt, onchange: () => calc() },
+			{ fieldtype: "Currency", fieldname: "total", label: inn ? __("Invoice total (with GST)") : __("Bill total (with GST)"), reqd: 1, default: amt, onchange: () => calc() },
 			{ fieldtype: "Column Break" },
 			{ fieldtype: "Select", fieldname: "gst_rate", label: __("GST rate"), options: ["0", "5", "12", "18", "28"], default: "18", onchange: () => calc() },
 			{ fieldtype: "Section Break" },
 			{ fieldtype: "HTML", fieldname: "calc" },
+			{ fieldtype: "Check", fieldname: "make_order", default: 1,
+				label: inn ? __("Also make the sales order (SO) first, and bill the invoice from it") : __("Also make the purchase order (PO) first, and bill this from it") },
 		],
-		primary_action_label: __("Make bill & match"),
+		primary_action_label: __("Make & match"),
 		primary_action: async (v) => {
 			d.disable_primary_action();
 			setTimeout(() => { try { d.enable_primary_action(); } catch (e) { /* closed */ } }, 4000);
 			try {
-				const r = await call("bank_make_pi", { txn: txn, data: JSON.stringify({ supplier: v.supplier, bill_no: v.bill_no, bill_date: v.bill_date,
-					project: v.project || "", cost_center: v.cost_center || "", item_code: v.item_code, description: v.description || "",
-					total: v.total, gst_rate: v.gst_rate, tally: x.voucher || "" }) });
+				const r = await call("bank_make_doc", { txn: txn, data: JSON.stringify({ party: v.party, bill_no: v.bill_no || "", bill_date: v.bill_date,
+					project: v.project, cost_center: v.cost_center || "", item_code: v.item_code, description: v.description || "",
+					total: v.total, gst_rate: v.gst_rate, make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
 				d.hide();
-				frappe.show_alert({ message: __("{0} made ({1}) and matched", [r.name, money(r.grand_total)]), indicator: "green" }, 6);
+				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
 				bankRefresh();
 			} catch (e) { d.enable_primary_action(); }
 		},
 	});
-	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:8px">${dt(t.date)} · <b>${money(amt)}</b> paid · ${E(t.description || "")}
-		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? " · paid to <b>" + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
-		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this payment straight to <b>${E(x.accounts.join(", "))}</b>. A bill made here books the same cost again in ERP – make it only if that is what you want.</div>` : ""}`);
-	d.fields_dict.newsup.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New supplier</button>`);
-	d.fields_dict.newsup.$wrapper.find("button").on("click", () => partyDialog("purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("supplier", made); }));
+	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:4px">${dt(t.date)} · <b>${money(amt)}</b> ${inn ? "received" : "paid"} · ${E(t.description || "")}
+		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? (inn ? " · from <b>" : " · paid to <b>") + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
+		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this straight to <b>${E(x.accounts.join(", "))}</b>. An invoice made here books the same amount again in ERP – make it only if that is what you want.</div>` : ""}`);
+	d.fields_dict.newp.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New ${who}</button>`);
+	d.fields_dict.newp.$wrapper.find("button").on("click", () => partyDialog(inn ? "sales" : "purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("party", made); }));
 	d.show();
 	calc();
+	showOpen();
 }
+const bankMakePi = (txn) => bankMakeDoc(txn);
 
 // one line with the details given for a bank entry
 function bdLine(t, unchecked) {
