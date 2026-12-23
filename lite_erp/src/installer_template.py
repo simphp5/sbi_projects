@@ -1401,7 +1401,7 @@ TALLY_LIST_JS = """// SBI: rows that came from Tally. This financial year = gree
 		});
 	}
 	function thisYear(lv) {
-		const add = [[DT, "tally_guid", "is", "set"], [DT, "posting_date", ">=", FY]];
+		const add = [[DT, "tally_guid", "is", "set"], [DT, "posting_date", ">=", FY], [DT, "docstatus", "!=", 2]];
 		Promise.resolve(lv.filter_area.remove ? lv.filter_area.remove("posting_date") : null)
 			.then(() => lv.filter_area.add(add))
 			.then(() => { try { lv.sort_selector.set_value("posting_date", "desc"); } catch (e) { /* ignore */ } lv.refresh(); });
