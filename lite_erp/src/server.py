@@ -1562,6 +1562,80 @@ if act == "bank_list":
                     "score": -60 if abs(g - amt) <= 1 else 10})
         t["cands"] = sorted(scored, key=lambda x: x["score"])[:4]
         t["kind"] = dt_
+    # the same payment / receipt as entered in Tally (a journal entry from the Tally sync on this bank's ledger):
+    # who it was paid to, project, narration - so the invoice can be found or made from it
+    bacc = frappe.db.get_value("Bank Account", ba, "account") or ""
+    open_t = []
+    for t in txns:
+        if not t.st:
+            open_t.append(t)
+    if bacc and open_t and frappe.get_meta("Journal Entry").has_field("tally_guid"):
+        tl_rows = sql("""select je.name, je.posting_date, ifnull(je.tally_voucher, '') voucher, ifnull(je.user_remark, '') rem,
+            ifnull(je.cheque_no, '') chq, a.debit, a.credit from `tabJournal Entry Account` a join `tabJournal Entry` je on je.name = a.parent
+            where je.docstatus=1 and ifnull(je.tally_guid, '') != '' and a.account=%(acc)s
+            and je.posting_date between date_sub(%(f)s, interval 7 day) and date_add(%(t)s, interval 7 day)""",
+            {"acc": bacc, "f": pf["f"], "t": pf["t"]}, as_dict=1)
+        tl_used = {}
+        for t in open_t:
+            amt = frappe.utils.flt(t.deposit) or frappe.utils.flt(t.withdrawal)
+            money_in = frappe.utils.flt(t.deposit) > 0
+            ref = (t.ref or "").strip().lower()
+            best = []
+            for r in tl_rows:
+                if r.name in tl_used:
+                    continue
+                v = frappe.utils.flt(r.debit) if money_in else frappe.utils.flt(r.credit)
+                if abs(v - amt) > 1:
+                    continue
+                days = abs(frappe.utils.date_diff(r.posting_date, t.date))
+                if days > 7:
+                    continue
+                hay = (r.rem + " " + r.chq + " " + r.voucher).lower()
+                utr = 1 if ref and len(ref) >= 6 and ref in hay else 0
+                best.append([0 if utr else 1, days, r])
+            best.sort(key=lambda x: (x[0], x[1]))
+            if not best:
+                continue
+            r = best[0][2]
+            tl_used[r.name] = 1
+            info = {"je": r.name, "voucher": r.voucher, "date": r.posting_date, "narration": (r.rem or "")[:240], "utr": 1 - best[0][0],
+                "party_type": "", "party": "", "pname": "", "gstin": "", "accounts": [], "project": "", "cost_center": ""}
+            for x in sql("""select ifnull(party_type, '') party_type, ifnull(party, '') party, account, ifnull(project, '') project,
+                    ifnull(cost_center, '') cost_center from `tabJournal Entry Account` where parent=%s and account != %s order by idx""",
+                    (r.name, bacc), as_dict=1):
+                if x.party and not info["party"]:
+                    info["party_type"] = x.party_type
+                    info["party"] = x.party
+                elif not x.party and x.account not in info["accounts"]:
+                    info["accounts"].append(x.account)
+                if x.project and not info["project"]:
+                    info["project"] = x.project
+                if x.cost_center and not info["cost_center"]:
+                    info["cost_center"] = x.cost_center
+            if info["party_type"] in ("Supplier", "Customer"):
+                pnf = "supplier_name" if info["party_type"] == "Supplier" else "customer_name"
+                pr = frappe.db.get_value(info["party_type"], info["party"], [pnf] + (["gstin"] if frappe.get_meta(info["party_type"]).has_field("gstin") else []), as_dict=1)
+                if pr:
+                    info["pname"] = pr.get(pnf) or info["party"]
+                    info["gstin"] = pr.get("gstin") or ""
+                # that party's invoices, whatever the amount, when nothing matched by amount
+                idt = "Purchase Invoice" if info["party_type"] == "Supplier" else "Sales Invoice"
+                if idt == t.get("kind") and not t["cands"]:
+                    pfield = "supplier" if idt == "Purchase Invoice" else "customer"
+                    pcol = "supplier_name" if idt == "Purchase Invoice" else "customer_name"
+                    for inv in sql("select name, " + pcol + """ party, posting_date, base_grand_total g, outstanding_amount o, project
+                            from `tab""" + idt + "` inv where docstatus=1 and " + pfield + """=%(p)s and ifnull(is_return, 0)=0 and company=%(bc)s
+                            and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+                            order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s) limit 3""", {"p": info["party"], "bc": bco, "a": amt}, as_dict=1):
+                        t["cands"].append({"doctype": idt, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": frappe.utils.flt(inv.g),
+                            "outstanding": frappe.utils.flt(inv.o), "project": inv.project, "note": "party paid in Tally", "score": 5})
+            elif info["party_type"]:
+                info["pname"] = info["party"]
+            if not info["cost_center"] and info["project"]:
+                info["cost_center"] = frappe.db.get_value("Project", info["project"], "cost_center") or ""
+            if not info["cost_center"]:
+                info["cost_center"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+            t["tally"] = info
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
 

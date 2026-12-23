@@ -5568,6 +5568,7 @@ async function viewBankCheck(accName, show) {
 	const d = await call("bank_list", { bank_account: accName, show: show, from_date: r[0], to_date: r[1] });
 	const c = d.counts || {};
 	const reasons = d.reasons || S.bankReasons || [];
+	if (reasons.length) S.bankReasons = reasons;
 	let h = `<h2 class="t">Bank check — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">For each entry pick the GST invoice it belongs to. If there is no invoice, choose why and write a remark.</div>
 		${periodBar(`<select id="bk-acc">${(S.bankAccounts || []).map((x) => `<option value="${esc(x.name)}" ${x.name === accName ? "selected" : ""}>${esc(accLabel(x))}</option>`).join("")}</select>
@@ -5611,6 +5612,7 @@ async function viewBankCheck(accName, show) {
 			} else {
 				h += `<div class="bt-c"><span class="warn">No ${inn ? "sales" : "purchase"} invoice with this amount.</span></div>`;
 			}
+			if (t.tally) h += tallyLine(t);
 			h += `<div class="bt-f">
 				<input class="bk-inv" data-txn="${esc(t.name)}" placeholder="Other invoice no.">
 				<button class="btn sm" data-act="bk-other" data-txn="${esc(t.name)}">Match</button>
@@ -5859,6 +5861,54 @@ function bankInvoiceStep(t, d, o) {
 	dlg.show();
 }
 
+
+// the same payment / receipt as entered in Tally: who, project, narration, and what to do with it
+function tallyLine(t) {
+	const x = t.tally;
+	const inn = Number(t.deposit || 0) > 0;
+	const isParty = x.party_type === "Supplier" || x.party_type === "Customer";
+	const right = isParty && x.party_type === (inn ? "Customer" : "Supplier");
+	const acc = (x.accounts || []).map((a) => String(a).replace(/ - [A-Z]+$/, "")).join(", ");
+	return `<div class="bt-tl"><div class="tl-t">📒 <b>In Tally</b>${x.utr ? ` <span class="pill green" title="The bank reference is in the Tally entry">same ref</span>` : ""}
+			<a data-act="open" data-dt="Journal Entry" data-name="${esc(x.je)}">${esc(x.voucher || x.je)}</a> · ${dt(x.date)}</div>
+		<div class="tl-b">${isParty ? `${inn ? "Received from" : "Paid to"} <b>${esc(x.pname || x.party)}</b> ${x.gstin ? `<span class="muted">GSTIN ${esc(x.gstin)}</span>` : `<span class="neg">no GSTIN</span>`}`
+			: x.party ? `${esc(x.party_type)}: <b>${esc(x.pname || x.party)}</b>` : `Account: <b>${esc(acc || "—")}</b>`}
+			${isParty && acc ? ` <span class="muted">· ${esc(acc)}</span>` : ""}
+			${x.project ? ` · project <b>${esc(pLabel(findProject(x.project) || { name: x.project }))}</b>` : ""}
+			${x.narration ? `<div class="muted tl-n">“${esc(x.narration)}”</div>` : ""}</div>
+		<div class="tl-a">${right ? `<button class="btn sm pri" data-act="bk-tl" data-txn="${esc(t.name)}">Use Tally details → find / make the ${inn ? "sales" : "purchase"} invoice</button>` : ""}
+			<button class="btn sm" data-act="bk-tl-no" data-txn="${esc(t.name)}">No invoice needed (as in Tally)</button></div></div>`;
+}
+async function bankTallyUse(txn, noInvoice) {
+	const t = (S.bankRows || {})[txn];
+	if (!t || !t.tally) return;
+	const x = t.tally;
+	const inn = Number(t.deposit || 0) > 0;
+	const right = x.party_type === (inn ? "Customer" : "Supplier");
+	if (noInvoice) {
+		const reasons = S.bankReasons || [];
+		const d = await new Promise((res) => {
+			const dl = new frappe.ui.Dialog({ title: __("No invoice for this entry"), fields: [
+				{ fieldtype: "Select", fieldname: "reason", label: __("Why no invoice"), reqd: 1, options: [""].concat(reasons.length ? reasons : ["Advance (invoice to follow)", "Salary / wages", "Bank charges / interest", "Tax / statutory payment", "Transfer between own accounts", "Other"]) },
+				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remark"), reqd: 1,
+					default: "Tally " + (x.voucher || x.je) + ": " + (x.pname || x.party || (x.accounts || []).join(", ")) + (x.narration ? " – " + x.narration : "") }],
+				primary_action_label: __("Save"), primary_action: (v) => { dl.hide(); res(v); } });
+			dl.onhide = () => res(null);
+			dl.show();
+		});
+		if (!d) return;
+		await call("bank_set", { txn: txn, status: "No Invoice", reason: d.reason, remarks: d.remarks });
+		frappe.show_alert({ message: __("Saved — no invoice"), indicator: "green" }, 4);
+		return bankRefresh();
+	}
+	if (!right) return;
+	const who = inn ? "Client" : (x.gstin ? "Vendor with GST" : "Vendor without GST");
+	const d = await call("bank_det_save", { txn: txn, data: JSON.stringify({ who: who, party_doctype: x.party_type, party: x.party, party_name: x.pname || x.party,
+		cost_center: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" }) });
+	Object.assign(t, { ptype: who, pdt: x.party_type, party: x.party, pname: x.pname || x.party, cc: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" });
+	const o = await bankDetOpts();
+	bankInvoiceStep(t, d, o);
+}
 
 // one line with the details given for a bank entry
 function bdLine(t, unchecked) {
@@ -7048,6 +7098,8 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-create") pnCreate(el);
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
+	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
+	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];
 		if (t) bankDetOpts().then((o) => call("bank_party_docs", { txn: t.name, party_doctype: t.pdt || "", party: t.party || "" }).then((d) => bankInvoiceStep(t, d, o)));

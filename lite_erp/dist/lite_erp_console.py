@@ -1588,6 +1588,80 @@ if act == "bank_list":
                     "score": -60 if abs(g - amt) <= 1 else 10})
         t["cands"] = sorted(scored, key=lambda x: x["score"])[:4]
         t["kind"] = dt_
+    # the same payment / receipt as entered in Tally (a journal entry from the Tally sync on this bank's ledger):
+    # who it was paid to, project, narration - so the invoice can be found or made from it
+    bacc = frappe.db.get_value("Bank Account", ba, "account") or ""
+    open_t = []
+    for t in txns:
+        if not t.st:
+            open_t.append(t)
+    if bacc and open_t and frappe.get_meta("Journal Entry").has_field("tally_guid"):
+        tl_rows = sql("""select je.name, je.posting_date, ifnull(je.tally_voucher, '') voucher, ifnull(je.user_remark, '') rem,
+            ifnull(je.cheque_no, '') chq, a.debit, a.credit from `tabJournal Entry Account` a join `tabJournal Entry` je on je.name = a.parent
+            where je.docstatus=1 and ifnull(je.tally_guid, '') != '' and a.account=%(acc)s
+            and je.posting_date between date_sub(%(f)s, interval 7 day) and date_add(%(t)s, interval 7 day)""",
+            {"acc": bacc, "f": pf["f"], "t": pf["t"]}, as_dict=1)
+        tl_used = {}
+        for t in open_t:
+            amt = frappe.utils.flt(t.deposit) or frappe.utils.flt(t.withdrawal)
+            money_in = frappe.utils.flt(t.deposit) > 0
+            ref = (t.ref or "").strip().lower()
+            best = []
+            for r in tl_rows:
+                if r.name in tl_used:
+                    continue
+                v = frappe.utils.flt(r.debit) if money_in else frappe.utils.flt(r.credit)
+                if abs(v - amt) > 1:
+                    continue
+                days = abs(frappe.utils.date_diff(r.posting_date, t.date))
+                if days > 7:
+                    continue
+                hay = (r.rem + " " + r.chq + " " + r.voucher).lower()
+                utr = 1 if ref and len(ref) >= 6 and ref in hay else 0
+                best.append([0 if utr else 1, days, r])
+            best.sort(key=lambda x: (x[0], x[1]))
+            if not best:
+                continue
+            r = best[0][2]
+            tl_used[r.name] = 1
+            info = {"je": r.name, "voucher": r.voucher, "date": r.posting_date, "narration": (r.rem or "")[:240], "utr": 1 - best[0][0],
+                "party_type": "", "party": "", "pname": "", "gstin": "", "accounts": [], "project": "", "cost_center": ""}
+            for x in sql("""select ifnull(party_type, '') party_type, ifnull(party, '') party, account, ifnull(project, '') project,
+                    ifnull(cost_center, '') cost_center from `tabJournal Entry Account` where parent=%s and account != %s order by idx""",
+                    (r.name, bacc), as_dict=1):
+                if x.party and not info["party"]:
+                    info["party_type"] = x.party_type
+                    info["party"] = x.party
+                elif not x.party and x.account not in info["accounts"]:
+                    info["accounts"].append(x.account)
+                if x.project and not info["project"]:
+                    info["project"] = x.project
+                if x.cost_center and not info["cost_center"]:
+                    info["cost_center"] = x.cost_center
+            if info["party_type"] in ("Supplier", "Customer"):
+                pnf = "supplier_name" if info["party_type"] == "Supplier" else "customer_name"
+                pr = frappe.db.get_value(info["party_type"], info["party"], [pnf] + (["gstin"] if frappe.get_meta(info["party_type"]).has_field("gstin") else []), as_dict=1)
+                if pr:
+                    info["pname"] = pr.get(pnf) or info["party"]
+                    info["gstin"] = pr.get("gstin") or ""
+                # that party's invoices, whatever the amount, when nothing matched by amount
+                idt = "Purchase Invoice" if info["party_type"] == "Supplier" else "Sales Invoice"
+                if idt == t.get("kind") and not t["cands"]:
+                    pfield = "supplier" if idt == "Purchase Invoice" else "customer"
+                    pcol = "supplier_name" if idt == "Purchase Invoice" else "customer_name"
+                    for inv in sql("select name, " + pcol + """ party, posting_date, base_grand_total g, outstanding_amount o, project
+                            from `tab""" + idt + "` inv where docstatus=1 and " + pfield + """=%(p)s and ifnull(is_return, 0)=0 and company=%(bc)s
+                            and not exists (select 1 from `tabBank Transaction` x where x.sbi_check_status='Matched' and x.sbi_match_name=inv.name)
+                            order by (outstanding_amount > 0) desc, abs(base_grand_total - %(a)s) limit 3""", {"p": info["party"], "bc": bco, "a": amt}, as_dict=1):
+                        t["cands"].append({"doctype": idt, "name": inv.name, "party": inv.party, "date": inv.posting_date, "amount": frappe.utils.flt(inv.g),
+                            "outstanding": frappe.utils.flt(inv.o), "project": inv.project, "note": "party paid in Tally", "score": 5})
+            elif info["party_type"]:
+                info["pname"] = info["party"]
+            if not info["cost_center"] and info["project"]:
+                info["cost_center"] = frappe.db.get_value("Project", info["project"], "cost_center") or ""
+            if not info["cost_center"]:
+                info["cost_center"] = frappe.db.get_value("Company", bco, "cost_center") or ""
+            t["tally"] = info
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
 
@@ -6081,7 +6155,14 @@ table.fmt th { background: #e8f0fe; }
 .lx.dark .tlbox .tl-agent.ok, .lx.dark .tlbox .tl-k, .lx.dark .tlbox .tl-m { background: rgba(22,163,74,.15); color: #bbf7d0; }
 .lx.dark .tlbox .tl-agent.bad, .lx.dark .tlbox .tl-m.zero { background: rgba(220,38,38,.15); color: #fecaca; }
 .lx.dark .tlbox .tl-m .mv { color: inherit; }
-@container (max-width: 640px) { .tlbox .tl-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tlbox .tl-sum { margin-left: 0; width: 100%; } }'''
+@container (max-width: 640px) { .tlbox .tl-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tlbox .tl-sum { margin-left: 0; width: 100%; } }
+
+/* bank check: the same entry in Tally */
+.bt-tl { margin: 8px 0 4px; padding: 8px 12px; border-radius: 8px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 12.5px; }
+.bt-tl .tl-t { margin-bottom: 3px; }
+.bt-tl .tl-n { margin-top: 2px; font-style: italic; }
+.bt-tl .tl-a { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.lx.dark .bt-tl { background: rgba(59,130,246,.12); border-color: rgba(59,130,246,.35); }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -11653,6 +11734,7 @@ async function viewBankCheck(accName, show) {
 	const d = await call("bank_list", { bank_account: accName, show: show, from_date: r[0], to_date: r[1] });
 	const c = d.counts || {};
 	const reasons = d.reasons || S.bankReasons || [];
+	if (reasons.length) S.bankReasons = reasons;
 	let h = `<h2 class="t">Bank check — ${esc(a.account_name || accName)}</h2>
 		<div class="sub">For each entry pick the GST invoice it belongs to. If there is no invoice, choose why and write a remark.</div>
 		${periodBar(`<select id="bk-acc">${(S.bankAccounts || []).map((x) => `<option value="${esc(x.name)}" ${x.name === accName ? "selected" : ""}>${esc(accLabel(x))}</option>`).join("")}</select>
@@ -11696,6 +11778,7 @@ async function viewBankCheck(accName, show) {
 			} else {
 				h += `<div class="bt-c"><span class="warn">No ${inn ? "sales" : "purchase"} invoice with this amount.</span></div>`;
 			}
+			if (t.tally) h += tallyLine(t);
 			h += `<div class="bt-f">
 				<input class="bk-inv" data-txn="${esc(t.name)}" placeholder="Other invoice no.">
 				<button class="btn sm" data-act="bk-other" data-txn="${esc(t.name)}">Match</button>
@@ -11944,6 +12027,54 @@ function bankInvoiceStep(t, d, o) {
 	dlg.show();
 }
 
+
+// the same payment / receipt as entered in Tally: who, project, narration, and what to do with it
+function tallyLine(t) {
+	const x = t.tally;
+	const inn = Number(t.deposit || 0) > 0;
+	const isParty = x.party_type === "Supplier" || x.party_type === "Customer";
+	const right = isParty && x.party_type === (inn ? "Customer" : "Supplier");
+	const acc = (x.accounts || []).map((a) => String(a).replace(/ - [A-Z]+$/, "")).join(", ");
+	return `<div class="bt-tl"><div class="tl-t">📒 <b>In Tally</b>${x.utr ? ` <span class="pill green" title="The bank reference is in the Tally entry">same ref</span>` : ""}
+			<a data-act="open" data-dt="Journal Entry" data-name="${esc(x.je)}">${esc(x.voucher || x.je)}</a> · ${dt(x.date)}</div>
+		<div class="tl-b">${isParty ? `${inn ? "Received from" : "Paid to"} <b>${esc(x.pname || x.party)}</b> ${x.gstin ? `<span class="muted">GSTIN ${esc(x.gstin)}</span>` : `<span class="neg">no GSTIN</span>`}`
+			: x.party ? `${esc(x.party_type)}: <b>${esc(x.pname || x.party)}</b>` : `Account: <b>${esc(acc || "—")}</b>`}
+			${isParty && acc ? ` <span class="muted">· ${esc(acc)}</span>` : ""}
+			${x.project ? ` · project <b>${esc(pLabel(findProject(x.project) || { name: x.project }))}</b>` : ""}
+			${x.narration ? `<div class="muted tl-n">“${esc(x.narration)}”</div>` : ""}</div>
+		<div class="tl-a">${right ? `<button class="btn sm pri" data-act="bk-tl" data-txn="${esc(t.name)}">Use Tally details → find / make the ${inn ? "sales" : "purchase"} invoice</button>` : ""}
+			<button class="btn sm" data-act="bk-tl-no" data-txn="${esc(t.name)}">No invoice needed (as in Tally)</button></div></div>`;
+}
+async function bankTallyUse(txn, noInvoice) {
+	const t = (S.bankRows || {})[txn];
+	if (!t || !t.tally) return;
+	const x = t.tally;
+	const inn = Number(t.deposit || 0) > 0;
+	const right = x.party_type === (inn ? "Customer" : "Supplier");
+	if (noInvoice) {
+		const reasons = S.bankReasons || [];
+		const d = await new Promise((res) => {
+			const dl = new frappe.ui.Dialog({ title: __("No invoice for this entry"), fields: [
+				{ fieldtype: "Select", fieldname: "reason", label: __("Why no invoice"), reqd: 1, options: [""].concat(reasons.length ? reasons : ["Advance (invoice to follow)", "Salary / wages", "Bank charges / interest", "Tax / statutory payment", "Transfer between own accounts", "Other"]) },
+				{ fieldtype: "Small Text", fieldname: "remarks", label: __("Remark"), reqd: 1,
+					default: "Tally " + (x.voucher || x.je) + ": " + (x.pname || x.party || (x.accounts || []).join(", ")) + (x.narration ? " – " + x.narration : "") }],
+				primary_action_label: __("Save"), primary_action: (v) => { dl.hide(); res(v); } });
+			dl.onhide = () => res(null);
+			dl.show();
+		});
+		if (!d) return;
+		await call("bank_set", { txn: txn, status: "No Invoice", reason: d.reason, remarks: d.remarks });
+		frappe.show_alert({ message: __("Saved — no invoice"), indicator: "green" }, 4);
+		return bankRefresh();
+	}
+	if (!right) return;
+	const who = inn ? "Client" : (x.gstin ? "Vendor with GST" : "Vendor without GST");
+	const d = await call("bank_det_save", { txn: txn, data: JSON.stringify({ who: who, party_doctype: x.party_type, party: x.party, party_name: x.pname || x.party,
+		cost_center: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" }) });
+	Object.assign(t, { ptype: who, pdt: x.party_type, party: x.party, pname: x.pname || x.party, cc: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" });
+	const o = await bankDetOpts();
+	bankInvoiceStep(t, d, o);
+}
 
 // one line with the details given for a bank entry
 function bdLine(t, unchecked) {
@@ -13133,6 +13264,8 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-create") pnCreate(el);
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
+	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
+	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];
 		if (t) bankDetOpts().then((o) => call("bank_party_docs", { txn: t.name, party_doctype: t.pdt || "", party: t.party || "" }).then((d) => bankInvoiceStep(t, d, o)));

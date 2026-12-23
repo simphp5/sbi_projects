@@ -767,3 +767,10 @@ table.fmt th { background: #e8f0fe; }
 .lx.dark .tlbox .tl-agent.bad, .lx.dark .tlbox .tl-m.zero { background: rgba(220,38,38,.15); color: #fecaca; }
 .lx.dark .tlbox .tl-m .mv { color: inherit; }
 @container (max-width: 640px) { .tlbox .tl-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tlbox .tl-sum { margin-left: 0; width: 100%; } }
+
+/* bank check: the same entry in Tally */
+.bt-tl { margin: 8px 0 4px; padding: 8px 12px; border-radius: 8px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 12.5px; }
+.bt-tl .tl-t { margin-bottom: 3px; }
+.bt-tl .tl-n { margin-top: 2px; font-style: italic; }
+.bt-tl .tl-a { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.lx.dark .bt-tl { background: rgba(59,130,246,.12); border-color: rgba(59,130,246,.35); }
