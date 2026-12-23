@@ -118,8 +118,14 @@ class LedgerIndex:
 		self.company = company
 		self.exact, self.loose, self.squashed = {}, {}, {}
 		for dt, field in (("Customer", "customer_name"), ("Supplier", "supplier_name")):
-			for r in frappe.get_all(dt, fields=["name", field, "tally_ledger_name"], limit_page_length=0):
+			alias = frappe.get_meta(dt).has_field("tally_aliases")
+			for r in frappe.get_all(dt, fields=["name", field, "tally_ledger_name"] + (["tally_aliases"] if alias else []),
+					limit_page_length=0):
 				self._add(r.tally_ledger_name, r.get(field), r.name, (dt, r.name))
+				# other names this party has in Tally (copies merged into it): they always win over a guess
+				for other in (r.get("tally_aliases") or "").splitlines():
+					if other.strip():
+						self.exact[other.strip().lower()] = (dt, r.name)
 		for r in frappe.get_all("Account", filters={"company": company, "is_group": 0},
 				fields=["name", "account_name", "tally_ledger_name"], limit_page_length=0):
 			self._add(r.tally_ledger_name, r.account_name, None, ("Account", r.name))
@@ -264,6 +270,9 @@ def _sync_ledger(s, led, chain, groups, group_map, index):
 	target = index.find(name)
 	if target and (party_type is None) == (target[0] == "Account"):
 		doctype, docname = target
+		if _is_alias(doctype, docname, name):
+			# a second Tally ledger for a party whose copies were merged: keep the party's own Tally name
+			return
 		_set_tally_fields(doctype, docname, name, led["guid"])
 		if doctype == "Account" and led.get("hsn"):
 			frappe.db.set_value("Account", docname, "tally_hsn", led["hsn"], update_modified=False)
@@ -348,6 +357,13 @@ def _new_party(s, party_type, name, led):
 		doc.flags.ignore_permissions = True
 		doc.insert()
 	return doc
+
+
+def _is_alias(doctype, docname, ledger):
+	if doctype not in ("Customer", "Supplier") or not frappe.get_meta(doctype).has_field("tally_aliases"):
+		return False
+	names = (frappe.db.get_value(doctype, docname, "tally_aliases") or "").lower().splitlines()
+	return (ledger or "").strip().lower() in [n.strip() for n in names if n.strip()]
 
 
 def _set_tally_fields(doctype, docname, ledger, guid):

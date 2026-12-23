@@ -62,6 +62,13 @@ def _master_fields(after=None):
 	]
 
 
+def _party_alias_field():
+	# a customer / supplier that is spelt differently in Tally (or in more than one Tally company)
+	return [{"fieldname": "tally_aliases", "label": "Other Tally Names", "fieldtype": "Small Text", "no_copy": 1,
+		"insert_after": "tally_guid", "description": "One name per line. Tally ledgers with these names use this record "
+		"(filled when duplicate copies are merged), so the sync does not make a copy again."}]
+
+
 def _custom_fields():
 	je_extra = [
 		{"fieldname": "tally_voucher", "label": "Tally Voucher", "fieldtype": "Data", "read_only": 1,
@@ -94,8 +101,8 @@ def _custom_fields():
 	fields["Account"] = _master_fields("account_type") + [
 		{"fieldname": "tally_hsn", "label": "Tally HSN/SAC", "fieldtype": "Data", "read_only": 1, "no_copy": 1,
 			"insert_after": "tally_ledger_name", "description": "HSN/SAC on the Tally ledger, used for invoice lines."}]
-	fields["Customer"] = _master_fields("customer_group")
-	fields["Supplier"] = _master_fields("supplier_group")
+	fields["Customer"] = _master_fields("customer_group") + _party_alias_field()
+	fields["Supplier"] = _master_fields("supplier_group") + _party_alias_field()
 	fields["Item"] = _master_fields("item_group")
 	for dt, rows in fields.items():
 		for row in rows:
