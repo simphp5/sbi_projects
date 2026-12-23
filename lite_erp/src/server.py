@@ -58,8 +58,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -72,7 +72,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -2231,6 +2231,71 @@ if act == "party_find":
         out["projects"] = keep
     done = True
 
+# suppliers / customers: the list page in Lite ERP (search, add, edit, delete)
+PARTY_USE = {
+    "Supplier": [["Purchase Order", "supplier"], ["Purchase Invoice", "supplier"], ["Purchase Receipt", "supplier"],
+        ["Supplier Quotation", "supplier"], ["Payment Entry", "party"], ["Journal Entry Account", "party"]],
+    "Customer": [["Sales Order", "customer"], ["Sales Invoice", "customer"], ["Delivery Note", "customer"],
+        ["Quotation", "party_name"], ["Payment Entry", "party"], ["Journal Entry Account", "party"], ["Project", "customer"]]}
+if act == "party_list":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    nmf = "customer_name" if PDT == "Customer" else "supplier_name"
+    paf = "customer_primary_address" if PDT == "Customer" else "supplier_primary_address"
+    pm = frappe.get_meta(PDT)
+    qq = (fd.get("q") or "").strip()
+    cond = ["1=1"] if str(fd.get("show_disabled") or "0") in ("1", "true") else ["ifnull(p.disabled, 0)=0"]
+    args = []
+    if qq:
+        cond.append("(p.name like %s or p." + nmf + " like %s" + (" or p.gstin like %s" if pm.has_field("gstin") else "") +
+            (" or p.mobile_no like %s" if pm.has_field("mobile_no") else "") + ")")
+        args = ["%" + qq + "%"] * (2 + (1 if pm.has_field("gstin") else 0) + (1 if pm.has_field("mobile_no") else 0))
+    cols = "p.name, p." + nmf + " pname, ifnull(p.disabled, 0) disabled, p.creation, p.owner" + \
+        (", ifnull(p.gstin, '') gstin" if pm.has_field("gstin") else ", '' gstin") + \
+        (", ifnull(p.mobile_no, '') mobile" if pm.has_field("mobile_no") else ", '' mobile") + \
+        (", ifnull(p.email_id, '') email" if pm.has_field("email_id") else ", '' email") + \
+        (", ifnull(a.city, '') city" if pm.has_field(paf) else ", '' city")
+    joins = (" left join `tabAddress` a on a.name = p." + paf) if pm.has_field(paf) else ""
+    rows = sql("select " + cols + " from `tab" + PDT + "` p" + joins + " where " + " and ".join(cond) +
+        " order by p.modified desc limit 300", tuple(args), as_dict=1)
+    use = PARTY_USE[PDT]
+    names = [r.name for r in rows]
+    counts = {}
+    if names:
+        for u in use[:2]:
+            for c in sql("select " + u[1] + ", count(*) from `tab" + u[0] + "` where docstatus < 2 and " + u[1] + " in %s group by " + u[1], [tuple(names)]):
+                counts[c[0]] = counts.get(c[0], 0) + int(c[1])
+    for r in rows:
+        r["docs"] = counts.get(r.name, 0)
+    out = {"doctype": PDT, "rows": rows, "can_delete": 1 if ok else 0}
+    done = True
+
+if act == "party_delete":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    party = fd.get("party") or ""
+    if not party or not frappe.db.exists(PDT, party):
+        frappe.throw(PDT + " not found.")
+    mode = fd.get("mode") or "delete"
+    used = []
+    for u in PARTY_USE[PDT]:
+        n = frappe.db.count(u[0], {u[1]: party})
+        if n:
+            used.append(str(n) + " " + u[0] + ("" if n == 1 else "s"))
+    if mode == "enable":
+        frappe.db.set_value(PDT, party, "disabled", 0)
+        out = {"enabled": party}
+    elif mode == "disable" or used:
+        if mode != "disable":
+            out = {"used": used, "party": party}
+        else:
+            frappe.db.set_value(PDT, party, "disabled", 1)
+            out = {"disabled": party}
+    else:
+        if not ok and frappe.db.get_value(PDT, party, "owner") != user:
+            frappe.throw("Only the person who added it, the owner or the administrator can delete " + party + ".")
+        frappe.delete_doc(PDT, party, ignore_permissions=True)
+        out = {"deleted": party}
+    done = True
+
 if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     pco = fd.get("company") or company
@@ -2339,6 +2404,22 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PAF = "customer_primary_address" if PDT == "Customer" else "supplier_primary_address"
     if act == "party_update":
         pmeta = frappe.get_meta(PDT)
+        # name shown on bills and GSTIN (the record's ID stays the same)
+        nm_new = (fd.get("party_name") or "").strip()
+        nmc2 = "customer_name" if PDT == "Customer" else "supplier_name"
+        if nm_new and nm_new != (frappe.db.get_value(PDT, party, nmc2) or ""):
+            frappe.db.set_value(PDT, party, nmc2, nm_new)
+        if fd.get("gstin") is not None and gst_fields:
+            old_gin = (frappe.db.get_value(PDT, party, "gstin") or "").upper()
+            if gin != old_gin:
+                if gin:
+                    dup2 = frappe.db.get_value(PDT, {"gstin": gin, "name": ["!=", party]}, "name")
+                    if dup2:
+                        frappe.throw(PDT + " " + dup2 + " already has GSTIN " + gin + ".")
+                upd2 = {"gstin": gin, "gst_category": gcat if gin else "Unregistered"}
+                if gin and pmeta.has_field("pan"):
+                    upd2["pan"] = gin[2:12]
+                frappe.db.set_value(PDT, party, upd2)
         aname = fd.get("address_name") or ""
         line1 = (fd.get("address_line1") or "").strip()
         city = (fd.get("city") or "").strip()
@@ -2357,6 +2438,10 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             ad.address_line1 = line1
             ad.address_line2 = (fd.get("address_line2") or "").strip()
             ad.city = city
+            if fd.get("gstin") is not None and ad.meta.has_field("gstin"):
+                ad.gstin = gin
+                ad.gst_category = gcat if gin else "Unregistered"
+
             ad.pincode = (fd.get("pincode") or "").strip()
             st = (fd.get("state") or "").strip()
             if st:
@@ -2365,6 +2450,10 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
                     ad.gst_state = st
             if not ad.state:
                 ad.state = comp_state
+            if fd.get("gstin") is not None and gin and GST_STATES.get(gin[:2]):
+                ad.state = GST_STATES.get(gin[:2])
+                if ad.meta.has_field("gst_state"):
+                    ad.gst_state = ad.state
             ad.flags.ignore_permissions = True
             if ad.is_new():
                 ad.insert(ignore_permissions=True)
@@ -2477,7 +2566,8 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             pmail = pmail or cv.get("email_id") or ""
             pmob = pmob or cv.get("mobile_no") or cv.get("phone") or ""
     a0 = adr[0] if adr else {}
-    out = {"party": party, "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
+    out = {"party": party, "party_name": frappe.db.get_value(PDT, party, "customer_name" if PDT == "Customer" else "supplier_name") or party,
+        "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
         "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else "",
         "addr": {"name": a0.get("name") or "", "address_line1": a0.get("address_line1") or "", "address_line2": a0.get("address_line2") or "",
             "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},

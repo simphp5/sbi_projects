@@ -84,8 +84,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
 }
@@ -98,7 +98,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
@@ -2257,6 +2257,71 @@ if act == "party_find":
         out["projects"] = keep
     done = True
 
+# suppliers / customers: the list page in Lite ERP (search, add, edit, delete)
+PARTY_USE = {
+    "Supplier": [["Purchase Order", "supplier"], ["Purchase Invoice", "supplier"], ["Purchase Receipt", "supplier"],
+        ["Supplier Quotation", "supplier"], ["Payment Entry", "party"], ["Journal Entry Account", "party"]],
+    "Customer": [["Sales Order", "customer"], ["Sales Invoice", "customer"], ["Delivery Note", "customer"],
+        ["Quotation", "party_name"], ["Payment Entry", "party"], ["Journal Entry Account", "party"], ["Project", "customer"]]}
+if act == "party_list":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    nmf = "customer_name" if PDT == "Customer" else "supplier_name"
+    paf = "customer_primary_address" if PDT == "Customer" else "supplier_primary_address"
+    pm = frappe.get_meta(PDT)
+    qq = (fd.get("q") or "").strip()
+    cond = ["1=1"] if str(fd.get("show_disabled") or "0") in ("1", "true") else ["ifnull(p.disabled, 0)=0"]
+    args = []
+    if qq:
+        cond.append("(p.name like %s or p." + nmf + " like %s" + (" or p.gstin like %s" if pm.has_field("gstin") else "") +
+            (" or p.mobile_no like %s" if pm.has_field("mobile_no") else "") + ")")
+        args = ["%" + qq + "%"] * (2 + (1 if pm.has_field("gstin") else 0) + (1 if pm.has_field("mobile_no") else 0))
+    cols = "p.name, p." + nmf + " pname, ifnull(p.disabled, 0) disabled, p.creation, p.owner" + \
+        (", ifnull(p.gstin, '') gstin" if pm.has_field("gstin") else ", '' gstin") + \
+        (", ifnull(p.mobile_no, '') mobile" if pm.has_field("mobile_no") else ", '' mobile") + \
+        (", ifnull(p.email_id, '') email" if pm.has_field("email_id") else ", '' email") + \
+        (", ifnull(a.city, '') city" if pm.has_field(paf) else ", '' city")
+    joins = (" left join `tabAddress` a on a.name = p." + paf) if pm.has_field(paf) else ""
+    rows = sql("select " + cols + " from `tab" + PDT + "` p" + joins + " where " + " and ".join(cond) +
+        " order by p.modified desc limit 300", tuple(args), as_dict=1)
+    use = PARTY_USE[PDT]
+    names = [r.name for r in rows]
+    counts = {}
+    if names:
+        for u in use[:2]:
+            for c in sql("select " + u[1] + ", count(*) from `tab" + u[0] + "` where docstatus < 2 and " + u[1] + " in %s group by " + u[1], [tuple(names)]):
+                counts[c[0]] = counts.get(c[0], 0) + int(c[1])
+    for r in rows:
+        r["docs"] = counts.get(r.name, 0)
+    out = {"doctype": PDT, "rows": rows, "can_delete": 1 if ok else 0}
+    done = True
+
+if act == "party_delete":
+    PDT = "Supplier" if KIND == "purchase" else "Customer"
+    party = fd.get("party") or ""
+    if not party or not frappe.db.exists(PDT, party):
+        frappe.throw(PDT + " not found.")
+    mode = fd.get("mode") or "delete"
+    used = []
+    for u in PARTY_USE[PDT]:
+        n = frappe.db.count(u[0], {u[1]: party})
+        if n:
+            used.append(str(n) + " " + u[0] + ("" if n == 1 else "s"))
+    if mode == "enable":
+        frappe.db.set_value(PDT, party, "disabled", 0)
+        out = {"enabled": party}
+    elif mode == "disable" or used:
+        if mode != "disable":
+            out = {"used": used, "party": party}
+        else:
+            frappe.db.set_value(PDT, party, "disabled", 1)
+            out = {"disabled": party}
+    else:
+        if not ok and frappe.db.get_value(PDT, party, "owner") != user:
+            frappe.throw("Only the person who added it, the owner or the administrator can delete " + party + ".")
+        frappe.delete_doc(PDT, party, ignore_permissions=True)
+        out = {"deleted": party}
+    done = True
+
 if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PDT = "Supplier" if KIND == "purchase" else "Customer"
     pco = fd.get("company") or company
@@ -2365,6 +2430,22 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
     PAF = "customer_primary_address" if PDT == "Customer" else "supplier_primary_address"
     if act == "party_update":
         pmeta = frappe.get_meta(PDT)
+        # name shown on bills and GSTIN (the record's ID stays the same)
+        nm_new = (fd.get("party_name") or "").strip()
+        nmc2 = "customer_name" if PDT == "Customer" else "supplier_name"
+        if nm_new and nm_new != (frappe.db.get_value(PDT, party, nmc2) or ""):
+            frappe.db.set_value(PDT, party, nmc2, nm_new)
+        if fd.get("gstin") is not None and gst_fields:
+            old_gin = (frappe.db.get_value(PDT, party, "gstin") or "").upper()
+            if gin != old_gin:
+                if gin:
+                    dup2 = frappe.db.get_value(PDT, {"gstin": gin, "name": ["!=", party]}, "name")
+                    if dup2:
+                        frappe.throw(PDT + " " + dup2 + " already has GSTIN " + gin + ".")
+                upd2 = {"gstin": gin, "gst_category": gcat if gin else "Unregistered"}
+                if gin and pmeta.has_field("pan"):
+                    upd2["pan"] = gin[2:12]
+                frappe.db.set_value(PDT, party, upd2)
         aname = fd.get("address_name") or ""
         line1 = (fd.get("address_line1") or "").strip()
         city = (fd.get("city") or "").strip()
@@ -2383,6 +2464,10 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             ad.address_line1 = line1
             ad.address_line2 = (fd.get("address_line2") or "").strip()
             ad.city = city
+            if fd.get("gstin") is not None and ad.meta.has_field("gstin"):
+                ad.gstin = gin
+                ad.gst_category = gcat if gin else "Unregistered"
+
             ad.pincode = (fd.get("pincode") or "").strip()
             st = (fd.get("state") or "").strip()
             if st:
@@ -2391,6 +2476,10 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
                     ad.gst_state = st
             if not ad.state:
                 ad.state = comp_state
+            if fd.get("gstin") is not None and gin and GST_STATES.get(gin[:2]):
+                ad.state = GST_STATES.get(gin[:2])
+                if ad.meta.has_field("gst_state"):
+                    ad.gst_state = ad.state
             ad.flags.ignore_permissions = True
             if ad.is_new():
                 ad.insert(ignore_permissions=True)
@@ -2503,7 +2592,8 @@ if act in ("party_gst", "party_new", "party_gstin", "party_update"):
             pmail = pmail or cv.get("email_id") or ""
             pmob = pmob or cv.get("mobile_no") or cv.get("phone") or ""
     a0 = adr[0] if adr else {}
-    out = {"party": party, "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
+    out = {"party": party, "party_name": frappe.db.get_value(PDT, party, "customer_name" if PDT == "Customer" else "supplier_name") or party,
+        "gstin": pg.get("gstin") or "", "gst_category": pg.get("gst_category") or "", "state": pst,
         "company_state": comp_state, "same_state": same, "template": sugg, "address": (adr[0].address_line1 + ", " + (adr[0].city or "")) if adr else "",
         "addr": {"name": a0.get("name") or "", "address_line1": a0.get("address_line1") or "", "address_line2": a0.get("address_line2") or "",
             "city": a0.get("city") or "", "state": a0.get("state") or "", "pincode": a0.get("pincode") or "", "gstin": a0.get("gstin") or ""},
@@ -6072,7 +6162,7 @@ const MENUS = [
 		["list:Lead", "All leads", ""],
 		["list:Opportunity", "All opportunities", ""],
 		["list:Quotation", "All quotations", ""],
-		["list:Customer", "Customers", ""],
+		["parties:sales", "Customers", "Add, edit or remove customers (GSTIN, address, mobile)"],
 		["report:Lead Details", "Lead report", ""],
 	] },
 	{ id: "sales", label: "Sales", items: [
@@ -6086,6 +6176,7 @@ const MENUS = [
 	] },
 	{ id: "purchase", label: "Purchase", items: [
 		["site-req", "Site requests → RFQ → PO", "Material / equipment asked from sites in SBI Office"],
+		["parties:purchase", "Suppliers", "Add, edit or remove suppliers (GSTIN, address, mobile)"],
 		["list:Request for Quotation", "All RFQs", "Quotation requests sent to suppliers"],
 		["list:Supplier Quotation", "Supplier quotations", "Rates received from suppliers"],
 		["report:Supplier Quotation Comparison", "Compare quotations", "Supplier rates side by side"],
@@ -7292,6 +7383,113 @@ function partyFirst(kind, word, back, withProject, noProject) {
 	inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => pfFind(), 450); });
 	inp.addEventListener("keydown", (e) => { if (e.key === "Enter") pfFind(); });
 }
+// add / edit a supplier or customer in a popup (used by the Suppliers / Customers pages and new PO / SO / invoice)
+async function partyDialog(kind, party, pre, done) {
+	const who = kind === "purchase" ? "supplier" : "customer";
+	let cur = {};
+	if (party) { try { cur = await call("party_gst", { kind: kind, party: party, company: S.company || "" }); } catch (e) { return; } }
+	const a = cur.addr || {};
+	const d = new frappe.ui.Dialog({
+		title: party ? __("Edit {0}: {1}", [who, party]) : __("New {0}", [who]),
+		fields: [
+			{ fieldname: "party_name", fieldtype: "Data", label: "Name (as on the GST certificate / bill)", reqd: 1,
+				default: party ? (cur.party_name || party) : (pre || {}).party_name || "" },
+			{ fieldname: "gstin", fieldtype: "Data", label: "GSTIN (leave empty if not registered)", default: party ? cur.gstin || "" : (pre || {}).gstin || "",
+				description: "15 letters / numbers, e.g. 33AACCD9016E1Z2. The state is taken from its first 2 digits." },
+			{ fieldname: "s1", fieldtype: "Section Break", label: "Billing address" },
+			{ fieldname: "address_line1", fieldtype: "Data", label: "Street (door no., street, area)", default: a.address_line1 || "" },
+			{ fieldname: "address_line2", fieldtype: "Data", label: "Street line 2", default: a.address_line2 || "" },
+			{ fieldname: "c1", fieldtype: "Column Break" },
+			{ fieldname: "city", fieldtype: "Data", label: "City", default: a.city || "" },
+			{ fieldname: "pincode", fieldtype: "Data", label: "PIN code", default: a.pincode || "" },
+			{ fieldname: "s2", fieldtype: "Section Break", label: "Contact" },
+			{ fieldname: "mobile", fieldtype: "Data", label: "Mobile", default: cur.mobile || "" },
+			{ fieldname: "c2", fieldtype: "Column Break" },
+			{ fieldname: "email", fieldtype: "Data", label: "E-mail", options: "Email", default: cur.email || "" },
+		],
+		primary_action_label: party ? __("Save changes") : __("Add {0}", [who]),
+		primary_action: async (v) => {
+			const gin = (v.gstin || "").toUpperCase().replace(/\s/g, "");
+			if (gin && !/^\d{2}[A-Z0-9]{13}$/.test(gin)) { frappe.msgprint(__("GSTIN must have 15 letters / numbers and start with the 2-digit state code.")); return; }
+			if (gin && (!(v.address_line1 || "").trim() || !(v.city || "").trim())) { frappe.msgprint(__("With a GSTIN, give the billing address (street and city) as on the bill.")); return; }
+			if (v.pincode && !/^\d{6}$/.test(v.pincode.trim())) { frappe.msgprint(__("PIN code must be 6 digits.")); return; }
+			const base = { kind: kind, company: S.company || "", gstin: gin, address_line1: v.address_line1 || "", address_line2: v.address_line2 || "",
+				city: v.city || "", pincode: (v.pincode || "").trim(), email: v.email || "", mobile: v.mobile || "" };
+			let r;
+			try {
+				if (party) {
+					r = await call("party_update", Object.assign({ party: party, party_name: v.party_name, address_name: a.name || "" }, base));
+				} else {
+					r = await call("party_new", Object.assign({ party_name: v.party_name }, base));
+					if ((v.email || v.mobile) && r.party) {
+						await call("party_update", { kind: kind, company: S.company || "", party: r.party, email: v.email || "", mobile: v.mobile || "" });
+					}
+				}
+			} catch (e) { return; }
+			d.hide();
+			const nm = (r && r.party) || party || v.party_name;
+			frappe.show_alert({ message: party ? __("{0} saved.", [nm]) : r && r.reused ? __("{0} was already in the list – details added to it.", [nm]) : __("{0} added.", [nm]), indicator: "green" }, 6);
+			if (done) done(nm);
+		},
+	});
+	d.show();
+}
+// Suppliers / Customers page
+async function viewParties(kind) {
+	const who = kind === "purchase" ? "Suppliers" : "Customers", one = kind === "purchase" ? "supplier" : "customer";
+	S.here = () => viewParties(kind);
+	S.current = S.here;
+	setMenu(kind === "purchase" ? "purchase" : "crm");
+	crumbs([[who, null]]);
+	S.ptQ = S.ptQ || {};
+	const qv = S.ptQ[kind] || "", showOff = S.ptOff && S.ptOff[kind];
+	loading();
+	let r;
+	try { r = await call("party_list", { kind: kind, q: qv, show_disabled: showOff ? 1 : 0 }); } catch (e) { showView(`<div class="hint">Could not load the ${one}s.</div>`); return; }
+	const rows = r.rows || [];
+	let h = `<h2 class="t">${who} <span class="muted">${rows.length}${rows.length >= 300 ? "+" : ""}</span></h2>
+		<div class="bar"><input id="pt-q" value="${esc(qv)}" placeholder="Search name, GSTIN or mobile" style="min-width:280px">
+			<button class="btn" data-act="pt-search" data-k="${kind}">Search</button>
+			<label class="muted" style="margin:0 8px"><input type="checkbox" id="pt-off" data-act="pt-off" data-k="${kind}" ${showOff ? "checked" : ""}> show inactive</label>
+			<span style="flex:1"></span><button class="btn pri" data-act="pt-new" data-k="${kind}">+ New ${one}</button></div>
+		<div class="box"><table><thead><tr><th>Name</th><th>GSTIN</th><th>City</th><th>Mobile / e-mail</th><th class="r">Orders / bills</th><th></th></tr></thead><tbody>`;
+	rows.forEach((x) => {
+		h += `<tr${x.disabled ? ` style="opacity:.55"` : ""}><td><b>${esc(x.pname || x.name)}</b>${x.pname && x.pname !== x.name ? `<div class="muted">${esc(x.name)}</div>` : ""}${x.disabled ? ` <span class="pill">inactive</span>` : ""}</td>
+			<td>${x.gstin ? esc(x.gstin) : `<span class="pill orange">no GSTIN</span>`}</td><td>${esc(x.city || "")}</td>
+			<td>${esc(x.mobile || "")}${x.email ? `<div class="muted">${esc(x.email)}</div>` : ""}</td><td class="r">${x.docs || 0}</td>
+			<td style="white-space:nowrap"><button class="btn sm" data-act="pt-edit" data-k="${kind}" data-p="${esc(x.name)}">Edit</button>
+				${x.disabled ? `<button class="btn sm" data-act="pt-on" data-k="${kind}" data-p="${esc(x.name)}">Make active</button>`
+					: `<button class="btn sm" data-act="pt-del" data-k="${kind}" data-p="${esc(x.name)}" data-n="${x.docs || 0}">${x.docs ? "Make inactive" : "Delete"}</button>`}</td></tr>`;
+	});
+	if (!rows.length) h += `<tr><td colspan="6" class="hint">No ${one} found${qv ? " for “" + esc(qv) + "”" : ""}.</td></tr>`;
+	h += `</tbody></table></div>`;
+	showView(h);
+	const box = q("#pt-q");
+	if (box) box.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.ptQ[kind] = box.value.trim(); viewParties(kind); } });
+}
+async function partyRemove(kind, party, n) {
+	const one = kind === "purchase" ? "supplier" : "customer";
+	if (Number(n)) {
+		frappe.confirm(__("{0} is used in {1} order(s) / bill(s), so it cannot be deleted. Make it inactive? It will no longer be offered for new entries; old entries keep it.", [party, n]), async () => {
+			await call("party_delete", { kind: kind, party: party, mode: "disable" });
+			frappe.show_alert({ message: __("{0} made inactive.", [party]), indicator: "orange" }, 5);
+			viewParties(kind);
+		});
+		return;
+	}
+	frappe.confirm(__("Delete {0} {1}? Its address and contact are removed too. This cannot be undone.", [one, party]), async () => {
+		const r = await call("party_delete", { kind: kind, party: party, mode: "delete" });
+		if (r.used && r.used.length) {
+			frappe.confirm(__("{0} is used in: {1}. It cannot be deleted. Make it inactive instead?", [party, r.used.join(", ")]), async () => {
+				await call("party_delete", { kind: kind, party: party, mode: "disable" });
+				viewParties(kind);
+			});
+			return;
+		}
+		frappe.show_alert({ message: __("{0} deleted.", [party]), indicator: "green" }, 5);
+		viewParties(kind);
+	});
+}
 async function pfFind(party) {
 	const P = S.pf;
 	if (!P) return;
@@ -7315,26 +7513,13 @@ async function pfFind(party) {
 	q("#pf-proj").classList.add("hide");
 	q("#pf-res").innerHTML = (rows.length ? `<div class="muted small">Choose one:</div><div class="cards">${rows.map((x) => `<div class="card" data-act="pf-pick" data-n="${esc(x.name)}">
 			<div class="n">${esc(x.pname || x.name)}</div><div class="c">${esc(x.gstin || "no GSTIN")}</div></div>`).join("")}</div>` : `<div class="hint">No ${who} found for “${esc(qv)}”.</div>`) +
-		`<div class="g g3" style="margin-top:8px"><label>New ${who} name<input id="pf-new" value="${isGin ? "" : esc(qv)}" placeholder="Name as on the GST certificate"></label>
-			<label>GSTIN (if registered)<input id="pf-gin" value="${isGin ? esc(gin) : ""}" placeholder="15 letters / numbers"></label>
-			<div></div>
-			<label>Billing address (street)<input id="pf-a1" placeholder="Door no., street, area – as on the bill"></label>
-			<label>City<input id="pf-city" placeholder="e.g. Perambalur"></label>
-			<label>PIN code<input id="pf-pin" inputmode="numeric" maxlength="6" placeholder="6 digits"></label></div>
-			<div class="muted small" style="margin:4px 0">With a GSTIN, the address is needed: GST on the bill is checked against it. If the ${who} is already in the list without a GSTIN, it is used and the GSTIN is added to it.</div>
-			<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}</button></div>`;
+		`<div class="bar"><button class="btn pri" data-act="pf-new">+ Add new ${who}${isGin ? " with GSTIN " + esc(gin) : qv ? " “" + esc(qv) + "”" : ""}</button></div>`;
 }
 async function pfNew() {
 	const P = S.pf;
-	const nm = (val("#pf-new") || "").trim(), gin = (val("#pf-gin") || "").trim().toUpperCase();
-	if (!nm) { frappe.msgprint(__("Type the name.")); return; }
-	const a1 = (val("#pf-a1") || "").trim(), city = (val("#pf-city") || "").trim(), pin = (val("#pf-pin") || "").trim();
-	if (gin && (!a1 || !city)) { frappe.msgprint(__("With a GSTIN, give the billing address (street and city) as on the bill.")); return; }
-	if (pin && !/^\d{6}$/.test(pin)) { frappe.msgprint(__("PIN code must be 6 digits.")); return; }
-	const r = await call("party_new", { kind: P.kind, party_name: nm, gstin: gin, company: S.company, address_line1: a1, city: city, pincode: pin });
-	const made = r.party || r.name || nm;
-	frappe.show_alert({ message: r.reused ? __("{0} was already in the list – GSTIN and address added to it.", [made]) : __("{0} added.", [made]), indicator: "green" }, 6);
-	pfFind(made);
+	const qv = (val("#pf-q") || "").trim(), gin = qv.toUpperCase().replace(/\s/g, "");
+	const isGin = /^\d{2}[A-Z0-9]{13}$/.test(gin);
+	partyDialog(P.kind, null, { party_name: isGin ? "" : qv, gstin: isGin ? gin : "" }, (made) => pfFind(made));
 }
 function pfProjects() {
 	const P = S.pf;
@@ -7435,6 +7620,7 @@ function go(key, menuId) {
 	if (kind === "letter") return pickEmployee(arg.replace("SBI ", ""), (emp) => openLetter(arg, emp));
 	if (kind === "new" && arg === "Lead") return viewLead(null);
 	if (kind === "new") return frameNew(arg, { company: S.company });
+	if (kind === "parties") return viewParties(arg === "sales" ? "sales" : "purchase");
 	if (kind === "list") return frameList(arg, S.company && NO_COMPANY.indexOf(arg) < 0 ? { company: S.company } : {}, arg);
 	if (kind === "report") {
 		crumbs([[arg, null]], openTabLink());
@@ -12703,6 +12889,12 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pf-find") pfFind();
 	else if (a === "pf-pick") pfFind(el.dataset.n);
 	else if (a === "pf-new") pfNew();
+	else if (a === "pt-new") partyDialog(el.dataset.k, null, {}, () => viewParties(el.dataset.k));
+	else if (a === "pt-edit") partyDialog(el.dataset.k, el.dataset.p, {}, () => viewParties(el.dataset.k));
+	else if (a === "pt-del") partyRemove(el.dataset.k, el.dataset.p, el.dataset.n);
+	else if (a === "pt-on") call("party_delete", { kind: el.dataset.k, party: el.dataset.p, mode: "enable" }).then(() => viewParties(el.dataset.k));
+	else if (a === "pt-search") { S.ptQ = S.ptQ || {}; S.ptQ[el.dataset.k] = (val("#pt-q") || "").trim(); viewParties(el.dataset.k); }
+	else if (a === "pt-off") { S.ptOff = S.ptOff || {}; S.ptOff[el.dataset.k] = el.checked; viewParties(el.dataset.k); }
 	else if (a === "pf-go") pfGo();
 	else if (a === "pf-change") { if (S.pf) { S.pf.party = null; q("#pf-res").innerHTML = ""; q("#pf-proj").classList.add("hide"); q("#pf-q").focus(); } }
 	else if (a === "emp-reset-pw") empResetPw(el);
