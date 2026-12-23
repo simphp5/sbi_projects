@@ -5709,6 +5709,17 @@ async function bankDetails(txn) {
 				default: t.inv_needed === "No" ? INV_NO : t.inv_needed === "Yes" ? INV_YES : INV_YES },
 			{ fieldtype: "Select", fieldname: "reason", label: __("Why no invoice"), options: [""].concat(o.reasons), depends_on: `eval:doc.inv=='${INV_NO}'`,
 				default: t.reason || "" },
+			{ fieldtype: "Check", fieldname: "make_doc", default: 1, depends_on: `eval:doc.inv=='${INV_YES}' && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`,
+				label: inn ? __("Make the sales invoice now with these items and match it to this entry") : __("Make the purchase bill now with the supplier's bill no. and match it to this entry") },
+			{ fieldtype: "Data", fieldname: "bill_no", label: inn ? __("Customer's PO / reference (optional)") : __("Supplier's bill no."),
+				depends_on: `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)` },
+			{ fieldtype: "Date", fieldname: "bill_date", label: inn ? __("Invoice date") : __("Bill date"), default: t.date,
+				depends_on: `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)` },
+			{ fieldtype: "Check", fieldname: "make_order", default: 1,
+				depends_on: `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`,
+				label: inn ? __("Also make the sales order (SO) first") : __("Also make the purchase order (PO) first") },
+			Object.assign(docLinesField(amt, inn, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`), { reqd: 0 }),
+			{ fieldtype: "HTML", fieldname: "doc_calc" },
 		],
 		primary_action_label: __("Save and continue"),
 		primary_action: (v) => bankDetSave(dlg, t, o, v),
@@ -5770,6 +5781,7 @@ async function bankDetails(txn) {
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
 	dlg.show();
+	docLinesWatch(dlg, amt, "doc_calc");
 	setTimeout(() => { ready = true; }, 400);
 	hint();
 }
@@ -5791,6 +5803,14 @@ async function bankDetSave(dlg, t, o, v) {
 	}
 	const need = v.inv === INV_NO ? "No" : "Yes";
 	if (need === "No" && !v.reason) return frappe.msgprint(__("Choose why there is no invoice."));
+	const inn0 = Number(t.deposit || 0) > 0;
+	const wantDoc = need === "Yes" && v.make_doc && pdt === (inn0 ? "Customer" : "Supplier");
+	if (wantDoc) {
+		if (!inn0 && !(v.bill_no || "").trim()) return frappe.msgprint(__("Type the supplier's bill no."));
+		if (!v.project) return frappe.msgprint(__("Pick the project / site."));
+		const ln = docLinesOut(v.lines);
+		if (!ln.length || ln.some((r) => !r.item_code)) return frappe.msgprint(__("Pick the item / service on every line."));
+	}
 	const d = await call("bank_det_save", { txn: t.name, data: JSON.stringify({ who: who, party_doctype: pdt, party: party, party_name: pname,
 		cost_center: v.cost_center, project: v.project || "", purpose: v.purpose || "", inv_needed: need, reason: v.reason || "", remarks: v.remarks || "" }) });
 	dlg.hide();
@@ -5798,6 +5818,15 @@ async function bankDetSave(dlg, t, o, v) {
 	if (need === "No") {
 		frappe.show_alert({ message: __("Saved — no invoice ({0})", [v.reason]), indicator: "green" }, 4);
 		return bankRefresh();
+	}
+	if (wantDoc) {
+		try {
+			const r = await call("bank_make_doc", { txn: t.name, data: JSON.stringify({ party: party, bill_no: v.bill_no || "", bill_date: v.bill_date || t.date,
+				project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines), make_order: v.make_order ? 1 : 0,
+				tally: (t.tally || {}).voucher || "" }) });
+			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
+			return bankRefresh();
+		} catch (e) { return bankRefresh(); }
 	}
 	if (pdt === (Number(t.deposit || 0) > 0 ? "Customer" : "Supplier")) return bankMakeDoc(t.name, { party: party, project: v.project || "", cost_center: v.cost_center });
 	bankInvoiceStep(t, d, o);
@@ -5911,6 +5940,42 @@ async function bankTallyUse(txn, noInvoice) {
 	bankInvoiceStep(t, d, o);
 }
 
+// item lines for an order / invoice made from a bank line: item, description, qty, rate before GST, GST %
+const GST_RATES = ["0", "5", "12", "18", "28"];
+function docLinesField(amt, inn, depends) {
+	const f = { fieldtype: "Table", fieldname: "lines", label: inn ? __("Items sold") : __("Items bought"), reqd: 1, in_place_edit: true,
+		data: [{ qty: 1, rate: Math.round(Number(amt || 0) / 1.18 * 100) / 100, gst_rate: "18" }],
+		fields: [
+			{ fieldtype: "Link", fieldname: "item_code", label: __("Item / service"), options: "Item", in_list_view: 1, reqd: 1, columns: 3,
+				get_query: () => ({ filters: { disabled: 0 } }) },
+			{ fieldtype: "Data", fieldname: "description", label: __("Description"), in_list_view: 1, columns: 3 },
+			{ fieldtype: "Float", fieldname: "qty", label: __("Qty"), in_list_view: 1, default: 1, columns: 1 },
+			{ fieldtype: "Currency", fieldname: "rate", label: __("Rate before GST"), in_list_view: 1, reqd: 1, columns: 2 },
+			{ fieldtype: "Select", fieldname: "gst_rate", label: __("GST %"), options: GST_RATES, default: "18", in_list_view: 1, columns: 1 },
+		] };
+	if (depends) f.depends_on = depends;
+	return f;
+}
+function docLinesTotal(rows) {
+	let net = 0, tax = 0;
+	(rows || []).forEach((r) => { const n = Number(r.qty || 0) * Number(r.rate || 0); net += n; tax += n * Number(r.gst_rate || 0) / 100; });
+	return { net: net, tax: tax, total: net + tax };
+}
+function docLinesWatch(dlg, amt, target) {
+	const show = () => {
+		const rows = (dlg.fields_dict.lines && dlg.fields_dict.lines.grid) ? dlg.fields_dict.lines.grid.get_data() : [];
+		const c = docLinesTotal(rows);
+		const diff = c.total - Number(amt || 0);
+		dlg.fields_dict[target].$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Before GST <b>${money(c.net)}</b> + GST <b>${money(c.tax)}</b> = <b>${money(c.total)}</b>
+			· bank ${money(amt)}${Math.abs(diff) > 1 ? ` <span class="text-warning">· difference ${money(diff)} (part payment / advance? It is still matched.)</span>` : ` <span class="text-success">· same as the bank amount</span>`}</div>`);
+	};
+	dlg.$wrapper.on("change input blur", ".grid-body input, .grid-body select", () => setTimeout(show, 50));
+	const iv = setInterval(() => { if (!dlg.$wrapper.is(":visible")) { clearInterval(iv); return; } show(); }, 1200);
+	show();
+}
+const docLinesOut = (rows) => (rows || []).filter((r) => r.item_code || Number(r.rate || 0)).map((r) => ({ item_code: r.item_code || "",
+	description: r.description || "", qty: Number(r.qty || 1), rate: Number(r.rate || 0), gst_rate: r.gst_rate || "0" }));
+
 // make the order (ticked by default) and the invoice for a bank line in a popup, submit them and match the line
 // money out: supplier's bill (purchase invoice) + purchase order; money in: sales invoice + sales order
 async function bankMakeDoc(txn, pre) {
@@ -5930,12 +5995,6 @@ async function bankMakeDoc(txn, pre) {
 	const ccBase = (prj) => {
 		const p = (o.projects || []).find((y) => y.n === prj);
 		return p && p.cc ? (p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "") : "";
-	};
-	const calc = () => {
-		const v = d.get_values(true) || {};
-		const g = Number(v.gst_rate || 0), tot = Number(v.total || 0);
-		const tx = g ? tot - tot / (1 + g / 100) : 0;
-		d.fields_dict.calc.$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Taxable <b>${money(tot - tx)}</b> + GST ${g}% <b>${money(tx)}</b> = <b>${money(tot)}</b></div>`);
 	};
 	const showOpen = async () => {
 		const pty = d.get_value("party");
@@ -5983,16 +6042,8 @@ async function bankMakeDoc(txn, pre) {
 					const base = ccBase(d && d.get_value("project"));
 					return base ? { filters: { company: S.company, is_group: 0, parent_cost_center: base } } : { filters: { company: S.company, is_group: 0 } };
 				} },
-			{ fieldtype: "Column Break" },
-			{ fieldtype: "Link", fieldname: "item_code", label: __("Item / service"), options: "Item", reqd: 1,
-				description: inn ? __("What was sold or billed") : __("Material or service bought (a service / non-stock item goes straight to expenses)"),
-				get_query: () => ({ filters: { disabled: 0 } }) },
-			{ fieldtype: "Data", fieldname: "description", label: __("Description") },
-			{ fieldtype: "Section Break" },
-			{ fieldtype: "Currency", fieldname: "total", label: inn ? __("Invoice total (with GST)") : __("Bill total (with GST)"), reqd: 1, default: amt, onchange: () => calc() },
-			{ fieldtype: "Column Break" },
-			{ fieldtype: "Select", fieldname: "gst_rate", label: __("GST rate"), options: ["0", "5", "12", "18", "28"], default: "18", onchange: () => calc() },
-			{ fieldtype: "Section Break" },
+			{ fieldtype: "Section Break", description: inn ? "" : __("Use a service / non-stock item for services and site expenses: it goes straight to expenses.") },
+			docLinesField(amt, inn),
 			{ fieldtype: "HTML", fieldname: "calc" },
 			{ fieldtype: "Check", fieldname: "make_order", default: 1,
 				label: inn ? __("Also make the sales order (SO) first, and bill the invoice from it") : __("Also make the purchase order (PO) first, and bill this from it") },
@@ -6003,8 +6054,8 @@ async function bankMakeDoc(txn, pre) {
 			setTimeout(() => { try { d.enable_primary_action(); } catch (e) { /* closed */ } }, 4000);
 			try {
 				const r = await call("bank_make_doc", { txn: txn, data: JSON.stringify({ party: v.party, bill_no: v.bill_no || "", bill_date: v.bill_date,
-					project: v.project, cost_center: v.cost_center || "", item_code: v.item_code, description: v.description || "",
-					total: v.total, gst_rate: v.gst_rate, make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
+					project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines),
+					make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
 				d.hide();
 				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
 				bankRefresh();
@@ -6017,7 +6068,7 @@ async function bankMakeDoc(txn, pre) {
 	d.fields_dict.newp.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New ${who}</button>`);
 	d.fields_dict.newp.$wrapper.find("button").on("click", () => partyDialog(inn ? "sales" : "purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("party", made); }));
 	d.show();
-	calc();
+	docLinesWatch(d, amt, "calc");
 	showOpen();
 }
 const bankMakePi = (txn) => bankMakeDoc(txn);

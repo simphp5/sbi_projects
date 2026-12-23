@@ -1679,13 +1679,30 @@ if act in ("bank_make_pi", "bank_make_doc"):
     if bill_no and frappe.db.exists(IDT, {PFLD: party, "bill_no": bill_no, "docstatus": ["<", 2]}):
         frappe.throw("Bill " + bill_no + " of " + party + " is already in ERP: " + frappe.db.get_value(IDT, {PFLD: party, "bill_no": bill_no, "docstatus": ["<", 2]}, "name"))
     ddate = data.get("bill_date") or str(bt.date)
-    item = data.get("item_code") or ""
-    if not item or not frappe.db.exists("Item", item):
-        frappe.throw("Pick the item / service.")
-    total = frappe.utils.flt(data.get("total")) or frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)
-    gst = frappe.utils.cint(data.get("gst_rate"))
-    if gst not in (0, 5, 12, 18, 28):
-        frappe.throw("GST rate must be 0, 5, 12, 18 or 28.")
+    # item lines: item, description, qty, rate before GST, GST % (old callers send one item with the total)
+    lines = []
+    for ln in (data.get("lines") or []):
+        if not (ln.get("item_code") or "").strip() and not frappe.utils.flt(ln.get("rate")):
+            continue
+        lines.append({"item_code": (ln.get("item_code") or "").strip(), "description": (ln.get("description") or "").strip(),
+            "qty": frappe.utils.flt(ln.get("qty")) or 1, "rate": frappe.utils.flt(ln.get("rate")), "gst": frappe.utils.cint(ln.get("gst_rate"))})
+    if not lines and data.get("item_code"):
+        g1 = frappe.utils.cint(data.get("gst_rate"))
+        t1 = frappe.utils.flt(data.get("total")) or frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)
+        lines.append({"item_code": data.get("item_code"), "description": (data.get("description") or "").strip(), "qty": 1,
+            "rate": round(t1 / (1 + g1 / 100.0), 2) if g1 else t1, "gst": g1})
+    if not lines:
+        frappe.throw("Add at least one item line.")
+    gst = 0
+    for ln in lines:
+        if not ln["item_code"] or not frappe.db.exists("Item", ln["item_code"]):
+            frappe.throw("Pick the item / service on every line.")
+        if ln["gst"] not in (0, 5, 12, 18, 28):
+            frappe.throw("GST rate must be 0, 5, 12, 18 or 28.")
+        if ln["rate"] <= 0 or ln["qty"] <= 0:
+            frappe.throw("Line " + ln["item_code"] + ": quantity and rate must be more than 0.")
+        if ln["gst"] > gst:
+            gst = ln["gst"]
     bco = bt.company
     abbr = frappe.db.get_value("Company", bco, "abbr")
     p_gstin = frappe.db.get_value(PDT, party, "gstin") if frappe.get_meta(PDT).has_field("gstin") else ""
@@ -1703,11 +1720,6 @@ if act in ("bank_make_pi", "bank_make_doc"):
             cc = pcc
     if not cc:
         cc = frappe.db.get_value("Company", bco, "cost_center")
-    rate = round(total / (1 + gst / 100.0), 2) if gst else total
-    desc = (data.get("description") or "").strip()
-    itt = ("GST " + str(gst) + "% - " + abbr) if gst else ""
-    if itt and not frappe.db.exists("Item Tax Template", itt):
-        itt = ""
     in_tpl = ("Output GST In-state - " if m_in else "Input GST In-state - ") + abbr
     out_tpl = ("Output GST Out-state - " if m_in else "Input GST Out-state - ") + abbr
     series_o = ""
@@ -1751,17 +1763,21 @@ if act in ("bank_make_pi", "bank_make_doc"):
         d.project = prj
         if d.meta.has_field("cost_center"):
             d.cost_center = cc
-        row = {"item_code": item, "qty": 1, "rate": rate, "cost_center": cc, "project": prj}
-        if desc:
-            row["description"] = desc
-        if itt:
-            row["item_tax_template"] = itt
-        if dtx == ODT:
-            row["delivery_date" if m_in else "schedule_date"] = ddate
-        elif order:
-            row["sales_order" if m_in else "purchase_order"] = order.name
-            row["so_detail" if m_in else "po_detail"] = order.items[0].name
-        d.append("items", row)
+        li = 0
+        for ln in lines:
+            row = {"item_code": ln["item_code"], "qty": ln["qty"], "rate": ln["rate"], "cost_center": cc, "project": prj}
+            if ln["description"]:
+                row["description"] = ln["description"]
+            itt = ("GST " + str(ln["gst"]) + "% - " + abbr) if ln["gst"] else ("Nil-Rated - " + abbr if gst else "")
+            if itt and frappe.db.exists("Item Tax Template", itt):
+                row["item_tax_template"] = itt
+            if dtx == ODT:
+                row["delivery_date" if m_in else "schedule_date"] = ddate
+            elif order:
+                row["sales_order" if m_in else "purchase_order"] = order.name
+                row["so_detail" if m_in else "po_detail"] = order.items[li].name
+            d.append("items", row)
+            li = li + 1
         d.set_missing_values()
         d.set("taxes", [])
         d.taxes_and_charges = ""
@@ -1774,8 +1790,6 @@ if act in ("bank_make_pi", "bank_make_doc"):
                 d.append_taxes_from_master()
         d.flags.ignore_permissions = True
         d.insert()
-        if abs(frappe.utils.flt(d.rounded_total or d.grand_total) - total) > 1:
-            frappe.throw("The " + dtx.lower() + " comes to " + str(d.rounded_total or d.grand_total) + ", not " + str(total) + ". Check the GST rate or the amount.")
         d.submit()
         made[dtx] = d.name
         if dtx == ODT:
@@ -1789,7 +1803,8 @@ if act in ("bank_make_pi", "bank_make_doc"):
         frappe.db.set_value("Bank Transaction", txn, {"sbi_party_type": "Client" if m_in else ("Vendor with GST" if p_gstin else "Vendor without GST"),
             "sbi_party_doctype": PDT, "sbi_party": party, "sbi_party_name": (frappe.db.get_value(PDT, party, PFLD + "_name") or party)[:140],
             "sbi_cost_center": cc, "sbi_project": prj, "sbi_inv_needed": "Yes"})
-    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges}
+    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges,
+        "bank_amount": frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)}
     done = True
 
 # ================================================================== BANK: record the check
