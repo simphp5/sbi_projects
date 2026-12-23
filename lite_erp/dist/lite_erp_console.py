@@ -1681,6 +1681,101 @@ if act == "bank_list":
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
 
+# ================================================================== BANK: make the purchase bill for a payment and match it
+if act == "bank_make_pi":
+    txn = fd.get("txn") or ""
+    if not frappe.db.exists("Bank Transaction", txn):
+        frappe.throw("Bank line not found.")
+    bt = frappe.db.get_value("Bank Transaction", txn, ["withdrawal", "deposit", "company", "date", "sbi_check_status"], as_dict=1)
+    if bt.sbi_check_status:
+        frappe.throw("This bank line is already checked.")
+    if frappe.utils.flt(bt.withdrawal) <= 0:
+        frappe.throw("Only for money paid out.")
+    data = json.loads(fd.get("data") or "{}")
+    sup = (data.get("supplier") or "").strip()
+    if not sup or not frappe.db.exists("Supplier", sup):
+        frappe.throw("Pick the supplier.")
+    bill_no = (data.get("bill_no") or "").strip()
+    if not bill_no:
+        frappe.throw("Type the supplier's bill no.")
+    if frappe.db.exists("Purchase Invoice", {"supplier": sup, "bill_no": bill_no, "docstatus": ["<", 2]}):
+        frappe.throw("Bill " + bill_no + " of " + sup + " is already in ERP: " + frappe.db.get_value("Purchase Invoice", {"supplier": sup, "bill_no": bill_no, "docstatus": ["<", 2]}, "name"))
+    bill_date = data.get("bill_date") or str(bt.date)
+    item = data.get("item_code") or ""
+    if not item or not frappe.db.exists("Item", item):
+        frappe.throw("Pick the item.")
+    total = frappe.utils.flt(data.get("total")) or frappe.utils.flt(bt.withdrawal)
+    gst = frappe.utils.cint(data.get("gst_rate"))
+    if gst not in (0, 5, 12, 18, 28):
+        frappe.throw("GST rate must be 0, 5, 12, 18 or 28.")
+    bco = bt.company
+    abbr = frappe.db.get_value("Company", bco, "abbr")
+    s_gstin = frappe.db.get_value("Supplier", sup, "gstin") if frappe.get_meta("Supplier").has_field("gstin") else ""
+    if gst and not s_gstin:
+        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit) or choose GST 0%.")
+    prj = data.get("project") or ""
+    if prj and not frappe.db.exists("Project", prj):
+        prj = ""
+    cc = data.get("cost_center") or ""
+    if cc and (not frappe.db.exists("Cost Center", cc) or frappe.db.get_value("Cost Center", cc, "is_group")):
+        cc = ""
+    if not cc and prj:
+        pcc = frappe.db.get_value("Project", prj, "cost_center") or ""
+        if pcc and not frappe.db.get_value("Cost Center", pcc, "is_group"):
+            cc = pcc
+    if not cc:
+        cc = frappe.db.get_value("Company", bco, "cost_center")
+    rate = round(total / (1 + gst / 100.0), 2) if gst else total
+    pi = frappe.new_doc("Purchase Invoice")
+    pi.company = bco
+    pi.supplier = sup
+    pi.set_posting_time = 1
+    pi.posting_date = bill_date
+    pi.bill_no = bill_no
+    pi.bill_date = bill_date
+    pi.due_date = bill_date
+    if prj:
+        pi.project = prj
+    pi.cost_center = cc
+    pi.update_stock = 0
+    row = {"item_code": item, "qty": 1, "rate": rate, "cost_center": cc}
+    if prj:
+        row["project"] = prj
+    desc = (data.get("description") or "").strip()
+    if desc:
+        row["description"] = desc
+    if gst:
+        itt = "GST " + str(gst) + "% - " + abbr
+        if frappe.db.exists("Item Tax Template", itt):
+            row["item_tax_template"] = itt
+    pi.append("items", row)
+    pi.set_missing_values()
+    if gst:
+        c_gstin = pi.get("company_gstin") or ""
+        same_state = (s_gstin or "")[:2] == (c_gstin or "33")[:2]
+        tpl = ("Input GST In-state - " if same_state else "Input GST Out-state - ") + abbr
+        if frappe.db.exists("Purchase Taxes and Charges Template", tpl):
+            pi.taxes_and_charges = tpl
+            pi.set("taxes", [])
+            pi.append_taxes_from_master()
+    else:
+        pi.taxes_and_charges = ""
+        pi.set("taxes", [])
+    pi.flags.ignore_permissions = True
+    pi.insert()
+    if abs(frappe.utils.flt(pi.rounded_total or pi.grand_total) - total) > 1:
+        frappe.throw("The bill comes to " + str(pi.rounded_total or pi.grand_total) + ", not " + str(total) + ". Check the GST rate or the amount.")
+    pi.submit()
+    tl = (data.get("tally") or "").strip()
+    frappe.db.set_value("Bank Transaction", txn, {"sbi_check_status": "Matched", "sbi_match_doctype": "Purchase Invoice", "sbi_match_name": pi.name,
+        "sbi_remarks": ("Bill made from bank check" + ((" · Tally " + tl) if tl else ""))[:140], "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now()})
+    if frappe.get_meta("Bank Transaction").has_field("sbi_party_type"):
+        frappe.db.set_value("Bank Transaction", txn, {"sbi_party_type": "Vendor with GST" if s_gstin else "Vendor without GST",
+            "sbi_party_doctype": "Supplier", "sbi_party": sup, "sbi_party_name": (frappe.db.get_value("Supplier", sup, "supplier_name") or sup)[:140],
+            "sbi_cost_center": cc, "sbi_project": prj or None, "sbi_inv_needed": "Yes"})
+    out = {"name": pi.name, "grand_total": pi.grand_total, "taxes": pi.total_taxes_and_charges}
+    done = True
+
 # ================================================================== BANK: record the check
 if act == "bank_set":
     txn = fd.get("txn") or ""
@@ -12058,7 +12153,8 @@ function tallyLine(t) {
 			${isParty && acc ? ` <span class="muted">· ${esc(acc)}</span>` : ""}
 			${x.project ? ` · project <b>${esc(pLabel(findProject(x.project) || { name: x.project }))}</b>` : ""}
 			${x.narration ? `<div class="muted tl-n">“${esc(x.narration)}”</div>` : ""}</div>
-		<div class="tl-a">${right ? `<button class="btn sm pri" data-act="bk-tl" data-txn="${esc(t.name)}">Use Tally details → find / make the ${inn ? "sales" : "purchase"} invoice</button>` : ""}
+		<div class="tl-a">${!inn ? `<button class="btn sm pri" data-act="bk-mkpi" data-txn="${esc(t.name)}">＋ Make purchase bill here &amp; match</button>` : ""}
+			${right ? `<button class="btn sm" data-act="bk-tl" data-txn="${esc(t.name)}">${inn ? "Use Tally details → find / make the sales invoice" : "Find an existing bill / order"}</button>` : ""}
 			<button class="btn sm" data-act="bk-tl-no" data-txn="${esc(t.name)}">No invoice needed (as in Tally)</button></div></div>`;
 }
 async function bankTallyUse(txn, noInvoice) {
@@ -12090,6 +12186,71 @@ async function bankTallyUse(txn, noInvoice) {
 	Object.assign(t, { ptype: who, pdt: x.party_type, party: x.party, pname: x.pname || x.party, cc: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" });
 	const o = await bankDetOpts();
 	bankInvoiceStep(t, d, o);
+}
+
+// make the supplier's bill for a payment in a popup, submit it and match it to the bank line
+async function bankMakePi(txn) {
+	const t = (S.bankRows || {})[txn];
+	if (!t) return;
+	const x = t.tally || {};
+	const amt = Number(t.withdrawal || 0);
+	const sup0 = x.party_type === "Supplier" ? x.party : (t.pdt === "Supplier" ? t.party : "");
+	const E = frappe.utils.escape_html;
+	const expenseInTally = x.je && !x.party && (x.accounts || []).length;
+	let d = null;
+	const calc = () => {
+		const v = d.get_values(true) || {};
+		const g = Number(v.gst_rate || 0), tot = Number(v.total || 0);
+		const tx = g ? tot - tot / (1 + g / 100) : 0;
+		d.fields_dict.calc.$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Taxable <b>${money(tot - tx)}</b> + GST ${g}% <b>${money(tx)}</b> = <b>${money(tot)}</b></div>`);
+	};
+	d = new frappe.ui.Dialog({
+		title: __("Purchase bill for this payment · {0}", [money(amt)]), size: "large",
+		fields: [
+			{ fieldtype: "HTML", fieldname: "head" },
+			{ fieldtype: "Link", fieldname: "supplier", label: __("Supplier"), options: "Supplier", reqd: 1, default: sup0,
+				description: __("Pick the one with GSTIN. Not in the list? Use + New supplier below.") },
+			{ fieldtype: "HTML", fieldname: "newsup" },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Data", fieldname: "bill_no", label: __("Supplier's bill no."), reqd: 1 },
+			{ fieldtype: "Date", fieldname: "bill_date", label: __("Bill date"), reqd: 1, default: t.date },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", default: x.project || t.project || "",
+				get_query: () => ({ filters: { company: S.company, status: "Open" } }) },
+			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", default: x.cost_center || t.cc || "",
+				get_query: () => ({ filters: { company: S.company, is_group: 0 } }) },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Link", fieldname: "item_code", label: __("Item / service"), options: "Item", reqd: 1,
+				description: __("Material or service bought"), get_query: () => ({ filters: { disabled: 0 } }) },
+			{ fieldtype: "Data", fieldname: "description", label: __("Description"), default: "" },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Currency", fieldname: "total", label: __("Bill total (with GST)"), reqd: 1, default: amt, onchange: () => calc() },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Select", fieldname: "gst_rate", label: __("GST rate"), options: ["0", "5", "12", "18", "28"], default: "18", onchange: () => calc() },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "HTML", fieldname: "calc" },
+		],
+		primary_action_label: __("Make bill & match"),
+		primary_action: async (v) => {
+			d.disable_primary_action();
+			setTimeout(() => { try { d.enable_primary_action(); } catch (e) { /* closed */ } }, 4000);
+			try {
+				const r = await call("bank_make_pi", { txn: txn, data: JSON.stringify({ supplier: v.supplier, bill_no: v.bill_no, bill_date: v.bill_date,
+					project: v.project || "", cost_center: v.cost_center || "", item_code: v.item_code, description: v.description || "",
+					total: v.total, gst_rate: v.gst_rate, tally: x.voucher || "" }) });
+				d.hide();
+				frappe.show_alert({ message: __("{0} made ({1}) and matched", [r.name, money(r.grand_total)]), indicator: "green" }, 6);
+				bankRefresh();
+			} catch (e) { d.enable_primary_action(); }
+		},
+	});
+	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:8px">${dt(t.date)} · <b>${money(amt)}</b> paid · ${E(t.description || "")}
+		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? " · paid to <b>" + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
+		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this payment straight to <b>${E(x.accounts.join(", "))}</b>. A bill made here books the same cost again in ERP – make it only if that is what you want.</div>` : ""}`);
+	d.fields_dict.newsup.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New supplier</button>`);
+	d.fields_dict.newsup.$wrapper.find("button").on("click", () => partyDialog("purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("supplier", made); }));
+	d.show();
+	calc();
 }
 
 // one line with the details given for a bank entry
@@ -13281,6 +13442,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
 	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
+	else if (a === "bk-mkpi") bankMakePi(el.dataset.txn);
 	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];

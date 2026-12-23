@@ -5876,7 +5876,8 @@ function tallyLine(t) {
 			${isParty && acc ? ` <span class="muted">· ${esc(acc)}</span>` : ""}
 			${x.project ? ` · project <b>${esc(pLabel(findProject(x.project) || { name: x.project }))}</b>` : ""}
 			${x.narration ? `<div class="muted tl-n">“${esc(x.narration)}”</div>` : ""}</div>
-		<div class="tl-a">${right ? `<button class="btn sm pri" data-act="bk-tl" data-txn="${esc(t.name)}">Use Tally details → find / make the ${inn ? "sales" : "purchase"} invoice</button>` : ""}
+		<div class="tl-a">${!inn ? `<button class="btn sm pri" data-act="bk-mkpi" data-txn="${esc(t.name)}">＋ Make purchase bill here &amp; match</button>` : ""}
+			${right ? `<button class="btn sm" data-act="bk-tl" data-txn="${esc(t.name)}">${inn ? "Use Tally details → find / make the sales invoice" : "Find an existing bill / order"}</button>` : ""}
 			<button class="btn sm" data-act="bk-tl-no" data-txn="${esc(t.name)}">No invoice needed (as in Tally)</button></div></div>`;
 }
 async function bankTallyUse(txn, noInvoice) {
@@ -5908,6 +5909,71 @@ async function bankTallyUse(txn, noInvoice) {
 	Object.assign(t, { ptype: who, pdt: x.party_type, party: x.party, pname: x.pname || x.party, cc: x.cost_center, project: x.project || "", purpose: "Tally " + (x.voucher || x.je), inv_needed: "Yes" });
 	const o = await bankDetOpts();
 	bankInvoiceStep(t, d, o);
+}
+
+// make the supplier's bill for a payment in a popup, submit it and match it to the bank line
+async function bankMakePi(txn) {
+	const t = (S.bankRows || {})[txn];
+	if (!t) return;
+	const x = t.tally || {};
+	const amt = Number(t.withdrawal || 0);
+	const sup0 = x.party_type === "Supplier" ? x.party : (t.pdt === "Supplier" ? t.party : "");
+	const E = frappe.utils.escape_html;
+	const expenseInTally = x.je && !x.party && (x.accounts || []).length;
+	let d = null;
+	const calc = () => {
+		const v = d.get_values(true) || {};
+		const g = Number(v.gst_rate || 0), tot = Number(v.total || 0);
+		const tx = g ? tot - tot / (1 + g / 100) : 0;
+		d.fields_dict.calc.$wrapper.html(`<div class="small" style="margin:-4px 0 8px">Taxable <b>${money(tot - tx)}</b> + GST ${g}% <b>${money(tx)}</b> = <b>${money(tot)}</b></div>`);
+	};
+	d = new frappe.ui.Dialog({
+		title: __("Purchase bill for this payment · {0}", [money(amt)]), size: "large",
+		fields: [
+			{ fieldtype: "HTML", fieldname: "head" },
+			{ fieldtype: "Link", fieldname: "supplier", label: __("Supplier"), options: "Supplier", reqd: 1, default: sup0,
+				description: __("Pick the one with GSTIN. Not in the list? Use + New supplier below.") },
+			{ fieldtype: "HTML", fieldname: "newsup" },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Data", fieldname: "bill_no", label: __("Supplier's bill no."), reqd: 1 },
+			{ fieldtype: "Date", fieldname: "bill_date", label: __("Bill date"), reqd: 1, default: t.date },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Link", fieldname: "project", label: __("Project / site"), options: "Project", default: x.project || t.project || "",
+				get_query: () => ({ filters: { company: S.company, status: "Open" } }) },
+			{ fieldtype: "Link", fieldname: "cost_center", label: __("Cost center"), options: "Cost Center", default: x.cost_center || t.cc || "",
+				get_query: () => ({ filters: { company: S.company, is_group: 0 } }) },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Link", fieldname: "item_code", label: __("Item / service"), options: "Item", reqd: 1,
+				description: __("Material or service bought"), get_query: () => ({ filters: { disabled: 0 } }) },
+			{ fieldtype: "Data", fieldname: "description", label: __("Description"), default: "" },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Currency", fieldname: "total", label: __("Bill total (with GST)"), reqd: 1, default: amt, onchange: () => calc() },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Select", fieldname: "gst_rate", label: __("GST rate"), options: ["0", "5", "12", "18", "28"], default: "18", onchange: () => calc() },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "HTML", fieldname: "calc" },
+		],
+		primary_action_label: __("Make bill & match"),
+		primary_action: async (v) => {
+			d.disable_primary_action();
+			setTimeout(() => { try { d.enable_primary_action(); } catch (e) { /* closed */ } }, 4000);
+			try {
+				const r = await call("bank_make_pi", { txn: txn, data: JSON.stringify({ supplier: v.supplier, bill_no: v.bill_no, bill_date: v.bill_date,
+					project: v.project || "", cost_center: v.cost_center || "", item_code: v.item_code, description: v.description || "",
+					total: v.total, gst_rate: v.gst_rate, tally: x.voucher || "" }) });
+				d.hide();
+				frappe.show_alert({ message: __("{0} made ({1}) and matched", [r.name, money(r.grand_total)]), indicator: "green" }, 6);
+				bankRefresh();
+			} catch (e) { d.enable_primary_action(); }
+		},
+	});
+	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:8px">${dt(t.date)} · <b>${money(amt)}</b> paid · ${E(t.description || "")}
+		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? " · paid to <b>" + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
+		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this payment straight to <b>${E(x.accounts.join(", "))}</b>. A bill made here books the same cost again in ERP – make it only if that is what you want.</div>` : ""}`);
+	d.fields_dict.newsup.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New supplier</button>`);
+	d.fields_dict.newsup.$wrapper.find("button").on("click", () => partyDialog("purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("supplier", made); }));
+	d.show();
+	calc();
 }
 
 // one line with the details given for a bank entry
@@ -7099,6 +7165,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
 	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
+	else if (a === "bk-mkpi") bankMakePi(el.dataset.txn);
 	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
 	else if (a === "bk-inv") {
 		const t = (S.bankRows || {})[el.dataset.txn];

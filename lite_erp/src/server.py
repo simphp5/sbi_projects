@@ -1655,6 +1655,101 @@ if act == "bank_list":
     out = {"rows": txns, "counts": counts, "reasons": BANK_REASONS}
     done = True
 
+# ================================================================== BANK: make the purchase bill for a payment and match it
+if act == "bank_make_pi":
+    txn = fd.get("txn") or ""
+    if not frappe.db.exists("Bank Transaction", txn):
+        frappe.throw("Bank line not found.")
+    bt = frappe.db.get_value("Bank Transaction", txn, ["withdrawal", "deposit", "company", "date", "sbi_check_status"], as_dict=1)
+    if bt.sbi_check_status:
+        frappe.throw("This bank line is already checked.")
+    if frappe.utils.flt(bt.withdrawal) <= 0:
+        frappe.throw("Only for money paid out.")
+    data = json.loads(fd.get("data") or "{}")
+    sup = (data.get("supplier") or "").strip()
+    if not sup or not frappe.db.exists("Supplier", sup):
+        frappe.throw("Pick the supplier.")
+    bill_no = (data.get("bill_no") or "").strip()
+    if not bill_no:
+        frappe.throw("Type the supplier's bill no.")
+    if frappe.db.exists("Purchase Invoice", {"supplier": sup, "bill_no": bill_no, "docstatus": ["<", 2]}):
+        frappe.throw("Bill " + bill_no + " of " + sup + " is already in ERP: " + frappe.db.get_value("Purchase Invoice", {"supplier": sup, "bill_no": bill_no, "docstatus": ["<", 2]}, "name"))
+    bill_date = data.get("bill_date") or str(bt.date)
+    item = data.get("item_code") or ""
+    if not item or not frappe.db.exists("Item", item):
+        frappe.throw("Pick the item.")
+    total = frappe.utils.flt(data.get("total")) or frappe.utils.flt(bt.withdrawal)
+    gst = frappe.utils.cint(data.get("gst_rate"))
+    if gst not in (0, 5, 12, 18, 28):
+        frappe.throw("GST rate must be 0, 5, 12, 18 or 28.")
+    bco = bt.company
+    abbr = frappe.db.get_value("Company", bco, "abbr")
+    s_gstin = frappe.db.get_value("Supplier", sup, "gstin") if frappe.get_meta("Supplier").has_field("gstin") else ""
+    if gst and not s_gstin:
+        frappe.throw("This supplier has no GSTIN, so GST cannot be added. Add the GSTIN (Purchase → Suppliers → Edit) or choose GST 0%.")
+    prj = data.get("project") or ""
+    if prj and not frappe.db.exists("Project", prj):
+        prj = ""
+    cc = data.get("cost_center") or ""
+    if cc and (not frappe.db.exists("Cost Center", cc) or frappe.db.get_value("Cost Center", cc, "is_group")):
+        cc = ""
+    if not cc and prj:
+        pcc = frappe.db.get_value("Project", prj, "cost_center") or ""
+        if pcc and not frappe.db.get_value("Cost Center", pcc, "is_group"):
+            cc = pcc
+    if not cc:
+        cc = frappe.db.get_value("Company", bco, "cost_center")
+    rate = round(total / (1 + gst / 100.0), 2) if gst else total
+    pi = frappe.new_doc("Purchase Invoice")
+    pi.company = bco
+    pi.supplier = sup
+    pi.set_posting_time = 1
+    pi.posting_date = bill_date
+    pi.bill_no = bill_no
+    pi.bill_date = bill_date
+    pi.due_date = bill_date
+    if prj:
+        pi.project = prj
+    pi.cost_center = cc
+    pi.update_stock = 0
+    row = {"item_code": item, "qty": 1, "rate": rate, "cost_center": cc}
+    if prj:
+        row["project"] = prj
+    desc = (data.get("description") or "").strip()
+    if desc:
+        row["description"] = desc
+    if gst:
+        itt = "GST " + str(gst) + "% - " + abbr
+        if frappe.db.exists("Item Tax Template", itt):
+            row["item_tax_template"] = itt
+    pi.append("items", row)
+    pi.set_missing_values()
+    if gst:
+        c_gstin = pi.get("company_gstin") or ""
+        same_state = (s_gstin or "")[:2] == (c_gstin or "33")[:2]
+        tpl = ("Input GST In-state - " if same_state else "Input GST Out-state - ") + abbr
+        if frappe.db.exists("Purchase Taxes and Charges Template", tpl):
+            pi.taxes_and_charges = tpl
+            pi.set("taxes", [])
+            pi.append_taxes_from_master()
+    else:
+        pi.taxes_and_charges = ""
+        pi.set("taxes", [])
+    pi.flags.ignore_permissions = True
+    pi.insert()
+    if abs(frappe.utils.flt(pi.rounded_total or pi.grand_total) - total) > 1:
+        frappe.throw("The bill comes to " + str(pi.rounded_total or pi.grand_total) + ", not " + str(total) + ". Check the GST rate or the amount.")
+    pi.submit()
+    tl = (data.get("tally") or "").strip()
+    frappe.db.set_value("Bank Transaction", txn, {"sbi_check_status": "Matched", "sbi_match_doctype": "Purchase Invoice", "sbi_match_name": pi.name,
+        "sbi_remarks": ("Bill made from bank check" + ((" · Tally " + tl) if tl else ""))[:140], "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now()})
+    if frappe.get_meta("Bank Transaction").has_field("sbi_party_type"):
+        frappe.db.set_value("Bank Transaction", txn, {"sbi_party_type": "Vendor with GST" if s_gstin else "Vendor without GST",
+            "sbi_party_doctype": "Supplier", "sbi_party": sup, "sbi_party_name": (frappe.db.get_value("Supplier", sup, "supplier_name") or sup)[:140],
+            "sbi_cost_center": cc, "sbi_project": prj or None, "sbi_inv_needed": "Yes"})
+    out = {"name": pi.name, "grand_total": pi.grand_total, "taxes": pi.total_taxes_and_charges}
+    done = True
+
 # ================================================================== BANK: record the check
 if act == "bank_set":
     txn = fd.get("txn") or ""
