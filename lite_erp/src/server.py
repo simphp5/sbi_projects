@@ -729,7 +729,8 @@ if act == "home":
             "error": tset.get("last_agent_error") or "", "host": tset.get("agent_host") or "", "now": str(frappe.utils.now_datetime()), "companies": []}
         tl_rows = {}
         for cm in (tset.get("companies") or []):
-            tl_rows[cm.tally_company] = {"tally_company": cm.tally_company, "company": cm.company or "", "enabled": int(cm.enabled or 0),
+            tl_rows[cm.tally_company] = {"tally_company": cm.tally_company, "company": cm.get("erpnext_company") or "", "enabled": int(cm.enabled or 0),
+                "reachable": int(cm.get("reachable") or 0), "co_error": cm.get("last_error") or "", "co_sync": str(cm.get("last_sync_on") or ""),
                 "total": 0, "first": "", "last": "", "kinds": {"purchase": 0, "sales": 0, "payment": 0, "receipt": 0, "journal": 0},
                 "months": {}, "pi_draft": 0, "si_draft": 0, "pi_sub": 0, "si_sub": 0}
         for r in sql("""select ifnull(tally_company, '') tc, company, ifnull(tally_voucher, '') tv, posting_date from `tabJournal Entry`

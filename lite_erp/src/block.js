@@ -3533,7 +3533,7 @@ function tallyBox(t) {
 	(t.companies || []).forEach((c) => {
 		const drafts = (c.pi_draft || 0) + (c.si_draft || 0);
 		h += `<div class="tl-co"><div class="tl-head"><b>${esc(c.tally_company)}</b>${c.company && c.company !== c.tally_company ? ` <span class="muted">→ ${esc(c.company)}</span>` : ""}
-			${c.enabled ? "" : ` <span class="pill red">sync off</span>`}
+			${c.enabled ? "" : ` <span class="pill red">sync off</span>`}${c.co_error ? ` <span class="pill red" title="${esc(c.co_error)}">not read: ${esc(c.co_error.slice(0, 60))}</span>` : ""}
 			<span class="tl-sum">${c.total || 0} entries${c.first ? ` · ${esc(dt(c.first))} to <b>${esc(dt(c.last))}</b>` : ""}</span></div>
 			<div class="tl-kinds">${TL_KINDS.map((x) => `<span class="tl-k"><span class="n">${(c.kinds || {})[x[0]] || 0}</span>${x[1]}</span>`).join("")}
 			${drafts ? `<span class="tl-k warnk click" data-act="tl-drafts" data-c="${esc(c.company)}" data-tc="${esc(c.tally_company)}"><span class="n">${drafts}</span>Drafts to check</span>` : ""}</div>
