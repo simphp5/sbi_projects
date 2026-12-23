@@ -1393,7 +1393,7 @@ TALLY_LIST_JS = """// SBI: mark rows that came from Tally (orange bar + tag). Dr
 			+ "[data-theme=dark] .dt-row.sbi-tally-row .dt-cell{background:rgba(245,158,11,.12) !important}"
 			+ ".dt-row.sbi-tally-row .dt-cell--col-0{box-shadow:inset 4px 0 0 #f59e0b}"
 			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content{color:#b45309;font-weight:700}"
-			+ ".dt-row.sbi-tally-row .dt-cell--col-1 .dt-cell__content::after{content:'T';display:inline-block;margin-left:3px;padding:0 4px;border-radius:6px;background:#f59e0b;color:#fff;font-size:10px;line-height:14px}";
+			+ "";
 		document.head.appendChild(st2);
 	}
 	const known = {};
