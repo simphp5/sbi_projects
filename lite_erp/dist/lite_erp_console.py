@@ -4152,7 +4152,7 @@ if act == "dc_list":
         for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled,
                 """ + ("ifnull(c.sbi_referred_by, '')" if HAS_REFC else "''") + """ referred, ifnull(c.mobile_no, '') mobile, ifnull(c.email_id, '') email
                 from `tabCustomer` c where (c.customer_name like %(q)s or c.name like %(q)s or ifnull(c.gstin, '') like %(q)s or ifnull(c.mobile_no, '') like %(q)s)
-                """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 500", {"q": q}, as_dict=1):
+                """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 1500", {"q": q}, as_dict=1):
             rows.append(r)
         for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin,
                 ifnull(l.disabled, 0) disabled, ifnull(l.sbi_ref_name, '') referred, ifnull(l.mobile_no, '') mobile, ifnull(l.email_id, '') email,
@@ -4175,7 +4175,8 @@ if act == "dc_list":
                 """ + ("ifnull(s.sbi_referred_by, '')" if frappe.get_meta("Supplier").has_field("sbi_referred_by") else "''") + """ referred,
                 ifnull(s.mobile_no, '') mobile, ifnull(s.email_id, '') email
                 from `tabSupplier` s where (s.supplier_name like %(q)s or s.name like %(q)s or ifnull(s.gstin, '') like %(q)s or ifnull(s.mobile_no, '') like %(q)s)
-                """ + ("" if inact else " and ifnull(s.disabled, 0)=0") + cond + " order by s.supplier_name limit 600", {"q": q}, as_dict=1):
+                """ + ("" if inact else " and ifnull(s.disabled, 0)=0") + cond + """
+                order by (ifnull(s.gstin, '') != '' or exists (select 1 from `tabPurchase Order` px where px.supplier = s.name)) desc, s.supplier_name limit 1500""", {"q": q}, as_dict=1):
             rows.append(r)
     # first contact person, counts of documents and files
     names = {}
