@@ -12007,8 +12007,11 @@ async function bankDetails(txn) {
 	const inn = Number(t.deposit || 0) > 0, amt = inn ? t.deposit : t.withdrawal;
 	const whoList = inn ? o.who_in : o.who_out;
 	const others = (S.bankAccounts || []).filter((x) => x.name !== S.bankAcc);
-	const who0 = whoList.indexOf(t.ptype) >= 0 ? t.ptype : "";
-	const name0 = t.pdt === "Lead" ? (t.pname || "") + " [" + t.party + "]" : (t.pname || "");
+	// nothing given yet: start from the same entry in Tally (who was paid / who paid)
+	const tl = (!t.ptype && t.tally && t.tally.party_type === (inn ? "Customer" : "Supplier")) ? t.tally : null;
+	const who0 = whoList.indexOf(t.ptype) >= 0 ? t.ptype : tl ? (inn ? "Client" : (tl.gstin ? "Vendor with GST" : "Vendor without GST")) : "";
+	const name0 = t.pdt === "Lead" ? (t.pname || "") + " [" + t.party + "]" : (t.pname || (tl ? tl.pname || tl.party : ""));
+	if (tl && !t.project && tl.project) t.project = tl.project;
 	const H = {};
 	let dlg = null;
 	dlg = new frappe.ui.Dialog({
