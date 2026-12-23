@@ -1328,5 +1328,80 @@ frappe.ui.form.on("Sales Invoice", {
         hcs.save(ignore_permissions=True)
     log("client script saved: " + HSN_CS)
 
+# Lists: rows that came from Tally get an orange bar and a "Tally" / "Tally · draft" tag;
+# Tally drafts also show the status "Tally draft" (click it to list only those)
+TALLY_LIST_JS = """// SBI: mark rows that came from Tally (orange bar + tag). Drafts from Tally show "Tally draft".
+(function () {
+	const DT = "__DT__";
+	const s = (frappe.listview_settings[DT] = frappe.listview_settings[DT] || {});
+	if (s.__sbi_tally) return;
+	s.__sbi_tally = 1;
+	s.add_fields = (s.add_fields || []).concat(["tally_guid", "docstatus"]);
+	const oldInd = s.get_indicator;
+	s.get_indicator = function (doc) {
+		if (doc.tally_guid && cint(doc.docstatus) === 0) return [__("Tally draft"), "orange", "tally_guid,is,set|docstatus,=,0"];
+		return oldInd ? oldInd.apply(this, arguments) : undefined;
+	};
+	if (!document.getElementById("sbi-tally-css")) {
+		const st = document.createElement("style");
+		st.id = "sbi-tally-css";
+		st.textContent = ".sbi-tally-row{box-shadow:inset 4px 0 0 #f59e0b;background:#fffaf0}"
+			+ "[data-theme=dark] .sbi-tally-row{background:rgba(245,158,11,.10)}"
+			+ ".sbi-tally-tag{flex:none;font-size:11px;font-weight:600;line-height:18px;padding:0 8px;border-radius:9px;background:#e0f2fe;color:#075985;margin-right:8px;white-space:nowrap}"
+			+ ".sbi-tally-tag.draft{background:#fde68a;color:#92400e}";
+		document.head.appendChild(st);
+	}
+	function mark(lv) {
+		if (!lv || !lv.$result) return;
+		const by = {};
+		(lv.data || []).forEach((d) => (by[d.name] = d));
+		lv.$result.find(".list-row-container").each(function () {
+			const cb = this.querySelector(".list-row-checkbox");
+			const d = cb && by[cb.getAttribute("data-name")];
+			const t = !!(d && d.tally_guid);
+			this.classList.toggle("sbi-tally-row", t);
+			let tag = this.querySelector(".sbi-tally-tag");
+			if (!t) { if (tag) tag.remove(); return; }
+			const subj = this.querySelector(".list-subject");
+			if (!tag && subj) {
+				tag = document.createElement("span");
+				tag.className = "sbi-tally-tag";
+				tag.title = "This entry came from Tally";
+				subj.insertBefore(tag, subj.children[1] || null);
+			}
+			if (!tag) return;
+			const draft = cint(d.docstatus) === 0;
+			tag.textContent = draft ? "Tally \u00b7 draft" : "Tally";
+			tag.classList.toggle("draft", draft);
+		});
+	}
+	const oldRefresh = s.refresh;
+	s.refresh = function (lv) {
+		if (oldRefresh) oldRefresh.apply(this, arguments);
+		mark(lv);
+		setTimeout(() => mark(lv), 300);
+	};
+})();
+"""
+for tl_dt in ["Purchase Invoice", "Sales Invoice", "Journal Entry"]:
+    if not frappe.get_meta(tl_dt).has_field("tally_guid"):
+        continue
+    tl_name = "SBI Tally Rows - " + tl_dt
+    if frappe.db.exists("Client Script", tl_name):
+        tcs = frappe.get_doc("Client Script", tl_name)
+    else:
+        tcs = frappe.new_doc("Client Script")
+        tcs.name = tl_name
+        tcs.flags.is_new_doc = True
+    tcs.dt = tl_dt
+    tcs.view = "List"
+    tcs.enabled = 1
+    tcs.script = TALLY_LIST_JS.replace("__DT__", tl_dt)
+    if tcs.flags.is_new_doc:
+        tcs.insert(ignore_permissions=True)
+    else:
+        tcs.save(ignore_permissions=True)
+    log("Tally row marks on list: " + tl_dt)
+
 log("DONE. Reload the browser (Ctrl+Shift+R). Lite ERP: " + ROUTE + "   Staff punch app: " + frappe.utils.get_url(OFFICE_ROUTE))
 
