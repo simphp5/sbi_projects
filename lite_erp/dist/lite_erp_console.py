@@ -51,7 +51,19 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
         if ar not in AREAS:
             AREAS.append(ar)
 if ok:
-    AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
+    AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests", "dc"]
+# Data Centre (clients, vendors, subcontractors, SBI documents): owner + Administrator always (full);
+# others get the level the owner gives them in Data Centre -> Who can see this (view / edit / full)
+DC_LEVELS = {"view": 1, "edit": 2, "full": 3}
+DC_ACCESS = {}
+try:
+    if frappe.get_meta("System Settings").has_field("sbi_dc_access"):
+        DC_ACCESS = json.loads(frappe.db.get_single_value("System Settings", "sbi_dc_access") or "{}") or {}
+except Exception:
+    DC_ACCESS = {}
+DC_LEVEL = 3 if ok else DC_LEVELS.get(DC_ACCESS.get(user) or "", 0)
+if DC_LEVEL and "dc" not in AREAS:
+    AREAS.append("dc")
 # the admin's test employee: seen only by Administrator, never counted for anyone else
 HAS_TESTEMP = frappe.get_meta("Employee").has_field("sbi_test_employee")
 NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (HAS_TESTEMP and user != "Administrator") else ""
@@ -88,6 +100,7 @@ AREA_ACTS = {
     "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
+    "dc": ["dc_list", "dc_get", "dc_save", "dc_company_files", "party_new", "party_gst", "party_update"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
@@ -100,7 +113,9 @@ if not ok and act != "init":
         frappe.throw("Your login cannot use this part of Lite ERP.")
     if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
-        if need not in AREAS:
+        if act in ("party_new", "party_gst", "party_update") and DC_LEVEL >= 2:
+            need = ""
+        if need and need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
 
 company = fd.get("company") or ""
@@ -141,6 +156,7 @@ if act == "init":
     out["logo"] = frappe.db.get_single_value("Navbar Settings", "app_logo") or ""
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
+    out["dc_level"] = DC_LEVEL
     out["hide_amounts"] = 1 if HIDE_AMT else 0
     out["amount_doctypes"] = AMT_DOCTYPES if (HIDE_AMT and PUR_AMT) else []
     out["me"] = ME
@@ -4104,6 +4120,278 @@ if act == "nonms_bill":
         out = {"name": inv.name, "doctype": INV_DT}
     done = True
 
+# ================================================================== DATA CENTRE: clients, vendors, subcontractors, SBI documents
+PARTY_FILE_CATS = ["GST certificate", "PAN", "Agreement / work order", "Quotation", "Customer PO", "Company profile", "Bank details", "Other"]
+COMPANY_FILE_CATS = ["GST certificate", "MSME / Udyam", "PAN / TAN", "Incorporation / partnership", "Bank", "ISO / licences", "Insurance", "Tender / profile", "Other"]
+# clients = customers + leads not yet converted; vendors = suppliers; subcontractors = suppliers ticked "Subcontractor"
+# or given a PO marked Subcontract. Contacts are the standard Contact records linked to the party.
+if act in ("dc_list", "dc_get", "dc_save", "dc_company_files", "dc_access_get", "dc_access_save"):
+    if not DC_LEVEL:
+        frappe.throw("You do not have access to the Data Centre. Ask the owner.")
+    if act in ("dc_access_get", "dc_access_save") and not ok:
+        frappe.throw("Only the owner or Administrator can change who sees the Data Centre.")
+    if act == "dc_save" and DC_LEVEL < 2:
+        frappe.throw("Your Data Centre access is view only.")
+    if act == "dc_company_files" and DC_LEVEL < 3:
+        frappe.throw("Only the owner, or staff given full Data Centre access, can open SBI documents.")
+    HAS_SUBF = frappe.get_meta("Supplier").has_field("sbi_subcontractor")
+    HAS_POSUB = frappe.get_meta("Purchase Order").has_field("sbi_subcontract")
+    HAS_REFC = frappe.get_meta("Customer").has_field("sbi_referred_by")
+    out["level"] = DC_LEVEL
+    out["can_edit"] = 1 if DC_LEVEL >= 2 else 0
+    out["can_company"] = 1 if DC_LEVEL >= 3 else 0
+    out["can_settings"] = 1 if ok else 0
+    out["hide_amounts"] = 1 if HIDE_AMT else 0
+
+if act == "dc_list":
+    kind = fd.get("kind") or "clients"
+    q = "%" + (fd.get("q") or "").strip() + "%"
+    inact = frappe.utils.cint(fd.get("show_inactive"))
+    rows = []
+    if kind == "clients":
+        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled,
+                """ + ("ifnull(c.sbi_referred_by, '')" if HAS_REFC else "''") + """ referred, ifnull(c.mobile_no, '') mobile, ifnull(c.email_id, '') email
+                from `tabCustomer` c where (c.customer_name like %(q)s or c.name like %(q)s or ifnull(c.gstin, '') like %(q)s or ifnull(c.mobile_no, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 500", {"q": q}, as_dict=1):
+            rows.append(r)
+        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin,
+                ifnull(l.disabled, 0) disabled, ifnull(l.sbi_ref_name, '') referred, ifnull(l.mobile_no, '') mobile, ifnull(l.email_id, '') email,
+                l.status lead_status, l.lead_name contact_name
+                from `tabLead` l where ifnull(l.status, '') != 'Converted'
+                and not exists (select 1 from `tabCustomer` c where c.lead_name = l.name)
+                and (l.lead_name like %(q)s or ifnull(l.company_name, '') like %(q)s or l.name like %(q)s or ifnull(l.mobile_no, '') like %(q)s or ifnull(l.email_id, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(l.disabled, 0)=0 and ifnull(l.status, '') != 'Do Not Contact'") + " order by l.modified desc limit 500", {"q": q}, as_dict=1):
+            rows.append(r)
+    else:
+        subq = ""
+        if HAS_SUBF:
+            subq = "ifnull(s.sbi_subcontractor, 0)=1"
+        if HAS_POSUB:
+            subq = (subq + " or " if subq else "") + "exists (select 1 from `tabPurchase Order` po where po.supplier = s.name and po.docstatus < 2 and ifnull(po.sbi_subcontract, 0)=1)"
+        if not subq:
+            subq = "1=0"
+        cond = (" and (" + subq + ")") if kind == "subs" else (" and not (" + subq + ")")
+        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled,
+                """ + ("ifnull(s.sbi_referred_by, '')" if frappe.get_meta("Supplier").has_field("sbi_referred_by") else "''") + """ referred,
+                ifnull(s.mobile_no, '') mobile, ifnull(s.email_id, '') email
+                from `tabSupplier` s where (s.supplier_name like %(q)s or s.name like %(q)s or ifnull(s.gstin, '') like %(q)s or ifnull(s.mobile_no, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(s.disabled, 0)=0") + cond + " order by s.supplier_name limit 600", {"q": q}, as_dict=1):
+            rows.append(r)
+    # first contact person, counts of documents and files
+    names = {}
+    for r in rows:
+        names.setdefault(r.dt, []).append(r.name)
+    cmap = {}
+    for dtn in names:
+        for c in sql("""select dl.link_name, c.name, trim(concat(ifnull(c.first_name, ''), ' ', ifnull(c.last_name, ''))) cname, ifnull(c.designation, '') designation,
+                coalesce(nullif(c.mobile_no, ''), nullif(c.phone, ''), '') mobile, ifnull(c.email_id, '') email, ifnull(c.is_primary_contact, 0) prim
+                from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name in %s order by c.is_primary_contact desc, c.creation""", (dtn, names[dtn]), as_dict=1):
+            cmap.setdefault(dtn + "|" + c.link_name, []).append(c)
+    fmap = {}
+    for dtn in names:
+        for fr in sql("""select attached_to_name, count(*) from `tabFile` where attached_to_doctype=%s and attached_to_name in %s and is_folder=0
+                group by attached_to_name""", (dtn, names[dtn])):
+            fmap[dtn + "|" + fr[0]] = fr[1]
+    qmap = {}
+    omap = {}
+    if kind == "clients":
+        for dtn in names:
+            for qr in sql("""select party_name, count(*) from `tabQuotation` where quotation_to=%s and party_name in %s and docstatus < 2 group by party_name""", (dtn, names[dtn])):
+                qmap[dtn + "|" + qr[0]] = qr[1]
+        if names.get("Customer"):
+            for orr in sql("""select customer, count(*) from `tabSales Order` where customer in %s and docstatus < 2 group by customer""", (names["Customer"],)):
+                omap["Customer|" + orr[0]] = orr[1]
+    elif names.get("Supplier"):
+        for orr in sql("""select supplier, count(*) from `tabPurchase Order` where supplier in %s and docstatus < 2 group by supplier""", (names["Supplier"],)):
+            omap["Supplier|" + orr[0]] = orr[1]
+    for r in rows:
+        k = r.dt + "|" + r.name
+        cs = cmap.get(k) or []
+        r["contacts"] = len(cs)
+        first = cs[0] if cs else None
+        r["contact"] = (first.cname if first else "") or r.get("contact_name") or ""
+        r["designation"] = first.designation if first else ""
+        r["mobile"] = (first.mobile if first and first.mobile else "") or r.mobile
+        r["email"] = (first.email if first and first.email else "") or r.email
+        r["files"] = fmap.get(k) or 0
+        r["quotations"] = qmap.get(k) or 0
+        r["orders"] = omap.get(k) or 0
+    out["rows"] = rows
+    out["kind"] = kind
+    done = True
+
+if act == "dc_get":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if dtn not in ("Customer", "Supplier", "Lead") or not frappe.db.exists(dtn, nm):
+        frappe.throw("Record not found.")
+    d = frappe.get_doc(dtn, nm)
+    rec = {"doctype": dtn, "name": nm, "disabled": frappe.utils.cint(d.get("disabled")), "gstin": d.get("gstin") or "",
+        "remarks": d.get("sbi_dc_remarks") or "", "referred_by": d.get("sbi_referred_by") or d.get("sbi_ref_name") or "",
+        "referred_mobile": d.get("sbi_ref_mobile") or "", "subcontractor": frappe.utils.cint(d.get("sbi_subcontractor"))}
+    if dtn == "Customer":
+        rec["pname"] = d.customer_name
+    elif dtn == "Supplier":
+        rec["pname"] = d.supplier_name
+    else:
+        rec["pname"] = d.company_name or d.lead_name or nm
+        rec["lead_status"] = d.status
+        rec["lead_contact"] = {"name": d.lead_name or "", "mobile": d.mobile_no or "", "email": d.email_id or "", "designation": d.get("job_title") or ""}
+        rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
+        rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
+    rec["contacts"] = sql("""select c.name, ifnull(c.first_name, '') first_name, ifnull(c.last_name, '') last_name, ifnull(c.designation, '') designation,
+        coalesce(nullif(c.mobile_no, ''), nullif(c.phone, ''), '') mobile, ifnull(c.email_id, '') email, ifnull(c.is_primary_contact, 0) is_primary
+        from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+        where dl.link_doctype = %s and dl.link_name = %s order by c.is_primary_contact desc, c.creation""", (dtn, nm), as_dict=1)
+    rec["addresses"] = sql("""select a.name, a.address_title, a.address_line1, ifnull(a.address_line2, '') address_line2, a.city, ifnull(a.state, '') state,
+        ifnull(a.pincode, '') pincode, ifnull(a.gstin, '') gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = %s and dl.link_name = %s and ifnull(a.disabled, 0)=0 order by a.is_primary_address desc""", (dtn, nm), as_dict=1)
+    amt = "base_grand_total" if not HIDE_AMT else "0"
+    if dtn in ("Customer", "Lead"):
+        rec["quotations"] = sql("select name, transaction_date date, " + amt + """ g, status, docstatus, ifnull(project_name, '') project
+            from `tabQuotation` where quotation_to=%s and party_name=%s and docstatus < 2 order by transaction_date desc limit 50""", (dtn, nm), as_dict=1) \
+            if frappe.get_meta("Quotation").has_field("project_name") else \
+            sql("select name, transaction_date date, " + amt + """ g, status, docstatus, '' project
+            from `tabQuotation` where quotation_to=%s and party_name=%s and docstatus < 2 order by transaction_date desc limit 50""", (dtn, nm), as_dict=1)
+    if dtn == "Customer":
+        rec["orders"] = sql("select so.name, so.transaction_date date, ifnull(so.po_no, '') po_no, so.po_date, " + amt.replace("base_grand_total", "so.base_grand_total") + """ g,
+            so.status, so.docstatus, ifnull(so.project, '') project,
+            (select count(*) from `tabFile` f where f.attached_to_doctype='Sales Order' and f.attached_to_name=so.name and f.is_folder=0) files
+            from `tabSales Order` so where so.customer=%s and so.docstatus < 2 order by so.transaction_date desc limit 50""", nm, as_dict=1)
+        rec["invoices"] = sql("select name, posting_date date, " + amt + """ g, status, docstatus, ifnull(project, '') project
+            from `tabSales Invoice` where customer=%s and docstatus < 2 order by posting_date desc limit 30""", nm, as_dict=1)
+    if dtn == "Supplier":
+        rec["orders"] = sql("select po.name, po.transaction_date date, " + amt.replace("base_grand_total", "po.base_grand_total") + """ g, po.status, po.docstatus,
+            ifnull(po.project, '') project, """ + ("ifnull(po.sbi_subcontract, 0)" if HAS_POSUB else "0") + """ subcontract
+            from `tabPurchase Order` po where po.supplier=%s and po.docstatus < 2 order by po.transaction_date desc limit 50""", nm, as_dict=1)
+        rec["invoices"] = sql("select name, posting_date date, ifnull(bill_no, '') bill_no, " + amt + """ g, status, docstatus, ifnull(project, '') project
+            from `tabPurchase Invoice` where supplier=%s and docstatus < 2 order by posting_date desc limit 30""", nm, as_dict=1)
+    rec["files"] = sql("""select name, file_name, file_url, file_size, creation, owner""" + (", ifnull(sbi_doc_category, 'Other') category" if frappe.get_meta("File").has_field("sbi_doc_category") else ", 'Other' category") +
+        (", ifnull(sbi_protected, 0) protected, ifnull(sbi_crypto, '') crypto" if frappe.get_meta("File").has_field("sbi_crypto") else ", 0 protected, '' crypto") + """
+        from `tabFile` where attached_to_doctype=%s and attached_to_name=%s and is_folder=0 order by creation""", (dtn, nm), as_dict=1)
+    for fl in rec["files"]:
+        fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+    out["rec"] = rec
+    out["file_cats"] = PARTY_FILE_CATS
+    done = True
+
+if act == "dc_save":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if dtn not in ("Customer", "Supplier", "Lead") or not frappe.db.exists(dtn, nm):
+        frappe.throw("Record not found.")
+    data = json.loads(fd.get("data") or "{}")
+    vals = {}
+    if "remarks" in data and frappe.get_meta(dtn).has_field("sbi_dc_remarks"):
+        vals["sbi_dc_remarks"] = (data.get("remarks") or "").strip()[:2000]
+    if "referred_by" in data:
+        if dtn == "Lead" and frappe.get_meta("Lead").has_field("sbi_ref_name"):
+            vals["sbi_ref_name"] = (data.get("referred_by") or "").strip()[:140]
+        elif frappe.get_meta(dtn).has_field("sbi_referred_by"):
+            vals["sbi_referred_by"] = (data.get("referred_by") or "").strip()[:140]
+    if "active" in data and frappe.get_meta(dtn).has_field("disabled"):
+        vals["disabled"] = 0 if frappe.utils.cint(data.get("active")) else 1
+    if dtn == "Supplier" and "subcontractor" in data and HAS_SUBF:
+        vals["sbi_subcontractor"] = 1 if frappe.utils.cint(data.get("subcontractor")) else 0
+    if vals:
+        frappe.db.set_value(dtn, nm, vals)
+    # contacts: add / change; a removed row is only unlinked from this party (the Contact itself stays)
+    if "contacts" in data:
+        keep = []
+        prim_set = False
+        for c in data.get("contacts") or []:
+            fn = (c.get("first_name") or "").strip()
+            if not fn:
+                continue
+            mob = (c.get("mobile") or "").strip()
+            em = (c.get("email") or "").strip()
+            if em and ("@" not in em or "." not in em.split("@")[-1]):
+                frappe.throw("Email " + em + " does not look right.")
+            cn = c.get("name") or ""
+            if cn and frappe.db.exists("Contact", cn):
+                cd = frappe.get_doc("Contact", cn)
+            else:
+                cd = frappe.new_doc("Contact")
+                cd.append("links", {"link_doctype": dtn, "link_name": nm})
+            cd.first_name = fn
+            cd.last_name = (c.get("last_name") or "").strip()
+            cd.designation = (c.get("designation") or "").strip()
+            prim = frappe.utils.cint(c.get("is_primary")) and not prim_set
+            if prim:
+                prim_set = True
+            cd.is_primary_contact = 1 if prim else 0
+            cd.set("email_ids", [])
+            if em:
+                cd.append("email_ids", {"email_id": em, "is_primary": 1})
+            cd.set("phone_nos", [])
+            if mob:
+                cd.append("phone_nos", {"phone": mob, "is_primary_mobile_no": 1})
+            cd.flags.ignore_permissions = True
+            if cd.is_new():
+                cd.insert()
+            else:
+                cd.save()
+            keep.append(cd.name)
+        for old in sql("""select c.name from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name = %s""", (dtn, nm)):
+            if old[0] not in keep:
+                frappe.db.sql("delete from `tabDynamic Link` where parent=%s and parenttype='Contact' and link_doctype=%s and link_name=%s", (old[0], dtn, nm))
+        if dtn in ("Customer", "Supplier") and keep:
+            pk = dtn.lower() + "_primary_contact"
+            if frappe.get_meta(dtn).has_field(pk):
+                pc = keep[0]
+                for c in data.get("contacts") or []:
+                    if frappe.utils.cint(c.get("is_primary")) and c.get("name") in keep:
+                        pc = c.get("name")
+                frappe.db.set_value(dtn, nm, pk, pc)
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Edit", "reference_doctype": dtn, "reference_name": nm,
+        "content": "Details changed in Lite ERP Data Centre by " + user}).insert(ignore_permissions=True)
+    out["ok"] = 1
+    done = True
+
+if act == "dc_company_files":
+    cos = []
+    for co in frappe.get_all("Company", fields=["name", "abbr"], order_by="name"):
+        g = sql("""select a.gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+            where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' limit 1""", co.name)
+        files = sql("""select name, file_name, file_url, file_size, creation, owner""" + (", ifnull(sbi_doc_category, 'Other') category" if frappe.get_meta("File").has_field("sbi_doc_category") else ", 'Other' category") +
+            (", ifnull(sbi_protected, 0) protected, ifnull(sbi_crypto, '') crypto" if frappe.get_meta("File").has_field("sbi_crypto") else ", 0 protected, '' crypto") + """
+            from `tabFile` where attached_to_doctype='Company' and attached_to_name=%s and is_folder=0 order by creation""", co.name, as_dict=1)
+        for fl in files:
+            fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+        cos.append({"name": co.name, "abbr": co.abbr, "gstin": g[0][0] if g else "", "files": files})
+    out["companies"] = cos
+    out["file_cats"] = COMPANY_FILE_CATS
+    done = True
+
+if act == "dc_access_get":
+    users = sql("""select u.name, u.full_name, ifnull(e.name, '') employee, ifnull(e.designation, '') designation
+        from `tabUser` u left join `tabEmployee` e on e.user_id = u.name and e.status = 'Active'
+        where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest')
+        order by u.full_name""", as_dict=1)
+    owners = []
+    for r in sql("select parent from `tabHas Role` where role='Business Owner' and parenttype='User'"):
+        owners.append(r[0])
+    for u in users:
+        u["level"] = "owner" if u.name in owners else (DC_ACCESS.get(u.name) or "")
+    out["users"] = users
+    done = True
+
+if act == "dc_access_save":
+    if not frappe.get_meta("System Settings").has_field("sbi_dc_access"):
+        frappe.throw("Run the Lite ERP installer first (the access field is missing).")
+    data = json.loads(fd.get("data") or "{}")
+    keep = {}
+    for k in data:
+        lv = data.get(k) or ""
+        if lv in ("view", "edit", "full") and frappe.db.exists("User", k):
+            keep[k] = lv
+    frappe.db.set_value("System Settings", "System Settings", "sbi_dc_access", json.dumps(keep))
+    out["ok"] = 1
+    out["count"] = len(keep)
+    done = True
+
 # ================================================================== files attached to a document (customer PO, quotation, drawings, other)
 FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"]
 if act in ("doc_files", "doc_file_cat", "doc_file_del"):
@@ -4112,9 +4400,19 @@ if act in ("doc_files", "doc_file_cat", "doc_file_del"):
     if not fdt or not fnm or not frappe.db.exists(fdt, fnm):
         frappe.throw("Open a saved document first.")
     fdoc = frappe.get_doc(fdt, fnm)
-    if not fdoc.has_permission("read"):
+    dc_rec = fdt in ("Customer", "Supplier", "Lead", "Company")
+    dc_need = 3 if fdt == "Company" else 1
+    if fdt == "Company" and DC_LEVEL < 3:
+        frappe.throw("Only the owner, or staff given full Data Centre access, can open SBI documents.")
+    if not (dc_rec and DC_LEVEL >= dc_need) and not fdoc.has_permission("read"):
         frappe.throw("You cannot open " + fnm + ".")
     can_edit = fdoc.has_permission("write") or fdoc.has_permission("submit")
+    if dc_rec:
+        can_edit = DC_LEVEL >= (3 if fdt == "Company" else 2)
+    if fdt == "Company":
+        FILE_CATS = COMPANY_FILE_CATS
+    elif dc_rec:
+        FILE_CATS = PARTY_FILE_CATS
     has_cat = frappe.get_meta("File").has_field("sbi_doc_category")
     if act in ("doc_file_cat", "doc_file_del"):
         if not can_edit:
@@ -6374,7 +6672,19 @@ table.fmt th { background: #e8f0fe; }
 .bt-tl .tl-t { margin-bottom: 3px; }
 .bt-tl .tl-n { margin-top: 2px; font-style: italic; }
 .bt-tl .tl-a { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.lx.dark .bt-tl { background: rgba(59,130,246,.12); border-color: rgba(59,130,246,.35); }'''
+.lx.dark .bt-tl { background: rgba(59,130,246,.12); border-color: rgba(59,130,246,.35); }
+
+/* Data Centre */
+.dcl .dc-row { cursor: pointer; }
+.dcl .dc-row:hover td { background: var(--subtle-fg, #f8fafc); }
+.dc-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 10px; }
+.dc-head .t { margin-bottom: 4px; }
+.dc-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; }
+.dc-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@container (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
+table.kv td:first-child { color: var(--text-muted); width: 120px; white-space: nowrap; vertical-align: top; }
+.pill.blue { background: #dbeafe; color: #1e40af; }'''
 
 BLOCK_JS = r'''// SBI Lite ERP - single page: fixed top menu, drill-down screens, ERPNext forms open inside the page.
 // root_element is the block's shadow root (given by Frappe).
@@ -6443,6 +6753,7 @@ async function waitFor(fn, ms) {
 
 // ------------------------------------------------------------------ icons (simple stroke icons)
 const ICON_PATHS = {
+	book: "M4 4h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4zM8 4v16M11 9h5M11 13h5",
 	home: "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
 	folder: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
 	receipt: "M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4",
@@ -6468,7 +6779,7 @@ const ICON_PATHS = {
 	crm: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
 };
 const ICON = (n, cls) => `<svg class="ic ${cls || ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[n] || ICON_PATHS.info}"/></svg>`;
-const MENU_ICON = { me: "user", crm: "crm", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent" };
+const MENU_ICON = { me: "user", crm: "crm", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent", dc: "book" };
 
 // ------------------------------------------------------------------ small charts (plain SVG, no library)
 function barChart(rows, keys, colors, names) {
@@ -6583,6 +6894,13 @@ const MENUS = [
 	{ id: "site", label: "Site Summary", items: [
 		["sites", "All sites", "Billed, received, spent, margin"],
 		["cash-position", "Cash with each site", ""],
+	] },
+	{ id: "dc", label: "Data Centre", items: [
+		["dc:clients", "Clients & leads", "Contact persons, quotations given, customer POs, files"],
+		["dc:vendors", "Vendors", "Suppliers: contact persons, POs, bills, files"],
+		["dc:subs", "Subcontractors", "Contact persons, work orders, bills, files"],
+		["dc:sbi", "SBI documents", "GSTIN, MSME / Udyam, PAN … can be locked with a password"],
+		["dc:access", "Who can see this", "Owner only: choose staff and their level"],
 	] },
 	{ id: "hr", label: "HR", items: [
 		["hr-dash", "HR dashboard", "Today's attendance; tap a person for the month"],
@@ -7494,9 +7812,9 @@ function fileOpen(f) {
 	dlg.show();
 }
 // the "add files" block: one picker per kind, and an optional password lock
-function filePickHtml(px, compact) {
+function filePickHtml(px, compact, cats) {
 	return `<div class="fpick ${compact ? "compact" : ""}" data-px="${px}">
-		<div class="fgrid">${FILE_CATS.map((c) => `<label class="fcat"><span>${esc(c)}${c === "Other" ? " files" : c === "Drawing" ? "s" : ""}</span>
+		<div class="fgrid">${(cats || FILE_CATS).map((c) => `<label class="fcat"><span>${esc(c)}${c === "Other" ? " files" : c === "Drawing" ? "s" : ""}</span>
 			<input type="file" multiple class="fp-in" data-cat="${esc(c)}"></label>`).join("")}</div>
 		<label class="fl-lock"><input type="checkbox" class="fp-lock"> 🔒 Lock these files with a password</label>
 		<div class="fp-pw hide"><input type="password" class="fp-p1" placeholder="Password (at least 6 characters)" autocomplete="new-password">
@@ -7518,9 +7836,11 @@ function filePickRead(root) {
 	if (big) return { error: __("{0} is bigger than 25 MB.", [big.file.name]) };
 	return { picks: picks, pw: pw };
 }
-function fileListHtml(files, canEdit) {
+function fileListHtml(files, canEdit, cats) {
 	if (!files.length) return `<div class="text-muted">${__("No documents yet.")}</div>`;
-	const groups = FILE_CATS.map((c) => [c, files.filter((f) => (f.category || "Other") === c)]).filter((g) => g[1].length);
+	cats = (cats || FILE_CATS).slice();
+	files.forEach((f) => { if (cats.indexOf(f.category || "Other") < 0) cats.push(f.category || "Other"); });
+	const groups = cats.map((c) => [c, files.filter((f) => (f.category || "Other") === c)]).filter((g) => g[1].length);
 	return groups.map((g) => `<div class="fgrp"><div class="fgh">${esc(g[0])} <span class="text-muted">(${g[1].length})</span></div>
 		${g[1].map((f) => {
 			let c = {};
@@ -7528,7 +7848,7 @@ function fileListHtml(files, canEdit) {
 			const nm = Number(f.protected) ? (c.name || f.file_name.replace(/\.locked$/, "")) : f.file_name;
 			return `<div class="frow"><a data-dx="open" data-f="${esc(f.name)}">${Number(f.protected) ? "🔒 " : "📄 "}${esc(nm)}</a>
 				<span class="text-muted small">${fileSize(Number(f.protected) ? c.size : f.file_size)} · ${esc(f.by || "")} · ${esc(frappe.datetime.str_to_user(String(f.creation).slice(0, 10)))}</span>
-				${canEdit ? `<select data-dx="cat" data-f="${esc(f.name)}" class="fcatsel">${FILE_CATS.map((x) => `<option ${x === (f.category || "Other") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+				${canEdit ? `<select data-dx="cat" data-f="${esc(f.name)}" class="fcatsel">${cats.map((x) => `<option ${x === (f.category || "Other") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
 				<a class="text-danger" data-dx="del" data-f="${esc(f.name)}" title="${__("Remove")}">✕</a>` : ""}</div>`;
 		}).join("")}</div>`).join("");
 }
@@ -7537,7 +7857,7 @@ async function filesDialog(dt, dn, after) {
 	const dlg = new frappe.ui.Dialog({ title: __("📎 Documents · {0} {1}", [__(dt), dn]), size: "large", fields: [
 		{ fieldname: "list", fieldtype: "HTML" },
 		{ fieldtype: "Section Break", label: __("Add files"), hidden: d.can_edit ? 0 : 1 },
-		{ fieldname: "add", fieldtype: "HTML", options: `<style>${FILE_CSS}</style>${filePickHtml("dl")}` },
+		{ fieldname: "add", fieldtype: "HTML", options: `<style>${FILE_CSS}</style>${filePickHtml("dl", false, d.categories)}` },
 	], primary_action_label: __("Upload"), primary_action: async () => {
 		const box = dlg.$wrapper[0].querySelector(".fpick");
 		const rd = filePickRead(box);
@@ -7556,7 +7876,7 @@ async function filesDialog(dt, dn, after) {
 	} });
 	const refresh = async () => {
 		d = await call("doc_files", { doctype: dt, name: dn });
-		dlg.fields_dict.list.$wrapper.html(`<style>${FILE_CSS}</style>${d.po_no ? `<div class="fpo">${__("Customer PO")}: <b>${esc(d.po_no)}</b>${d.po_date ? " · " + esc(frappe.datetime.str_to_user(d.po_date)) : ""}</div>` : ""}${fileListHtml(d.files || [], d.can_edit)}`);
+		dlg.fields_dict.list.$wrapper.html(`<style>${FILE_CSS}</style>${d.po_no ? `<div class="fpo">${__("Customer PO")}: <b>${esc(d.po_no)}</b>${d.po_date ? " · " + esc(frappe.datetime.str_to_user(d.po_date)) : ""}</div>` : ""}${fileListHtml(d.files || [], d.can_edit, d.categories)}`);
 		if (after) after(d);
 	};
 	if (!d.can_edit) dlg.get_primary_btn().addClass("hide");
@@ -7815,6 +8135,206 @@ async function partyDialog(kind, party, pre, done) {
 	d.show();
 }
 // Suppliers / Customers page
+// ------------------------------------------------------------------ DATA CENTRE
+// one place for client, vendor and subcontractor details (contact persons, quotations given, customer POs, POs, bills, files)
+// and SBI's own documents. Owner + Administrator always; others at the level the owner gives (view / edit / full).
+const DC_KINDS = { clients: ["Clients & leads", "client"], vendors: ["Vendors", "vendor"], subs: ["Subcontractors", "subcontractor"] };
+async function viewDc(kind) {
+	const K = DC_KINDS[kind] || DC_KINDS.clients;
+	S.dcKind = kind;
+	S.here = () => viewDc(kind);
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], [K[0], null]]);
+	S.dcQ = S.dcQ || {};
+	const qv = S.dcQ[kind] || "", off = S.dcOff && S.dcOff[kind];
+	if (!S.dcKeep) loading();
+	S.dcKeep = false;
+	let r;
+	try { r = await call("dc_list", { kind: kind, q: qv, show_inactive: off ? 1 : 0 }); } catch (e) { showView(`<div class="hint">Could not open the Data Centre.</div>`); return; }
+	S.dcCan = r;
+	const rows = r.rows || [];
+	const nCust = rows.filter((x) => x.dt === "Customer").length, nLead = rows.filter((x) => x.dt === "Lead").length;
+	let h = `<h2 class="t">${esc(K[0])} <span class="muted">${rows.length}${kind === "clients" ? ` · ${nCust} customers, ${nLead} leads` : ""}</span></h2>
+		<div class="sub">${kind === "clients" ? "Customers (they gave SBI a PO / work) and leads (enquiries not yet converted). Click a name to see contact persons, quotations SBI gave, customer POs and files."
+			: kind === "subs" ? "Suppliers marked Subcontractor, or given a purchase order marked Subcontract. Click a name for contact persons, work orders, bills and files."
+			: "Suppliers SBI buys from. Click a name for contact persons, purchase orders, bills and files."}</div>
+		<div class="bar"><input id="dc-q" value="${esc(qv)}" placeholder="Search name, GSTIN, mobile or e-mail" style="min-width:300px">
+			<button class="btn" data-act="dc-search" data-k="${kind}">Search</button>
+			<label class="muted" style="margin:0 8px"><input type="checkbox" data-act="dc-off" data-k="${kind}" ${off ? "checked" : ""}> show inactive</label>
+			<span style="flex:1"></span>
+			${r.can_edit ? (kind === "clients" ? `<button class="btn" data-act="dc-new-lead">+ New lead</button> <button class="btn pri" data-act="dc-new" data-k="${kind}">+ New customer</button>`
+				: `<button class="btn pri" data-act="dc-new" data-k="${kind}">+ New ${esc(K[1])}</button>`) : ""}</div>
+		<div class="box dcl"><table><thead><tr><th>Name</th><th>Contact person</th><th>Mobile / e-mail</th><th>Referred by</th>
+			<th class="r">${kind === "clients" ? "Quotations · POs" : "Orders"}</th><th class="r">Files</th></tr></thead><tbody>`;
+	rows.forEach((x) => {
+		h += `<tr class="dc-row" data-act="dc-open" data-dt="${esc(x.dt)}" data-n="${esc(x.name)}"${x.disabled ? ` style="opacity:.55"` : ""}>
+			<td><b>${esc(x.pname || x.name)}</b> ${x.dt === "Lead" ? `<span class="pill blue" title="Enquiry, not yet a customer">lead${x.lead_status ? " · " + esc(x.lead_status) : ""}</span>` : ""}
+				${x.disabled ? `<span class="pill">inactive</span>` : ""}
+				<div class="muted">${x.gstin ? "GSTIN " + esc(x.gstin) : x.dt === "Lead" ? esc(x.name) : `<span class="neg">no GSTIN</span>`}</div></td>
+			<td>${esc(x.contact || "")}${x.designation ? `<div class="muted">${esc(x.designation)}</div>` : ""}${x.contacts > 1 ? `<div class="muted">+${x.contacts - 1} more</div>` : ""}</td>
+			<td>${x.mobile ? `<a href="tel:${esc(x.mobile)}" onclick="event.stopPropagation()">${esc(x.mobile)}</a>` : ""}${x.email ? `<div class="muted">${esc(x.email)}</div>` : ""}</td>
+			<td>${esc(x.referred || "")}</td>
+			<td class="r">${kind === "clients" ? `${x.quotations || 0} · ${x.orders || 0}` : (x.orders || 0)}</td>
+			<td class="r">${x.files ? `📎 ${x.files}` : ""}</td></tr>`;
+	});
+	if (!rows.length) h += `<tr><td colspan="6" class="hint">Nothing found${qv ? " for “" + esc(qv) + "”" : ""}.</td></tr>`;
+	h += `</tbody></table></div>`;
+	showView(h);
+	const box = q("#dc-q");
+	if (box) box.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.dcQ[kind] = box.value.trim(); viewDc(kind); } });
+	if (box && qv) { box.focus(); box.setSelectionRange(qv.length, qv.length); }
+}
+
+async function dcDetail(dt, name, kind) {
+	S.here = () => dcDetail(dt, name, kind);
+	S.current = S.here;
+	setMenu("dc");
+	kind = kind || (dt === "Supplier" ? (S.dcKind === "subs" ? "subs" : "vendors") : "clients");
+	saveNav({ v: "go", key: "dc:" + kind, menu: "dc" });
+	loading();
+	let r;
+	try { r = await call("dc_get", { doctype: dt, name: name }); } catch (e) { return; }
+	const x = r.rec, K = DC_KINDS[kind] || DC_KINDS.clients;
+	S.dcRec = r;
+	crumbs([["Data Centre", null], [K[0], () => viewDc(kind)], [x.pname, null]]);
+	const amt = (v) => (r.hide_amounts ? "" : money(v));
+	const docRow = (d0, ddt, extra) => `<tr><td><a data-act="open" data-dt="${ddt}" data-name="${esc(d0.name)}"><b>${esc(d0.name)}</b></a>${extra || ""}</td><td>${dt0(d0.date)}</td>
+		<td>${esc(d0.project ? pLabel(findProject(d0.project) || { name: d0.project }) : "")}</td><td class="r">${amt(d0.g)}</td><td>${statusPill(d0.status, d0.docstatus)}</td></tr>`;
+	const dt0 = (v) => (v ? dt(v) : "");
+	const table = (title, rows, ddt, hd, fn) => `<div class="box"><h3>${title} <span class="muted">${rows.length}</span></h3>${rows.length
+		? `<table><thead><tr><th>${hd || "No."}</th><th>Date</th><th>Project</th><th class="r">${r.hide_amounts ? "" : "Amount"}</th><th>Status</th></tr></thead><tbody>${rows.map((d0) => docRow(d0, ddt, fn ? fn(d0) : "")).join("")}</tbody></table>`
+		: `<div class="hint">None yet.</div>`}</div>`;
+	const contacts = (x.contacts || []).slice();
+	if (dt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
+	let h = `<div class="dc-head"><div><h2 class="t">${esc(x.pname)}</h2>
+			<div class="dc-tags">${dt === "Lead" ? `<span class="pill blue">Lead · ${esc(x.lead_status || "")}</span>` : `<span class="pill">${dt === "Customer" ? "Customer" : "Supplier"}</span>`}
+				${x.subcontractor ? `<span class="pill orange">Subcontractor</span>` : ""}
+				${x.disabled ? `<span class="pill red">Inactive</span>` : `<span class="pill green">Active</span>`}
+				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : dt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
+				<span class="muted">· ${esc(x.name)}</span></div></div>
+			<div class="dc-acts">${r.can_edit ? `<button class="btn pri" data-act="dc-edit">✎ Edit details &amp; contacts</button>` : ""}
+				<button class="btn" data-act="dc-files">📎 Files (${(x.files || []).length})</button>
+				${dt !== "Lead" && r.can_edit ? `<button class="btn" data-act="dc-gst">GSTIN / address</button>` : ""}
+				<button class="btn" data-act="dc-form">Open full form ↗</button></div></div>
+		<div class="grid2"><div class="box"><h3>Contact persons <span class="muted">${contacts.length}</span></h3>${contacts.length ? `<table><thead><tr><th>Name</th><th>Designation</th><th>Mobile</th><th>E-mail</th></tr></thead><tbody>${contacts.map((c) => `<tr>
+				<td><b>${esc((c.first_name || "") + " " + (c.last_name || ""))}</b>${Number(c.is_primary) ? ` <span class="pill green">main</span>` : ""}</td><td>${esc(c.designation || "")}</td>
+				<td>${c.mobile ? `<a href="tel:${esc(c.mobile)}">${esc(c.mobile)}</a>` : ""}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}</td></tr>`).join("")}</tbody></table>`
+				: `<div class="hint">No contact person yet.${r.can_edit ? " Click “Edit details & contacts” to add." : ""}</div>`}
+			${dt === "Lead" && (x.contact2 || {}).name ? `<div class="muted" style="margin-top:6px">2nd contact: <b>${esc(x.contact2.name)}</b> ${esc(x.contact2.mobile || "")}</div>` : ""}
+			${dt === "Lead" && (x.architect || {}).name ? `<div class="muted">Architect / consultant: <b>${esc(x.architect.name)}</b> ${esc(x.architect.mobile || "")} ${esc(x.architect.email || "")}</div>` : ""}</div>
+			<div class="box"><h3>Details</h3><table class="kv"><tbody>
+				<tr><td>Referred by</td><td><b>${esc(x.referred_by || "—")}</b>${x.referred_mobile ? " · " + esc(x.referred_mobile) : ""}</td></tr>
+				<tr><td>Status</td><td>${x.disabled ? "Inactive" : "Active"}</td></tr>
+				${(x.addresses || []).map((a) => `<tr><td>Address</td><td>${esc([a.address_line1, a.address_line2, a.city, a.state, a.pincode].filter(Boolean).join(", "))}${a.gstin ? `<div class="muted">GSTIN ${esc(a.gstin)}</div>` : ""}</td></tr>`).join("")}
+				<tr><td>Remarks</td><td>${x.remarks ? esc(x.remarks).replace(/\n/g, "<br>") : `<span class="muted">—</span>`}</td></tr></tbody></table></div></div>`;
+	if (dt === "Customer" || dt === "Lead") h += table("Quotations given by SBI", x.quotations || [], "Quotation", "Quotation");
+	if (dt === "Customer") {
+		h += table("Customer POs / sales orders (work given to SBI)", x.orders || [], "Sales Order", "Sales order", (d0) => `${d0.po_no ? `<div class="muted">Customer PO <b>${esc(d0.po_no)}</b>${d0.po_date ? " · " + dt(d0.po_date) : ""}</div>` : ""}${d0.files ? ` <a class="muted" data-act="dc-docfiles" data-dt="Sales Order" data-n="${esc(d0.name)}">📎 ${d0.files}</a>` : ""}`);
+		h += table("Sales invoices", x.invoices || [], "Sales Invoice", "Invoice");
+	}
+	if (dt === "Supplier") {
+		h += table(x.subcontractor ? "Work orders / purchase orders" : "Purchase orders", x.orders || [], "Purchase Order", "PO", (d0) => (Number(d0.subcontract) ? ` <span class="pill orange">subcontract</span>` : ""));
+		h += table("Bills (purchase invoices)", x.invoices || [], "Purchase Invoice", "Bill", (d0) => (d0.bill_no ? `<div class="muted">bill ${esc(d0.bill_no)}</div>` : ""));
+	}
+	h += `<div class="box"><h3>Files <span class="muted">${(x.files || []).length}</span> <button class="btn sm" data-act="dc-files" style="margin-left:8px">${r.can_edit ? "Add / manage files" : "Open files"}</button></h3>
+		<style>${FILE_CSS}</style><div class="dc-files">${fileListHtml(x.files || [], false, r.file_cats)}</div></div>`;
+	showView(h);
+	q("#view").querySelectorAll(".dc-files [data-dx=open]").forEach((a) => a.addEventListener("click", () => { const f = (x.files || []).find((y) => y.name === a.dataset.f); if (f) fileOpen(f); }));
+}
+
+function dcEdit() {
+	const r = S.dcRec;
+	if (!r) return;
+	const x = r.rec, dt = x.doctype;
+	const rows = (x.contacts || []).map((c) => ({ name: c.name, first_name: c.first_name, last_name: c.last_name, designation: c.designation, mobile: c.mobile, email: c.email, is_primary: Number(c.is_primary) ? 1 : 0 }));
+	if (!rows.length && dt === "Lead" && x.lead_contact && x.lead_contact.name) rows.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, is_primary: 1 });
+	const d = new frappe.ui.Dialog({ title: __("Edit · {0}", [x.pname]), size: "extra-large", fields: [
+		{ fieldtype: "Check", fieldname: "active", label: __("Active (uncheck when no longer working with them)"), default: x.disabled ? 0 : 1 },
+		dt === "Supplier" ? { fieldtype: "Check", fieldname: "subcontractor", label: __("Subcontractor (labour / job work, not material)"), default: x.subcontractor ? 1 : 0 } : { fieldtype: "HTML", fieldname: "sp" },
+		{ fieldtype: "Column Break" },
+		{ fieldtype: "Data", fieldname: "referred_by", label: __("Referred by"), default: x.referred_by || "", description: __("Who introduced them to SBI") },
+		{ fieldtype: "Section Break", label: __("Contact persons") },
+		{ fieldtype: "Table", fieldname: "contacts", in_place_edit: true, data: rows, fields: [
+			{ fieldtype: "Data", fieldname: "name", label: "ID", hidden: 1 },
+			{ fieldtype: "Data", fieldname: "first_name", label: __("Name"), in_list_view: 1, reqd: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "designation", label: __("Designation"), in_list_view: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "mobile", label: __("Contact no."), in_list_view: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "email", label: __("E-mail"), in_list_view: 1, columns: 3 },
+			{ fieldtype: "Check", fieldname: "is_primary", label: __("Main"), in_list_view: 1, columns: 1 },
+		] },
+		{ fieldtype: "HTML", options: `<div class="small text-muted">${__("Removing a row only takes the person off this list; the contact record itself stays.")}</div>` },
+		{ fieldtype: "Section Break", label: __("Remarks") },
+		{ fieldtype: "Small Text", fieldname: "remarks", default: x.remarks || "" },
+	], primary_action_label: __("Save"), primary_action: async (v) => {
+		d.disable_primary_action();
+		try {
+			await call("dc_save", { doctype: dt, name: x.name, data: JSON.stringify({ active: v.active ? 1 : 0, subcontractor: v.subcontractor ? 1 : 0,
+				referred_by: v.referred_by || "", remarks: v.remarks || "",
+				contacts: (v.contacts || []).filter((c) => c.first_name).map((c) => ({ name: c.name || "", first_name: c.first_name, designation: c.designation || "",
+					mobile: c.mobile || "", email: c.email || "", is_primary: c.is_primary ? 1 : 0 })) }) });
+			d.hide();
+			frappe.show_alert({ message: __("Saved"), indicator: "green" }, 3);
+			dcDetail(dt, x.name);
+		} catch (e) { d.enable_primary_action(); }
+	} });
+	d.show();
+}
+
+async function viewDcSbi() {
+	S.here = () => viewDcSbi();
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], ["SBI documents", null]]);
+	loading();
+	let r;
+	try { r = await call("dc_company_files", {}); } catch (e) { showView(`<div class="hint">Only the owner, or staff given full Data Centre access, can see SBI documents.</div>`); return; }
+	S.dcCo = r;
+	let h = `<h2 class="t">SBI documents</h2>
+		<div class="sub">The company's own papers: GST certificate, MSME / Udyam, PAN / TAN, bank letters, ISO, insurance, tender profile … Tick “Lock these files with a password” when uploading anything private — a locked file opens only with its password.</div>`;
+	(r.companies || []).forEach((c) => {
+		h += `<div class="box"><h3>🏢 ${esc(c.name)} ${c.gstin ? `<span class="muted">GSTIN ${esc(c.gstin)}</span>` : ""}
+			<button class="btn sm pri" data-act="dc-co-files" data-c="${esc(c.name)}" style="margin-left:8px">${r.can_company ? "Add / manage files" : "Open files"}</button></h3>
+			<style>${FILE_CSS}</style><div class="dc-cofiles" data-c="${esc(c.name)}">${fileListHtml(c.files || [], false, r.file_cats)}</div></div>`;
+	});
+	showView(h);
+	q("#view").querySelectorAll(".dc-cofiles").forEach((wrap) => {
+		const c = (r.companies || []).find((y) => y.name === wrap.dataset.c) || { files: [] };
+		wrap.querySelectorAll("[data-dx=open]").forEach((a) => a.addEventListener("click", () => { const f = c.files.find((y) => y.name === a.dataset.f); if (f) fileOpen(f); }));
+	});
+}
+
+async function viewDcAccess() {
+	S.here = () => viewDcAccess();
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], ["Who can see this", null]]);
+	loading();
+	let r;
+	try { r = await call("dc_access_get", {}); } catch (e) { showView(`<div class="hint">Only the owner or Administrator can choose who sees the Data Centre.</div>`); return; }
+	const LV = [["", "No access"], ["view", "View – see details and open files"], ["edit", "Edit – also add / change details, contacts and files"], ["full", "Full – also SBI's own documents"]];
+	let h = `<h2 class="t">Who can see the Data Centre</h2>
+		<div class="sub">You (the owner) and Administrator always see everything. Pick a level for each person who needs it; everyone else does not see the Data Centre menu at all.
+			A file locked with a password still needs its password, whatever the level.</div>
+		<div class="bar"><input id="dca-q" placeholder="Search a name" style="min-width:240px"><span style="flex:1"></span><button class="btn pri" data-act="dc-acc-save">Save</button></div>
+		<div class="box"><table><thead><tr><th>Person</th><th>Login</th><th>Level</th></tr></thead><tbody>`;
+	(r.users || []).forEach((u) => {
+		h += `<tr class="dca-row" data-s="${esc(((u.full_name || "") + " " + u.name + " " + (u.designation || "")).toLowerCase())}"><td><b>${esc(u.full_name || u.name)}</b>${u.designation ? `<div class="muted">${esc(u.designation)}</div>` : ""}</td>
+			<td class="muted">${esc(u.name)}</td>
+			<td>${u.level === "owner" ? `<span class="pill green">Owner – everything</span>` : `<select class="dca-lv" data-u="${esc(u.name)}">${LV.map((l) => `<option value="${l[0]}" ${l[0] === (u.level || "") ? "selected" : ""}>${esc(l[1])}</option>`).join("")}</select>`}</td></tr>`;
+	});
+	h += `</tbody></table></div>`;
+	showView(h);
+	const s0 = q("#dca-q");
+	if (s0) s0.addEventListener("input", () => { const t = s0.value.toLowerCase().trim(); R.querySelectorAll(".dca-row").forEach((tr) => tr.classList.toggle("hide", !!t && tr.dataset.s.indexOf(t) < 0)); });
+}
+async function dcAccessSave() {
+	const data = {};
+	R.querySelectorAll(".dca-lv").forEach((sel) => { if (sel.value) data[sel.dataset.u] = sel.value; });
+	const r = await call("dc_access_save", { data: JSON.stringify(data) });
+	frappe.show_alert({ message: __("Saved – {0} people have Data Centre access", [r.count || 0]), indicator: "green" }, 5);
+}
+
 async function viewParties(kind) {
 	const who = kind === "purchase" ? "Suppliers" : "Customers", one = kind === "purchase" ? "supplier" : "customer";
 	S.here = () => viewParties(kind);
@@ -8078,6 +8598,7 @@ function go(key, menuId) {
 	if (kind === "new" && arg === "Lead") return viewLead(null);
 	if (kind === "new") return frameNew(arg, { company: S.company });
 	if (kind === "parties") return viewParties(arg === "sales" ? "sales" : "purchase");
+	if (kind === "dc") return arg === "sbi" ? viewDcSbi() : arg === "access" ? viewDcAccess() : viewDc(arg || "clients");
 	if (kind === "list") return frameList(arg, S.company && NO_COMPANY.indexOf(arg) < 0 ? { company: S.company } : {}, arg);
 	if (kind === "report") {
 		crumbs([[arg, null]], openTabLink());
@@ -13246,6 +13767,18 @@ async function boqSave(el) {
 
 // ------------------------------------------------------------------ HELP (written for someone new to computers and ERP)
 const HELP = {
+	dc: { title: "Data Centre (clients, vendors, subcontractors, SBI documents)", where: "Data Centre menu", color: "#0f766e",
+		intro: "The Data Centre is SBI's address book and file cupboard in one place. For every client, vendor and subcontractor you see who to call, what SBI quoted, what work they gave, and their papers.",
+		steps: [["Pick a list", "Data Centre → Clients & leads, Vendors or Subcontractors. Type a few letters in the search box to find someone."],
+			["Open a name", "Click the name. You see the contact persons with phone and e-mail, who referred them, the quotations SBI gave, the customer POs (work given to SBI), bills and files."],
+			["Add or change details", "Click “Edit details & contacts”. Add each contact person in a row: name, designation, contact number, e-mail. Tick “Active” only while you work with them."],
+			["Keep their papers", "Click “Files” to upload GST certificate, PAN, agreement, quotation, PO … Tick “Lock these files with a password” for anything private."],
+			["SBI's own papers", "Data Centre → SBI documents keeps SBI's GST certificate, MSME / Udyam, PAN and others."],
+			["Who can see it", "Only Siva and Administrator see this at first. Data Centre → Who can see this: pick staff and give View, Edit or Full."]],
+		example: "A client calls and you don't remember who their site engineer is. Open Data Centre → Clients & leads, type the client's name, click it: the engineer's name, phone and e-mail are right there, with the PO they gave SBI.",
+		words: [["Lead", "An enquiry – a client who has not given SBI work yet."], ["Customer PO", "The order the client gives SBI for the work."],
+			["Subcontractor", "A contractor SBI gives part of the work to (labour / job work)."], ["Locked file", "A file that opens only with its password."]],
+		links: [["dc:clients", "Open Clients & leads"], ["dc:vendors", "Open Vendors"], ["dc:sbi", "Open SBI documents"]] },
 	home: { title: "Home", where: "Click “Lite ERP” at the top left", color: "#c8102e",
 		intro: "Home is like the front page of a newspaper. It tells you, in one look, how the company is doing today.",
 		steps: [["Look at the boxes", "Each box shows one number. For example “To receive from customers” is the money customers still have to pay you."],
@@ -13376,7 +13909,7 @@ const HELP = {
 		words: [["Output GST", "GST you collected from customers."], ["Input credit (ITC)", "GST you paid to suppliers. It reduces the GST you have to pay."]],
 		links: [["gst", "GST to pay"]] },
 };
-const HELP_ORDER = ["me", "home", "crm", "projects", "sales", "purchase", "cash", "bank", "site", "hr", "gst"];
+const HELP_ORDER = ["me", "home", "crm", "projects", "sales", "purchase", "cash", "bank", "site", "dc", "hr", "gst"];
 const GLOSSARY = [
 	["ERP", "Software that keeps all company records – bills, money, stock, workers – in one place."],
 	["Company", "Shiv Bharat has two companies (two GST numbers). The box at the top right chooses which one you are looking at."],
@@ -13745,6 +14278,41 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-create") pnCreate(el);
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
+	else if (a === "dc-open") dcDetail(el.dataset.dt, el.dataset.n, S.dcKind);
+	else if (a === "dc-search") { S.dcQ = S.dcQ || {}; S.dcQ[el.dataset.k] = (val("#dc-q") || "").trim(); viewDc(el.dataset.k); }
+	else if (a === "dc-off") { S.dcOff = S.dcOff || {}; S.dcOff[el.dataset.k] = el.checked; viewDc(el.dataset.k); }
+	else if (a === "dc-new") {
+		const k = el.dataset.k;
+		partyDialog(k === "clients" ? "sales" : "purchase", null, {}, async (made) => {
+			if (made && k === "subs") await call("dc_save", { doctype: "Supplier", name: made, data: JSON.stringify({ subcontractor: 1 }) });
+			if (made) dcDetail(k === "clients" ? "Customer" : "Supplier", made, k);
+		});
+	}
+	else if (a === "dc-new-lead") viewLead(null);
+	else if (a === "dc-edit") dcEdit();
+	else if (a === "dc-files") {
+		const x = (S.dcRec || {}).rec;
+		if (x) filesDialog(x.doctype, x.name, (fd0) => {
+			x.files = fd0.files || [];
+			const w = R.querySelector(".dc-files");
+			if (!w) return;
+			w.innerHTML = fileListHtml(x.files, false, (S.dcRec || {}).file_cats);
+			w.querySelectorAll("[data-dx=open]").forEach((a2) => a2.addEventListener("click", () => { const f = x.files.find((y) => y.name === a2.dataset.f); if (f) fileOpen(f); }));
+		});
+	}
+	else if (a === "dc-docfiles") filesDialog(el.dataset.dt, el.dataset.n);
+	else if (a === "dc-gst") { const x = (S.dcRec || {}).rec; if (x) partyDialog(x.doctype === "Customer" ? "sales" : "purchase", x.name, null, () => dcDetail(x.doctype, x.name)); }
+	else if (a === "dc-form") { const x = (S.dcRec || {}).rec; if (x) frameForm(x.doctype, x.name, [["Data Centre", () => dcDetail(x.doctype, x.name)]]); }
+	else if (a === "dc-co-files") {
+		const cn = el.dataset.c;
+		filesDialog("Company", cn, (fd0) => {
+			const w = R.querySelector(`.dc-cofiles[data-c="${CSS.escape(cn)}"]`);
+			if (!w) return;
+			w.innerHTML = fileListHtml(fd0.files || [], false, (S.dcCo || {}).file_cats);
+			w.querySelectorAll("[data-dx=open]").forEach((a2) => a2.addEventListener("click", () => { const f = (fd0.files || []).find((y) => y.name === a2.dataset.f); if (f) fileOpen(f); }));
+		});
+	}
+	else if (a === "dc-acc-save") dcAccessSave();
 	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
 	else if (a === "bk-mkpi") bankMakePi(el.dataset.txn);
 	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
@@ -14018,6 +14586,9 @@ call("init").then((d) => {
 	S.hideAmt = !!d.hide_amounts;
 	S.amtDoctypes = d.amount_doctypes || [];
 	S.me = d.me || null;
+	S.dcLevel = Number(d.dc_level || 0);
+	{ const dm = MENUS.find((m) => m.id === "dc");
+		if (dm) dm.items = dm.items.filter((it) => !((it[0] === "dc:access" && S.scope !== "all") || (it[0] === "dc:sbi" && S.dcLevel < 3))); }
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
 		// limited login (HR, staff, sales…): keep only the menus this login may use
@@ -17983,6 +18554,13 @@ FIELDS = [
     ["Purchase Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
     ["Sales Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
     ["Sales Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    # Data Centre: who referred the party, remarks, subcontractor
+    ["Customer", "sbi_referred_by", "Referred by", "Data", "", "customer_group", 0, 0],
+    ["Customer", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "sbi_referred_by", 0, 0],
+    ["Supplier", "sbi_referred_by", "Referred by", "Data", "", "supplier_group", 0, 0],
+    ["Supplier", "sbi_subcontractor", "Subcontractor", "Check", "", "sbi_referred_by", 1, 0],
+    ["Supplier", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "sbi_subcontractor", 0, 0],
+    ["Lead", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "company_name", 0, 0],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -17995,6 +18573,11 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+# who can open the Data Centre and at what level (set by the owner in Lite ERP); kept as JSON, not shown on the form
+if not frappe.db.exists("Custom Field", "System Settings-sbi_dc_access"):
+    frappe.get_doc({"doctype": "Custom Field", "dt": "System Settings", "fieldname": "sbi_dc_access", "label": "Lite ERP Data Centre access",
+        "fieldtype": "Long Text", "hidden": 1, "insert_after": "app_name"}).insert(ignore_permissions=True)
+    log("field added: System Settings-sbi_dc_access")
 for cf_dt in ["Purchase Order", "Purchase Invoice"]:
     if frappe.db.exists("Custom Field", cf_dt + "-sbi_subcontract"):
         frappe.db.set_value("Custom Field", cf_dt + "-sbi_subcontract", {"allow_on_submit": 1,

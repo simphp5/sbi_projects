@@ -100,6 +100,13 @@ FIELDS = [
     ["Purchase Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
     ["Sales Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
     ["Sales Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    # Data Centre: who referred the party, remarks, subcontractor
+    ["Customer", "sbi_referred_by", "Referred by", "Data", "", "customer_group", 0, 0],
+    ["Customer", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "sbi_referred_by", 0, 0],
+    ["Supplier", "sbi_referred_by", "Referred by", "Data", "", "supplier_group", 0, 0],
+    ["Supplier", "sbi_subcontractor", "Subcontractor", "Check", "", "sbi_referred_by", 1, 0],
+    ["Supplier", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "sbi_subcontractor", 0, 0],
+    ["Lead", "sbi_dc_remarks", "Remarks (Data Centre)", "Small Text", "", "company_name", 0, 0],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -112,6 +119,11 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+# who can open the Data Centre and at what level (set by the owner in Lite ERP); kept as JSON, not shown on the form
+if not frappe.db.exists("Custom Field", "System Settings-sbi_dc_access"):
+    frappe.get_doc({"doctype": "Custom Field", "dt": "System Settings", "fieldname": "sbi_dc_access", "label": "Lite ERP Data Centre access",
+        "fieldtype": "Long Text", "hidden": 1, "insert_after": "app_name"}).insert(ignore_permissions=True)
+    log("field added: System Settings-sbi_dc_access")
 for cf_dt in ["Purchase Order", "Purchase Invoice"]:
     if frappe.db.exists("Custom Field", cf_dt + "-sbi_subcontract"):
         frappe.db.set_value("Custom Field", cf_dt + "-sbi_subcontract", {"allow_on_submit": 1,

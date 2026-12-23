@@ -25,7 +25,19 @@ for r in sql("select role from `tabHas Role` where parenttype='User' and parent=
         if ar not in AREAS:
             AREAS.append(ar)
 if ok:
-    AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests"]
+    AREAS = ["projects", "crm", "sales", "purchase", "cash", "bank", "site", "hr", "gst", "requests", "dc"]
+# Data Centre (clients, vendors, subcontractors, SBI documents): owner + Administrator always (full);
+# others get the level the owner gives them in Data Centre -> Who can see this (view / edit / full)
+DC_LEVELS = {"view": 1, "edit": 2, "full": 3}
+DC_ACCESS = {}
+try:
+    if frappe.get_meta("System Settings").has_field("sbi_dc_access"):
+        DC_ACCESS = json.loads(frappe.db.get_single_value("System Settings", "sbi_dc_access") or "{}") or {}
+except Exception:
+    DC_ACCESS = {}
+DC_LEVEL = 3 if ok else DC_LEVELS.get(DC_ACCESS.get(user) or "", 0)
+if DC_LEVEL and "dc" not in AREAS:
+    AREAS.append("dc")
 # the admin's test employee: seen only by Administrator, never counted for anyone else
 HAS_TESTEMP = frappe.get_meta("Employee").has_field("sbi_test_employee")
 NO_TEST = " and ifnull(sbi_test_employee, 0)=0" if (HAS_TESTEMP and user != "Administrator") else ""
@@ -62,6 +74,7 @@ AREA_ACTS = {
     "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
+    "dc": ["dc_list", "dc_get", "dc_save", "dc_company_files", "party_new", "party_gst", "party_update"],
 }
 # HR staff and other limited logins only reach their own parts of Lite ERP
 HR_ONLY = not ok
@@ -74,7 +87,9 @@ if not ok and act != "init":
         frappe.throw("Your login cannot use this part of Lite ERP.")
     if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
-        if need not in AREAS:
+        if act in ("party_new", "party_gst", "party_update") and DC_LEVEL >= 2:
+            need = ""
+        if need and need not in AREAS:
             frappe.throw("Your login cannot use " + need + " orders.")
 
 company = fd.get("company") or ""
@@ -115,6 +130,7 @@ if act == "init":
     out["logo"] = frappe.db.get_single_value("Navbar Settings", "app_logo") or ""
     out["scope"] = "all" if ok else ("hr" if AREAS == ["hr", "requests"] or AREAS == ["hr", "requests", "me"] else "limited")
     out["areas"] = AREAS
+    out["dc_level"] = DC_LEVEL
     out["hide_amounts"] = 1 if HIDE_AMT else 0
     out["amount_doctypes"] = AMT_DOCTYPES if (HIDE_AMT and PUR_AMT) else []
     out["me"] = ME
@@ -4078,6 +4094,278 @@ if act == "nonms_bill":
         out = {"name": inv.name, "doctype": INV_DT}
     done = True
 
+# ================================================================== DATA CENTRE: clients, vendors, subcontractors, SBI documents
+PARTY_FILE_CATS = ["GST certificate", "PAN", "Agreement / work order", "Quotation", "Customer PO", "Company profile", "Bank details", "Other"]
+COMPANY_FILE_CATS = ["GST certificate", "MSME / Udyam", "PAN / TAN", "Incorporation / partnership", "Bank", "ISO / licences", "Insurance", "Tender / profile", "Other"]
+# clients = customers + leads not yet converted; vendors = suppliers; subcontractors = suppliers ticked "Subcontractor"
+# or given a PO marked Subcontract. Contacts are the standard Contact records linked to the party.
+if act in ("dc_list", "dc_get", "dc_save", "dc_company_files", "dc_access_get", "dc_access_save"):
+    if not DC_LEVEL:
+        frappe.throw("You do not have access to the Data Centre. Ask the owner.")
+    if act in ("dc_access_get", "dc_access_save") and not ok:
+        frappe.throw("Only the owner or Administrator can change who sees the Data Centre.")
+    if act == "dc_save" and DC_LEVEL < 2:
+        frappe.throw("Your Data Centre access is view only.")
+    if act == "dc_company_files" and DC_LEVEL < 3:
+        frappe.throw("Only the owner, or staff given full Data Centre access, can open SBI documents.")
+    HAS_SUBF = frappe.get_meta("Supplier").has_field("sbi_subcontractor")
+    HAS_POSUB = frappe.get_meta("Purchase Order").has_field("sbi_subcontract")
+    HAS_REFC = frappe.get_meta("Customer").has_field("sbi_referred_by")
+    out["level"] = DC_LEVEL
+    out["can_edit"] = 1 if DC_LEVEL >= 2 else 0
+    out["can_company"] = 1 if DC_LEVEL >= 3 else 0
+    out["can_settings"] = 1 if ok else 0
+    out["hide_amounts"] = 1 if HIDE_AMT else 0
+
+if act == "dc_list":
+    kind = fd.get("kind") or "clients"
+    q = "%" + (fd.get("q") or "").strip() + "%"
+    inact = frappe.utils.cint(fd.get("show_inactive"))
+    rows = []
+    if kind == "clients":
+        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled,
+                """ + ("ifnull(c.sbi_referred_by, '')" if HAS_REFC else "''") + """ referred, ifnull(c.mobile_no, '') mobile, ifnull(c.email_id, '') email
+                from `tabCustomer` c where (c.customer_name like %(q)s or c.name like %(q)s or ifnull(c.gstin, '') like %(q)s or ifnull(c.mobile_no, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 500", {"q": q}, as_dict=1):
+            rows.append(r)
+        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin,
+                ifnull(l.disabled, 0) disabled, ifnull(l.sbi_ref_name, '') referred, ifnull(l.mobile_no, '') mobile, ifnull(l.email_id, '') email,
+                l.status lead_status, l.lead_name contact_name
+                from `tabLead` l where ifnull(l.status, '') != 'Converted'
+                and not exists (select 1 from `tabCustomer` c where c.lead_name = l.name)
+                and (l.lead_name like %(q)s or ifnull(l.company_name, '') like %(q)s or l.name like %(q)s or ifnull(l.mobile_no, '') like %(q)s or ifnull(l.email_id, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(l.disabled, 0)=0 and ifnull(l.status, '') != 'Do Not Contact'") + " order by l.modified desc limit 500", {"q": q}, as_dict=1):
+            rows.append(r)
+    else:
+        subq = ""
+        if HAS_SUBF:
+            subq = "ifnull(s.sbi_subcontractor, 0)=1"
+        if HAS_POSUB:
+            subq = (subq + " or " if subq else "") + "exists (select 1 from `tabPurchase Order` po where po.supplier = s.name and po.docstatus < 2 and ifnull(po.sbi_subcontract, 0)=1)"
+        if not subq:
+            subq = "1=0"
+        cond = (" and (" + subq + ")") if kind == "subs" else (" and not (" + subq + ")")
+        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled,
+                """ + ("ifnull(s.sbi_referred_by, '')" if frappe.get_meta("Supplier").has_field("sbi_referred_by") else "''") + """ referred,
+                ifnull(s.mobile_no, '') mobile, ifnull(s.email_id, '') email
+                from `tabSupplier` s where (s.supplier_name like %(q)s or s.name like %(q)s or ifnull(s.gstin, '') like %(q)s or ifnull(s.mobile_no, '') like %(q)s)
+                """ + ("" if inact else " and ifnull(s.disabled, 0)=0") + cond + " order by s.supplier_name limit 600", {"q": q}, as_dict=1):
+            rows.append(r)
+    # first contact person, counts of documents and files
+    names = {}
+    for r in rows:
+        names.setdefault(r.dt, []).append(r.name)
+    cmap = {}
+    for dtn in names:
+        for c in sql("""select dl.link_name, c.name, trim(concat(ifnull(c.first_name, ''), ' ', ifnull(c.last_name, ''))) cname, ifnull(c.designation, '') designation,
+                coalesce(nullif(c.mobile_no, ''), nullif(c.phone, ''), '') mobile, ifnull(c.email_id, '') email, ifnull(c.is_primary_contact, 0) prim
+                from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name in %s order by c.is_primary_contact desc, c.creation""", (dtn, names[dtn]), as_dict=1):
+            cmap.setdefault(dtn + "|" + c.link_name, []).append(c)
+    fmap = {}
+    for dtn in names:
+        for fr in sql("""select attached_to_name, count(*) from `tabFile` where attached_to_doctype=%s and attached_to_name in %s and is_folder=0
+                group by attached_to_name""", (dtn, names[dtn])):
+            fmap[dtn + "|" + fr[0]] = fr[1]
+    qmap = {}
+    omap = {}
+    if kind == "clients":
+        for dtn in names:
+            for qr in sql("""select party_name, count(*) from `tabQuotation` where quotation_to=%s and party_name in %s and docstatus < 2 group by party_name""", (dtn, names[dtn])):
+                qmap[dtn + "|" + qr[0]] = qr[1]
+        if names.get("Customer"):
+            for orr in sql("""select customer, count(*) from `tabSales Order` where customer in %s and docstatus < 2 group by customer""", (names["Customer"],)):
+                omap["Customer|" + orr[0]] = orr[1]
+    elif names.get("Supplier"):
+        for orr in sql("""select supplier, count(*) from `tabPurchase Order` where supplier in %s and docstatus < 2 group by supplier""", (names["Supplier"],)):
+            omap["Supplier|" + orr[0]] = orr[1]
+    for r in rows:
+        k = r.dt + "|" + r.name
+        cs = cmap.get(k) or []
+        r["contacts"] = len(cs)
+        first = cs[0] if cs else None
+        r["contact"] = (first.cname if first else "") or r.get("contact_name") or ""
+        r["designation"] = first.designation if first else ""
+        r["mobile"] = (first.mobile if first and first.mobile else "") or r.mobile
+        r["email"] = (first.email if first and first.email else "") or r.email
+        r["files"] = fmap.get(k) or 0
+        r["quotations"] = qmap.get(k) or 0
+        r["orders"] = omap.get(k) or 0
+    out["rows"] = rows
+    out["kind"] = kind
+    done = True
+
+if act == "dc_get":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if dtn not in ("Customer", "Supplier", "Lead") or not frappe.db.exists(dtn, nm):
+        frappe.throw("Record not found.")
+    d = frappe.get_doc(dtn, nm)
+    rec = {"doctype": dtn, "name": nm, "disabled": frappe.utils.cint(d.get("disabled")), "gstin": d.get("gstin") or "",
+        "remarks": d.get("sbi_dc_remarks") or "", "referred_by": d.get("sbi_referred_by") or d.get("sbi_ref_name") or "",
+        "referred_mobile": d.get("sbi_ref_mobile") or "", "subcontractor": frappe.utils.cint(d.get("sbi_subcontractor"))}
+    if dtn == "Customer":
+        rec["pname"] = d.customer_name
+    elif dtn == "Supplier":
+        rec["pname"] = d.supplier_name
+    else:
+        rec["pname"] = d.company_name or d.lead_name or nm
+        rec["lead_status"] = d.status
+        rec["lead_contact"] = {"name": d.lead_name or "", "mobile": d.mobile_no or "", "email": d.email_id or "", "designation": d.get("job_title") or ""}
+        rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
+        rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
+    rec["contacts"] = sql("""select c.name, ifnull(c.first_name, '') first_name, ifnull(c.last_name, '') last_name, ifnull(c.designation, '') designation,
+        coalesce(nullif(c.mobile_no, ''), nullif(c.phone, ''), '') mobile, ifnull(c.email_id, '') email, ifnull(c.is_primary_contact, 0) is_primary
+        from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+        where dl.link_doctype = %s and dl.link_name = %s order by c.is_primary_contact desc, c.creation""", (dtn, nm), as_dict=1)
+    rec["addresses"] = sql("""select a.name, a.address_title, a.address_line1, ifnull(a.address_line2, '') address_line2, a.city, ifnull(a.state, '') state,
+        ifnull(a.pincode, '') pincode, ifnull(a.gstin, '') gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = %s and dl.link_name = %s and ifnull(a.disabled, 0)=0 order by a.is_primary_address desc""", (dtn, nm), as_dict=1)
+    amt = "base_grand_total" if not HIDE_AMT else "0"
+    if dtn in ("Customer", "Lead"):
+        rec["quotations"] = sql("select name, transaction_date date, " + amt + """ g, status, docstatus, ifnull(project_name, '') project
+            from `tabQuotation` where quotation_to=%s and party_name=%s and docstatus < 2 order by transaction_date desc limit 50""", (dtn, nm), as_dict=1) \
+            if frappe.get_meta("Quotation").has_field("project_name") else \
+            sql("select name, transaction_date date, " + amt + """ g, status, docstatus, '' project
+            from `tabQuotation` where quotation_to=%s and party_name=%s and docstatus < 2 order by transaction_date desc limit 50""", (dtn, nm), as_dict=1)
+    if dtn == "Customer":
+        rec["orders"] = sql("select so.name, so.transaction_date date, ifnull(so.po_no, '') po_no, so.po_date, " + amt.replace("base_grand_total", "so.base_grand_total") + """ g,
+            so.status, so.docstatus, ifnull(so.project, '') project,
+            (select count(*) from `tabFile` f where f.attached_to_doctype='Sales Order' and f.attached_to_name=so.name and f.is_folder=0) files
+            from `tabSales Order` so where so.customer=%s and so.docstatus < 2 order by so.transaction_date desc limit 50""", nm, as_dict=1)
+        rec["invoices"] = sql("select name, posting_date date, " + amt + """ g, status, docstatus, ifnull(project, '') project
+            from `tabSales Invoice` where customer=%s and docstatus < 2 order by posting_date desc limit 30""", nm, as_dict=1)
+    if dtn == "Supplier":
+        rec["orders"] = sql("select po.name, po.transaction_date date, " + amt.replace("base_grand_total", "po.base_grand_total") + """ g, po.status, po.docstatus,
+            ifnull(po.project, '') project, """ + ("ifnull(po.sbi_subcontract, 0)" if HAS_POSUB else "0") + """ subcontract
+            from `tabPurchase Order` po where po.supplier=%s and po.docstatus < 2 order by po.transaction_date desc limit 50""", nm, as_dict=1)
+        rec["invoices"] = sql("select name, posting_date date, ifnull(bill_no, '') bill_no, " + amt + """ g, status, docstatus, ifnull(project, '') project
+            from `tabPurchase Invoice` where supplier=%s and docstatus < 2 order by posting_date desc limit 30""", nm, as_dict=1)
+    rec["files"] = sql("""select name, file_name, file_url, file_size, creation, owner""" + (", ifnull(sbi_doc_category, 'Other') category" if frappe.get_meta("File").has_field("sbi_doc_category") else ", 'Other' category") +
+        (", ifnull(sbi_protected, 0) protected, ifnull(sbi_crypto, '') crypto" if frappe.get_meta("File").has_field("sbi_crypto") else ", 0 protected, '' crypto") + """
+        from `tabFile` where attached_to_doctype=%s and attached_to_name=%s and is_folder=0 order by creation""", (dtn, nm), as_dict=1)
+    for fl in rec["files"]:
+        fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+    out["rec"] = rec
+    out["file_cats"] = PARTY_FILE_CATS
+    done = True
+
+if act == "dc_save":
+    dtn = fd.get("doctype") or ""
+    nm = fd.get("name") or ""
+    if dtn not in ("Customer", "Supplier", "Lead") or not frappe.db.exists(dtn, nm):
+        frappe.throw("Record not found.")
+    data = json.loads(fd.get("data") or "{}")
+    vals = {}
+    if "remarks" in data and frappe.get_meta(dtn).has_field("sbi_dc_remarks"):
+        vals["sbi_dc_remarks"] = (data.get("remarks") or "").strip()[:2000]
+    if "referred_by" in data:
+        if dtn == "Lead" and frappe.get_meta("Lead").has_field("sbi_ref_name"):
+            vals["sbi_ref_name"] = (data.get("referred_by") or "").strip()[:140]
+        elif frappe.get_meta(dtn).has_field("sbi_referred_by"):
+            vals["sbi_referred_by"] = (data.get("referred_by") or "").strip()[:140]
+    if "active" in data and frappe.get_meta(dtn).has_field("disabled"):
+        vals["disabled"] = 0 if frappe.utils.cint(data.get("active")) else 1
+    if dtn == "Supplier" and "subcontractor" in data and HAS_SUBF:
+        vals["sbi_subcontractor"] = 1 if frappe.utils.cint(data.get("subcontractor")) else 0
+    if vals:
+        frappe.db.set_value(dtn, nm, vals)
+    # contacts: add / change; a removed row is only unlinked from this party (the Contact itself stays)
+    if "contacts" in data:
+        keep = []
+        prim_set = False
+        for c in data.get("contacts") or []:
+            fn = (c.get("first_name") or "").strip()
+            if not fn:
+                continue
+            mob = (c.get("mobile") or "").strip()
+            em = (c.get("email") or "").strip()
+            if em and ("@" not in em or "." not in em.split("@")[-1]):
+                frappe.throw("Email " + em + " does not look right.")
+            cn = c.get("name") or ""
+            if cn and frappe.db.exists("Contact", cn):
+                cd = frappe.get_doc("Contact", cn)
+            else:
+                cd = frappe.new_doc("Contact")
+                cd.append("links", {"link_doctype": dtn, "link_name": nm})
+            cd.first_name = fn
+            cd.last_name = (c.get("last_name") or "").strip()
+            cd.designation = (c.get("designation") or "").strip()
+            prim = frappe.utils.cint(c.get("is_primary")) and not prim_set
+            if prim:
+                prim_set = True
+            cd.is_primary_contact = 1 if prim else 0
+            cd.set("email_ids", [])
+            if em:
+                cd.append("email_ids", {"email_id": em, "is_primary": 1})
+            cd.set("phone_nos", [])
+            if mob:
+                cd.append("phone_nos", {"phone": mob, "is_primary_mobile_no": 1})
+            cd.flags.ignore_permissions = True
+            if cd.is_new():
+                cd.insert()
+            else:
+                cd.save()
+            keep.append(cd.name)
+        for old in sql("""select c.name from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+                where dl.link_doctype = %s and dl.link_name = %s""", (dtn, nm)):
+            if old[0] not in keep:
+                frappe.db.sql("delete from `tabDynamic Link` where parent=%s and parenttype='Contact' and link_doctype=%s and link_name=%s", (old[0], dtn, nm))
+        if dtn in ("Customer", "Supplier") and keep:
+            pk = dtn.lower() + "_primary_contact"
+            if frappe.get_meta(dtn).has_field(pk):
+                pc = keep[0]
+                for c in data.get("contacts") or []:
+                    if frappe.utils.cint(c.get("is_primary")) and c.get("name") in keep:
+                        pc = c.get("name")
+                frappe.db.set_value(dtn, nm, pk, pc)
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Edit", "reference_doctype": dtn, "reference_name": nm,
+        "content": "Details changed in Lite ERP Data Centre by " + user}).insert(ignore_permissions=True)
+    out["ok"] = 1
+    done = True
+
+if act == "dc_company_files":
+    cos = []
+    for co in frappe.get_all("Company", fields=["name", "abbr"], order_by="name"):
+        g = sql("""select a.gstin from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+            where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' limit 1""", co.name)
+        files = sql("""select name, file_name, file_url, file_size, creation, owner""" + (", ifnull(sbi_doc_category, 'Other') category" if frappe.get_meta("File").has_field("sbi_doc_category") else ", 'Other' category") +
+            (", ifnull(sbi_protected, 0) protected, ifnull(sbi_crypto, '') crypto" if frappe.get_meta("File").has_field("sbi_crypto") else ", 0 protected, '' crypto") + """
+            from `tabFile` where attached_to_doctype='Company' and attached_to_name=%s and is_folder=0 order by creation""", co.name, as_dict=1)
+        for fl in files:
+            fl["by"] = frappe.db.get_value("User", fl.owner, "full_name") or fl.owner
+        cos.append({"name": co.name, "abbr": co.abbr, "gstin": g[0][0] if g else "", "files": files})
+    out["companies"] = cos
+    out["file_cats"] = COMPANY_FILE_CATS
+    done = True
+
+if act == "dc_access_get":
+    users = sql("""select u.name, u.full_name, ifnull(e.name, '') employee, ifnull(e.designation, '') designation
+        from `tabUser` u left join `tabEmployee` e on e.user_id = u.name and e.status = 'Active'
+        where u.enabled = 1 and u.user_type = 'System User' and u.name not in ('Administrator', 'Guest')
+        order by u.full_name""", as_dict=1)
+    owners = []
+    for r in sql("select parent from `tabHas Role` where role='Business Owner' and parenttype='User'"):
+        owners.append(r[0])
+    for u in users:
+        u["level"] = "owner" if u.name in owners else (DC_ACCESS.get(u.name) or "")
+    out["users"] = users
+    done = True
+
+if act == "dc_access_save":
+    if not frappe.get_meta("System Settings").has_field("sbi_dc_access"):
+        frappe.throw("Run the Lite ERP installer first (the access field is missing).")
+    data = json.loads(fd.get("data") or "{}")
+    keep = {}
+    for k in data:
+        lv = data.get(k) or ""
+        if lv in ("view", "edit", "full") and frappe.db.exists("User", k):
+            keep[k] = lv
+    frappe.db.set_value("System Settings", "System Settings", "sbi_dc_access", json.dumps(keep))
+    out["ok"] = 1
+    out["count"] = len(keep)
+    done = True
+
 # ================================================================== files attached to a document (customer PO, quotation, drawings, other)
 FILE_CATS = ["Customer PO", "Quotation", "Drawing", "Scanned copy", "Other"]
 if act in ("doc_files", "doc_file_cat", "doc_file_del"):
@@ -4086,9 +4374,19 @@ if act in ("doc_files", "doc_file_cat", "doc_file_del"):
     if not fdt or not fnm or not frappe.db.exists(fdt, fnm):
         frappe.throw("Open a saved document first.")
     fdoc = frappe.get_doc(fdt, fnm)
-    if not fdoc.has_permission("read"):
+    dc_rec = fdt in ("Customer", "Supplier", "Lead", "Company")
+    dc_need = 3 if fdt == "Company" else 1
+    if fdt == "Company" and DC_LEVEL < 3:
+        frappe.throw("Only the owner, or staff given full Data Centre access, can open SBI documents.")
+    if not (dc_rec and DC_LEVEL >= dc_need) and not fdoc.has_permission("read"):
         frappe.throw("You cannot open " + fnm + ".")
     can_edit = fdoc.has_permission("write") or fdoc.has_permission("submit")
+    if dc_rec:
+        can_edit = DC_LEVEL >= (3 if fdt == "Company" else 2)
+    if fdt == "Company":
+        FILE_CATS = COMPANY_FILE_CATS
+    elif dc_rec:
+        FILE_CATS = PARTY_FILE_CATS
     has_cat = frappe.get_meta("File").has_field("sbi_doc_category")
     if act in ("doc_file_cat", "doc_file_del"):
         if not can_edit:

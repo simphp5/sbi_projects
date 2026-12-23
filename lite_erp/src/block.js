@@ -65,6 +65,7 @@ async function waitFor(fn, ms) {
 
 // ------------------------------------------------------------------ icons (simple stroke icons)
 const ICON_PATHS = {
+	book: "M4 4h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4zM8 4v16M11 9h5M11 13h5",
 	home: "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
 	folder: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
 	receipt: "M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4",
@@ -90,7 +91,7 @@ const ICON_PATHS = {
 	crm: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
 };
 const ICON = (n, cls) => `<svg class="ic ${cls || ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[n] || ICON_PATHS.info}"/></svg>`;
-const MENU_ICON = { me: "user", crm: "crm", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent" };
+const MENU_ICON = { me: "user", crm: "crm", home: "home", projects: "folder", sales: "receipt", purchase: "cart", cash: "wallet", bank: "bank", site: "map", hr: "users", gst: "percent", dc: "book" };
 
 // ------------------------------------------------------------------ small charts (plain SVG, no library)
 function barChart(rows, keys, colors, names) {
@@ -205,6 +206,13 @@ const MENUS = [
 	{ id: "site", label: "Site Summary", items: [
 		["sites", "All sites", "Billed, received, spent, margin"],
 		["cash-position", "Cash with each site", ""],
+	] },
+	{ id: "dc", label: "Data Centre", items: [
+		["dc:clients", "Clients & leads", "Contact persons, quotations given, customer POs, files"],
+		["dc:vendors", "Vendors", "Suppliers: contact persons, POs, bills, files"],
+		["dc:subs", "Subcontractors", "Contact persons, work orders, bills, files"],
+		["dc:sbi", "SBI documents", "GSTIN, MSME / Udyam, PAN … can be locked with a password"],
+		["dc:access", "Who can see this", "Owner only: choose staff and their level"],
 	] },
 	{ id: "hr", label: "HR", items: [
 		["hr-dash", "HR dashboard", "Today's attendance; tap a person for the month"],
@@ -1116,9 +1124,9 @@ function fileOpen(f) {
 	dlg.show();
 }
 // the "add files" block: one picker per kind, and an optional password lock
-function filePickHtml(px, compact) {
+function filePickHtml(px, compact, cats) {
 	return `<div class="fpick ${compact ? "compact" : ""}" data-px="${px}">
-		<div class="fgrid">${FILE_CATS.map((c) => `<label class="fcat"><span>${esc(c)}${c === "Other" ? " files" : c === "Drawing" ? "s" : ""}</span>
+		<div class="fgrid">${(cats || FILE_CATS).map((c) => `<label class="fcat"><span>${esc(c)}${c === "Other" ? " files" : c === "Drawing" ? "s" : ""}</span>
 			<input type="file" multiple class="fp-in" data-cat="${esc(c)}"></label>`).join("")}</div>
 		<label class="fl-lock"><input type="checkbox" class="fp-lock"> 🔒 Lock these files with a password</label>
 		<div class="fp-pw hide"><input type="password" class="fp-p1" placeholder="Password (at least 6 characters)" autocomplete="new-password">
@@ -1140,9 +1148,11 @@ function filePickRead(root) {
 	if (big) return { error: __("{0} is bigger than 25 MB.", [big.file.name]) };
 	return { picks: picks, pw: pw };
 }
-function fileListHtml(files, canEdit) {
+function fileListHtml(files, canEdit, cats) {
 	if (!files.length) return `<div class="text-muted">${__("No documents yet.")}</div>`;
-	const groups = FILE_CATS.map((c) => [c, files.filter((f) => (f.category || "Other") === c)]).filter((g) => g[1].length);
+	cats = (cats || FILE_CATS).slice();
+	files.forEach((f) => { if (cats.indexOf(f.category || "Other") < 0) cats.push(f.category || "Other"); });
+	const groups = cats.map((c) => [c, files.filter((f) => (f.category || "Other") === c)]).filter((g) => g[1].length);
 	return groups.map((g) => `<div class="fgrp"><div class="fgh">${esc(g[0])} <span class="text-muted">(${g[1].length})</span></div>
 		${g[1].map((f) => {
 			let c = {};
@@ -1150,7 +1160,7 @@ function fileListHtml(files, canEdit) {
 			const nm = Number(f.protected) ? (c.name || f.file_name.replace(/\.locked$/, "")) : f.file_name;
 			return `<div class="frow"><a data-dx="open" data-f="${esc(f.name)}">${Number(f.protected) ? "🔒 " : "📄 "}${esc(nm)}</a>
 				<span class="text-muted small">${fileSize(Number(f.protected) ? c.size : f.file_size)} · ${esc(f.by || "")} · ${esc(frappe.datetime.str_to_user(String(f.creation).slice(0, 10)))}</span>
-				${canEdit ? `<select data-dx="cat" data-f="${esc(f.name)}" class="fcatsel">${FILE_CATS.map((x) => `<option ${x === (f.category || "Other") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+				${canEdit ? `<select data-dx="cat" data-f="${esc(f.name)}" class="fcatsel">${cats.map((x) => `<option ${x === (f.category || "Other") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
 				<a class="text-danger" data-dx="del" data-f="${esc(f.name)}" title="${__("Remove")}">✕</a>` : ""}</div>`;
 		}).join("")}</div>`).join("");
 }
@@ -1159,7 +1169,7 @@ async function filesDialog(dt, dn, after) {
 	const dlg = new frappe.ui.Dialog({ title: __("📎 Documents · {0} {1}", [__(dt), dn]), size: "large", fields: [
 		{ fieldname: "list", fieldtype: "HTML" },
 		{ fieldtype: "Section Break", label: __("Add files"), hidden: d.can_edit ? 0 : 1 },
-		{ fieldname: "add", fieldtype: "HTML", options: `<style>${FILE_CSS}</style>${filePickHtml("dl")}` },
+		{ fieldname: "add", fieldtype: "HTML", options: `<style>${FILE_CSS}</style>${filePickHtml("dl", false, d.categories)}` },
 	], primary_action_label: __("Upload"), primary_action: async () => {
 		const box = dlg.$wrapper[0].querySelector(".fpick");
 		const rd = filePickRead(box);
@@ -1178,7 +1188,7 @@ async function filesDialog(dt, dn, after) {
 	} });
 	const refresh = async () => {
 		d = await call("doc_files", { doctype: dt, name: dn });
-		dlg.fields_dict.list.$wrapper.html(`<style>${FILE_CSS}</style>${d.po_no ? `<div class="fpo">${__("Customer PO")}: <b>${esc(d.po_no)}</b>${d.po_date ? " · " + esc(frappe.datetime.str_to_user(d.po_date)) : ""}</div>` : ""}${fileListHtml(d.files || [], d.can_edit)}`);
+		dlg.fields_dict.list.$wrapper.html(`<style>${FILE_CSS}</style>${d.po_no ? `<div class="fpo">${__("Customer PO")}: <b>${esc(d.po_no)}</b>${d.po_date ? " · " + esc(frappe.datetime.str_to_user(d.po_date)) : ""}</div>` : ""}${fileListHtml(d.files || [], d.can_edit, d.categories)}`);
 		if (after) after(d);
 	};
 	if (!d.can_edit) dlg.get_primary_btn().addClass("hide");
@@ -1437,6 +1447,206 @@ async function partyDialog(kind, party, pre, done) {
 	d.show();
 }
 // Suppliers / Customers page
+// ------------------------------------------------------------------ DATA CENTRE
+// one place for client, vendor and subcontractor details (contact persons, quotations given, customer POs, POs, bills, files)
+// and SBI's own documents. Owner + Administrator always; others at the level the owner gives (view / edit / full).
+const DC_KINDS = { clients: ["Clients & leads", "client"], vendors: ["Vendors", "vendor"], subs: ["Subcontractors", "subcontractor"] };
+async function viewDc(kind) {
+	const K = DC_KINDS[kind] || DC_KINDS.clients;
+	S.dcKind = kind;
+	S.here = () => viewDc(kind);
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], [K[0], null]]);
+	S.dcQ = S.dcQ || {};
+	const qv = S.dcQ[kind] || "", off = S.dcOff && S.dcOff[kind];
+	if (!S.dcKeep) loading();
+	S.dcKeep = false;
+	let r;
+	try { r = await call("dc_list", { kind: kind, q: qv, show_inactive: off ? 1 : 0 }); } catch (e) { showView(`<div class="hint">Could not open the Data Centre.</div>`); return; }
+	S.dcCan = r;
+	const rows = r.rows || [];
+	const nCust = rows.filter((x) => x.dt === "Customer").length, nLead = rows.filter((x) => x.dt === "Lead").length;
+	let h = `<h2 class="t">${esc(K[0])} <span class="muted">${rows.length}${kind === "clients" ? ` · ${nCust} customers, ${nLead} leads` : ""}</span></h2>
+		<div class="sub">${kind === "clients" ? "Customers (they gave SBI a PO / work) and leads (enquiries not yet converted). Click a name to see contact persons, quotations SBI gave, customer POs and files."
+			: kind === "subs" ? "Suppliers marked Subcontractor, or given a purchase order marked Subcontract. Click a name for contact persons, work orders, bills and files."
+			: "Suppliers SBI buys from. Click a name for contact persons, purchase orders, bills and files."}</div>
+		<div class="bar"><input id="dc-q" value="${esc(qv)}" placeholder="Search name, GSTIN, mobile or e-mail" style="min-width:300px">
+			<button class="btn" data-act="dc-search" data-k="${kind}">Search</button>
+			<label class="muted" style="margin:0 8px"><input type="checkbox" data-act="dc-off" data-k="${kind}" ${off ? "checked" : ""}> show inactive</label>
+			<span style="flex:1"></span>
+			${r.can_edit ? (kind === "clients" ? `<button class="btn" data-act="dc-new-lead">+ New lead</button> <button class="btn pri" data-act="dc-new" data-k="${kind}">+ New customer</button>`
+				: `<button class="btn pri" data-act="dc-new" data-k="${kind}">+ New ${esc(K[1])}</button>`) : ""}</div>
+		<div class="box dcl"><table><thead><tr><th>Name</th><th>Contact person</th><th>Mobile / e-mail</th><th>Referred by</th>
+			<th class="r">${kind === "clients" ? "Quotations · POs" : "Orders"}</th><th class="r">Files</th></tr></thead><tbody>`;
+	rows.forEach((x) => {
+		h += `<tr class="dc-row" data-act="dc-open" data-dt="${esc(x.dt)}" data-n="${esc(x.name)}"${x.disabled ? ` style="opacity:.55"` : ""}>
+			<td><b>${esc(x.pname || x.name)}</b> ${x.dt === "Lead" ? `<span class="pill blue" title="Enquiry, not yet a customer">lead${x.lead_status ? " · " + esc(x.lead_status) : ""}</span>` : ""}
+				${x.disabled ? `<span class="pill">inactive</span>` : ""}
+				<div class="muted">${x.gstin ? "GSTIN " + esc(x.gstin) : x.dt === "Lead" ? esc(x.name) : `<span class="neg">no GSTIN</span>`}</div></td>
+			<td>${esc(x.contact || "")}${x.designation ? `<div class="muted">${esc(x.designation)}</div>` : ""}${x.contacts > 1 ? `<div class="muted">+${x.contacts - 1} more</div>` : ""}</td>
+			<td>${x.mobile ? `<a href="tel:${esc(x.mobile)}" onclick="event.stopPropagation()">${esc(x.mobile)}</a>` : ""}${x.email ? `<div class="muted">${esc(x.email)}</div>` : ""}</td>
+			<td>${esc(x.referred || "")}</td>
+			<td class="r">${kind === "clients" ? `${x.quotations || 0} · ${x.orders || 0}` : (x.orders || 0)}</td>
+			<td class="r">${x.files ? `📎 ${x.files}` : ""}</td></tr>`;
+	});
+	if (!rows.length) h += `<tr><td colspan="6" class="hint">Nothing found${qv ? " for “" + esc(qv) + "”" : ""}.</td></tr>`;
+	h += `</tbody></table></div>`;
+	showView(h);
+	const box = q("#dc-q");
+	if (box) box.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.dcQ[kind] = box.value.trim(); viewDc(kind); } });
+	if (box && qv) { box.focus(); box.setSelectionRange(qv.length, qv.length); }
+}
+
+async function dcDetail(dt, name, kind) {
+	S.here = () => dcDetail(dt, name, kind);
+	S.current = S.here;
+	setMenu("dc");
+	kind = kind || (dt === "Supplier" ? (S.dcKind === "subs" ? "subs" : "vendors") : "clients");
+	saveNav({ v: "go", key: "dc:" + kind, menu: "dc" });
+	loading();
+	let r;
+	try { r = await call("dc_get", { doctype: dt, name: name }); } catch (e) { return; }
+	const x = r.rec, K = DC_KINDS[kind] || DC_KINDS.clients;
+	S.dcRec = r;
+	crumbs([["Data Centre", null], [K[0], () => viewDc(kind)], [x.pname, null]]);
+	const amt = (v) => (r.hide_amounts ? "" : money(v));
+	const docRow = (d0, ddt, extra) => `<tr><td><a data-act="open" data-dt="${ddt}" data-name="${esc(d0.name)}"><b>${esc(d0.name)}</b></a>${extra || ""}</td><td>${dt0(d0.date)}</td>
+		<td>${esc(d0.project ? pLabel(findProject(d0.project) || { name: d0.project }) : "")}</td><td class="r">${amt(d0.g)}</td><td>${statusPill(d0.status, d0.docstatus)}</td></tr>`;
+	const dt0 = (v) => (v ? dt(v) : "");
+	const table = (title, rows, ddt, hd, fn) => `<div class="box"><h3>${title} <span class="muted">${rows.length}</span></h3>${rows.length
+		? `<table><thead><tr><th>${hd || "No."}</th><th>Date</th><th>Project</th><th class="r">${r.hide_amounts ? "" : "Amount"}</th><th>Status</th></tr></thead><tbody>${rows.map((d0) => docRow(d0, ddt, fn ? fn(d0) : "")).join("")}</tbody></table>`
+		: `<div class="hint">None yet.</div>`}</div>`;
+	const contacts = (x.contacts || []).slice();
+	if (dt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
+	let h = `<div class="dc-head"><div><h2 class="t">${esc(x.pname)}</h2>
+			<div class="dc-tags">${dt === "Lead" ? `<span class="pill blue">Lead · ${esc(x.lead_status || "")}</span>` : `<span class="pill">${dt === "Customer" ? "Customer" : "Supplier"}</span>`}
+				${x.subcontractor ? `<span class="pill orange">Subcontractor</span>` : ""}
+				${x.disabled ? `<span class="pill red">Inactive</span>` : `<span class="pill green">Active</span>`}
+				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : dt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
+				<span class="muted">· ${esc(x.name)}</span></div></div>
+			<div class="dc-acts">${r.can_edit ? `<button class="btn pri" data-act="dc-edit">✎ Edit details &amp; contacts</button>` : ""}
+				<button class="btn" data-act="dc-files">📎 Files (${(x.files || []).length})</button>
+				${dt !== "Lead" && r.can_edit ? `<button class="btn" data-act="dc-gst">GSTIN / address</button>` : ""}
+				<button class="btn" data-act="dc-form">Open full form ↗</button></div></div>
+		<div class="grid2"><div class="box"><h3>Contact persons <span class="muted">${contacts.length}</span></h3>${contacts.length ? `<table><thead><tr><th>Name</th><th>Designation</th><th>Mobile</th><th>E-mail</th></tr></thead><tbody>${contacts.map((c) => `<tr>
+				<td><b>${esc((c.first_name || "") + " " + (c.last_name || ""))}</b>${Number(c.is_primary) ? ` <span class="pill green">main</span>` : ""}</td><td>${esc(c.designation || "")}</td>
+				<td>${c.mobile ? `<a href="tel:${esc(c.mobile)}">${esc(c.mobile)}</a>` : ""}</td><td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}</td></tr>`).join("")}</tbody></table>`
+				: `<div class="hint">No contact person yet.${r.can_edit ? " Click “Edit details & contacts” to add." : ""}</div>`}
+			${dt === "Lead" && (x.contact2 || {}).name ? `<div class="muted" style="margin-top:6px">2nd contact: <b>${esc(x.contact2.name)}</b> ${esc(x.contact2.mobile || "")}</div>` : ""}
+			${dt === "Lead" && (x.architect || {}).name ? `<div class="muted">Architect / consultant: <b>${esc(x.architect.name)}</b> ${esc(x.architect.mobile || "")} ${esc(x.architect.email || "")}</div>` : ""}</div>
+			<div class="box"><h3>Details</h3><table class="kv"><tbody>
+				<tr><td>Referred by</td><td><b>${esc(x.referred_by || "—")}</b>${x.referred_mobile ? " · " + esc(x.referred_mobile) : ""}</td></tr>
+				<tr><td>Status</td><td>${x.disabled ? "Inactive" : "Active"}</td></tr>
+				${(x.addresses || []).map((a) => `<tr><td>Address</td><td>${esc([a.address_line1, a.address_line2, a.city, a.state, a.pincode].filter(Boolean).join(", "))}${a.gstin ? `<div class="muted">GSTIN ${esc(a.gstin)}</div>` : ""}</td></tr>`).join("")}
+				<tr><td>Remarks</td><td>${x.remarks ? esc(x.remarks).replace(/\n/g, "<br>") : `<span class="muted">—</span>`}</td></tr></tbody></table></div></div>`;
+	if (dt === "Customer" || dt === "Lead") h += table("Quotations given by SBI", x.quotations || [], "Quotation", "Quotation");
+	if (dt === "Customer") {
+		h += table("Customer POs / sales orders (work given to SBI)", x.orders || [], "Sales Order", "Sales order", (d0) => `${d0.po_no ? `<div class="muted">Customer PO <b>${esc(d0.po_no)}</b>${d0.po_date ? " · " + dt(d0.po_date) : ""}</div>` : ""}${d0.files ? ` <a class="muted" data-act="dc-docfiles" data-dt="Sales Order" data-n="${esc(d0.name)}">📎 ${d0.files}</a>` : ""}`);
+		h += table("Sales invoices", x.invoices || [], "Sales Invoice", "Invoice");
+	}
+	if (dt === "Supplier") {
+		h += table(x.subcontractor ? "Work orders / purchase orders" : "Purchase orders", x.orders || [], "Purchase Order", "PO", (d0) => (Number(d0.subcontract) ? ` <span class="pill orange">subcontract</span>` : ""));
+		h += table("Bills (purchase invoices)", x.invoices || [], "Purchase Invoice", "Bill", (d0) => (d0.bill_no ? `<div class="muted">bill ${esc(d0.bill_no)}</div>` : ""));
+	}
+	h += `<div class="box"><h3>Files <span class="muted">${(x.files || []).length}</span> <button class="btn sm" data-act="dc-files" style="margin-left:8px">${r.can_edit ? "Add / manage files" : "Open files"}</button></h3>
+		<style>${FILE_CSS}</style><div class="dc-files">${fileListHtml(x.files || [], false, r.file_cats)}</div></div>`;
+	showView(h);
+	q("#view").querySelectorAll(".dc-files [data-dx=open]").forEach((a) => a.addEventListener("click", () => { const f = (x.files || []).find((y) => y.name === a.dataset.f); if (f) fileOpen(f); }));
+}
+
+function dcEdit() {
+	const r = S.dcRec;
+	if (!r) return;
+	const x = r.rec, dt = x.doctype;
+	const rows = (x.contacts || []).map((c) => ({ name: c.name, first_name: c.first_name, last_name: c.last_name, designation: c.designation, mobile: c.mobile, email: c.email, is_primary: Number(c.is_primary) ? 1 : 0 }));
+	if (!rows.length && dt === "Lead" && x.lead_contact && x.lead_contact.name) rows.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, is_primary: 1 });
+	const d = new frappe.ui.Dialog({ title: __("Edit · {0}", [x.pname]), size: "extra-large", fields: [
+		{ fieldtype: "Check", fieldname: "active", label: __("Active (uncheck when no longer working with them)"), default: x.disabled ? 0 : 1 },
+		dt === "Supplier" ? { fieldtype: "Check", fieldname: "subcontractor", label: __("Subcontractor (labour / job work, not material)"), default: x.subcontractor ? 1 : 0 } : { fieldtype: "HTML", fieldname: "sp" },
+		{ fieldtype: "Column Break" },
+		{ fieldtype: "Data", fieldname: "referred_by", label: __("Referred by"), default: x.referred_by || "", description: __("Who introduced them to SBI") },
+		{ fieldtype: "Section Break", label: __("Contact persons") },
+		{ fieldtype: "Table", fieldname: "contacts", in_place_edit: true, data: rows, fields: [
+			{ fieldtype: "Data", fieldname: "name", label: "ID", hidden: 1 },
+			{ fieldtype: "Data", fieldname: "first_name", label: __("Name"), in_list_view: 1, reqd: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "designation", label: __("Designation"), in_list_view: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "mobile", label: __("Contact no."), in_list_view: 1, columns: 2 },
+			{ fieldtype: "Data", fieldname: "email", label: __("E-mail"), in_list_view: 1, columns: 3 },
+			{ fieldtype: "Check", fieldname: "is_primary", label: __("Main"), in_list_view: 1, columns: 1 },
+		] },
+		{ fieldtype: "HTML", options: `<div class="small text-muted">${__("Removing a row only takes the person off this list; the contact record itself stays.")}</div>` },
+		{ fieldtype: "Section Break", label: __("Remarks") },
+		{ fieldtype: "Small Text", fieldname: "remarks", default: x.remarks || "" },
+	], primary_action_label: __("Save"), primary_action: async (v) => {
+		d.disable_primary_action();
+		try {
+			await call("dc_save", { doctype: dt, name: x.name, data: JSON.stringify({ active: v.active ? 1 : 0, subcontractor: v.subcontractor ? 1 : 0,
+				referred_by: v.referred_by || "", remarks: v.remarks || "",
+				contacts: (v.contacts || []).filter((c) => c.first_name).map((c) => ({ name: c.name || "", first_name: c.first_name, designation: c.designation || "",
+					mobile: c.mobile || "", email: c.email || "", is_primary: c.is_primary ? 1 : 0 })) }) });
+			d.hide();
+			frappe.show_alert({ message: __("Saved"), indicator: "green" }, 3);
+			dcDetail(dt, x.name);
+		} catch (e) { d.enable_primary_action(); }
+	} });
+	d.show();
+}
+
+async function viewDcSbi() {
+	S.here = () => viewDcSbi();
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], ["SBI documents", null]]);
+	loading();
+	let r;
+	try { r = await call("dc_company_files", {}); } catch (e) { showView(`<div class="hint">Only the owner, or staff given full Data Centre access, can see SBI documents.</div>`); return; }
+	S.dcCo = r;
+	let h = `<h2 class="t">SBI documents</h2>
+		<div class="sub">The company's own papers: GST certificate, MSME / Udyam, PAN / TAN, bank letters, ISO, insurance, tender profile … Tick “Lock these files with a password” when uploading anything private — a locked file opens only with its password.</div>`;
+	(r.companies || []).forEach((c) => {
+		h += `<div class="box"><h3>🏢 ${esc(c.name)} ${c.gstin ? `<span class="muted">GSTIN ${esc(c.gstin)}</span>` : ""}
+			<button class="btn sm pri" data-act="dc-co-files" data-c="${esc(c.name)}" style="margin-left:8px">${r.can_company ? "Add / manage files" : "Open files"}</button></h3>
+			<style>${FILE_CSS}</style><div class="dc-cofiles" data-c="${esc(c.name)}">${fileListHtml(c.files || [], false, r.file_cats)}</div></div>`;
+	});
+	showView(h);
+	q("#view").querySelectorAll(".dc-cofiles").forEach((wrap) => {
+		const c = (r.companies || []).find((y) => y.name === wrap.dataset.c) || { files: [] };
+		wrap.querySelectorAll("[data-dx=open]").forEach((a) => a.addEventListener("click", () => { const f = c.files.find((y) => y.name === a.dataset.f); if (f) fileOpen(f); }));
+	});
+}
+
+async function viewDcAccess() {
+	S.here = () => viewDcAccess();
+	S.current = S.here;
+	setMenu("dc");
+	crumbs([["Data Centre", null], ["Who can see this", null]]);
+	loading();
+	let r;
+	try { r = await call("dc_access_get", {}); } catch (e) { showView(`<div class="hint">Only the owner or Administrator can choose who sees the Data Centre.</div>`); return; }
+	const LV = [["", "No access"], ["view", "View – see details and open files"], ["edit", "Edit – also add / change details, contacts and files"], ["full", "Full – also SBI's own documents"]];
+	let h = `<h2 class="t">Who can see the Data Centre</h2>
+		<div class="sub">You (the owner) and Administrator always see everything. Pick a level for each person who needs it; everyone else does not see the Data Centre menu at all.
+			A file locked with a password still needs its password, whatever the level.</div>
+		<div class="bar"><input id="dca-q" placeholder="Search a name" style="min-width:240px"><span style="flex:1"></span><button class="btn pri" data-act="dc-acc-save">Save</button></div>
+		<div class="box"><table><thead><tr><th>Person</th><th>Login</th><th>Level</th></tr></thead><tbody>`;
+	(r.users || []).forEach((u) => {
+		h += `<tr class="dca-row" data-s="${esc(((u.full_name || "") + " " + u.name + " " + (u.designation || "")).toLowerCase())}"><td><b>${esc(u.full_name || u.name)}</b>${u.designation ? `<div class="muted">${esc(u.designation)}</div>` : ""}</td>
+			<td class="muted">${esc(u.name)}</td>
+			<td>${u.level === "owner" ? `<span class="pill green">Owner – everything</span>` : `<select class="dca-lv" data-u="${esc(u.name)}">${LV.map((l) => `<option value="${l[0]}" ${l[0] === (u.level || "") ? "selected" : ""}>${esc(l[1])}</option>`).join("")}</select>`}</td></tr>`;
+	});
+	h += `</tbody></table></div>`;
+	showView(h);
+	const s0 = q("#dca-q");
+	if (s0) s0.addEventListener("input", () => { const t = s0.value.toLowerCase().trim(); R.querySelectorAll(".dca-row").forEach((tr) => tr.classList.toggle("hide", !!t && tr.dataset.s.indexOf(t) < 0)); });
+}
+async function dcAccessSave() {
+	const data = {};
+	R.querySelectorAll(".dca-lv").forEach((sel) => { if (sel.value) data[sel.dataset.u] = sel.value; });
+	const r = await call("dc_access_save", { data: JSON.stringify(data) });
+	frappe.show_alert({ message: __("Saved – {0} people have Data Centre access", [r.count || 0]), indicator: "green" }, 5);
+}
+
 async function viewParties(kind) {
 	const who = kind === "purchase" ? "Suppliers" : "Customers", one = kind === "purchase" ? "supplier" : "customer";
 	S.here = () => viewParties(kind);
@@ -1700,6 +1910,7 @@ function go(key, menuId) {
 	if (kind === "new" && arg === "Lead") return viewLead(null);
 	if (kind === "new") return frameNew(arg, { company: S.company });
 	if (kind === "parties") return viewParties(arg === "sales" ? "sales" : "purchase");
+	if (kind === "dc") return arg === "sbi" ? viewDcSbi() : arg === "access" ? viewDcAccess() : viewDc(arg || "clients");
 	if (kind === "list") return frameList(arg, S.company && NO_COMPANY.indexOf(arg) < 0 ? { company: S.company } : {}, arg);
 	if (kind === "report") {
 		crumbs([[arg, null]], openTabLink());
@@ -6868,6 +7079,18 @@ async function boqSave(el) {
 
 // ------------------------------------------------------------------ HELP (written for someone new to computers and ERP)
 const HELP = {
+	dc: { title: "Data Centre (clients, vendors, subcontractors, SBI documents)", where: "Data Centre menu", color: "#0f766e",
+		intro: "The Data Centre is SBI's address book and file cupboard in one place. For every client, vendor and subcontractor you see who to call, what SBI quoted, what work they gave, and their papers.",
+		steps: [["Pick a list", "Data Centre → Clients & leads, Vendors or Subcontractors. Type a few letters in the search box to find someone."],
+			["Open a name", "Click the name. You see the contact persons with phone and e-mail, who referred them, the quotations SBI gave, the customer POs (work given to SBI), bills and files."],
+			["Add or change details", "Click “Edit details & contacts”. Add each contact person in a row: name, designation, contact number, e-mail. Tick “Active” only while you work with them."],
+			["Keep their papers", "Click “Files” to upload GST certificate, PAN, agreement, quotation, PO … Tick “Lock these files with a password” for anything private."],
+			["SBI's own papers", "Data Centre → SBI documents keeps SBI's GST certificate, MSME / Udyam, PAN and others."],
+			["Who can see it", "Only Siva and Administrator see this at first. Data Centre → Who can see this: pick staff and give View, Edit or Full."]],
+		example: "A client calls and you don't remember who their site engineer is. Open Data Centre → Clients & leads, type the client's name, click it: the engineer's name, phone and e-mail are right there, with the PO they gave SBI.",
+		words: [["Lead", "An enquiry – a client who has not given SBI work yet."], ["Customer PO", "The order the client gives SBI for the work."],
+			["Subcontractor", "A contractor SBI gives part of the work to (labour / job work)."], ["Locked file", "A file that opens only with its password."]],
+		links: [["dc:clients", "Open Clients & leads"], ["dc:vendors", "Open Vendors"], ["dc:sbi", "Open SBI documents"]] },
 	home: { title: "Home", where: "Click “Lite ERP” at the top left", color: "#c8102e",
 		intro: "Home is like the front page of a newspaper. It tells you, in one look, how the company is doing today.",
 		steps: [["Look at the boxes", "Each box shows one number. For example “To receive from customers” is the money customers still have to pay you."],
@@ -6998,7 +7221,7 @@ const HELP = {
 		words: [["Output GST", "GST you collected from customers."], ["Input credit (ITC)", "GST you paid to suppliers. It reduces the GST you have to pay."]],
 		links: [["gst", "GST to pay"]] },
 };
-const HELP_ORDER = ["me", "home", "crm", "projects", "sales", "purchase", "cash", "bank", "site", "hr", "gst"];
+const HELP_ORDER = ["me", "home", "crm", "projects", "sales", "purchase", "cash", "bank", "site", "dc", "hr", "gst"];
 const GLOSSARY = [
 	["ERP", "Software that keeps all company records – bills, money, stock, workers – in one place."],
 	["Company", "Shiv Bharat has two companies (two GST numbers). The box at the top right chooses which one you are looking at."],
@@ -7367,6 +7590,41 @@ R.addEventListener("click", async (e) => {
 	else if (a === "pn-create") pnCreate(el);
 	else if (a === "pn-open") frameForm("Project", el.dataset.n, [["Projects", () => go("projects", "projects")]]);
 	else if (a === "bk-det") bankDetails(el.dataset.txn);
+	else if (a === "dc-open") dcDetail(el.dataset.dt, el.dataset.n, S.dcKind);
+	else if (a === "dc-search") { S.dcQ = S.dcQ || {}; S.dcQ[el.dataset.k] = (val("#dc-q") || "").trim(); viewDc(el.dataset.k); }
+	else if (a === "dc-off") { S.dcOff = S.dcOff || {}; S.dcOff[el.dataset.k] = el.checked; viewDc(el.dataset.k); }
+	else if (a === "dc-new") {
+		const k = el.dataset.k;
+		partyDialog(k === "clients" ? "sales" : "purchase", null, {}, async (made) => {
+			if (made && k === "subs") await call("dc_save", { doctype: "Supplier", name: made, data: JSON.stringify({ subcontractor: 1 }) });
+			if (made) dcDetail(k === "clients" ? "Customer" : "Supplier", made, k);
+		});
+	}
+	else if (a === "dc-new-lead") viewLead(null);
+	else if (a === "dc-edit") dcEdit();
+	else if (a === "dc-files") {
+		const x = (S.dcRec || {}).rec;
+		if (x) filesDialog(x.doctype, x.name, (fd0) => {
+			x.files = fd0.files || [];
+			const w = R.querySelector(".dc-files");
+			if (!w) return;
+			w.innerHTML = fileListHtml(x.files, false, (S.dcRec || {}).file_cats);
+			w.querySelectorAll("[data-dx=open]").forEach((a2) => a2.addEventListener("click", () => { const f = x.files.find((y) => y.name === a2.dataset.f); if (f) fileOpen(f); }));
+		});
+	}
+	else if (a === "dc-docfiles") filesDialog(el.dataset.dt, el.dataset.n);
+	else if (a === "dc-gst") { const x = (S.dcRec || {}).rec; if (x) partyDialog(x.doctype === "Customer" ? "sales" : "purchase", x.name, null, () => dcDetail(x.doctype, x.name)); }
+	else if (a === "dc-form") { const x = (S.dcRec || {}).rec; if (x) frameForm(x.doctype, x.name, [["Data Centre", () => dcDetail(x.doctype, x.name)]]); }
+	else if (a === "dc-co-files") {
+		const cn = el.dataset.c;
+		filesDialog("Company", cn, (fd0) => {
+			const w = R.querySelector(`.dc-cofiles[data-c="${CSS.escape(cn)}"]`);
+			if (!w) return;
+			w.innerHTML = fileListHtml(fd0.files || [], false, (S.dcCo || {}).file_cats);
+			w.querySelectorAll("[data-dx=open]").forEach((a2) => a2.addEventListener("click", () => { const f = (fd0.files || []).find((y) => y.name === a2.dataset.f); if (f) fileOpen(f); }));
+		});
+	}
+	else if (a === "dc-acc-save") dcAccessSave();
 	else if (a === "bk-tl") bankTallyUse(el.dataset.txn, false);
 	else if (a === "bk-mkpi") bankMakePi(el.dataset.txn);
 	else if (a === "bk-tl-no") bankTallyUse(el.dataset.txn, true);
@@ -7640,6 +7898,9 @@ call("init").then((d) => {
 	S.hideAmt = !!d.hide_amounts;
 	S.amtDoctypes = d.amount_doctypes || [];
 	S.me = d.me || null;
+	S.dcLevel = Number(d.dc_level || 0);
+	{ const dm = MENUS.find((m) => m.id === "dc");
+		if (dm) dm.items = dm.items.filter((it) => !((it[0] === "dc:access" && S.scope !== "all") || (it[0] === "dc:sbi" && S.dcLevel < 3))); }
 	if (!S.me) { const mi = MENUS.findIndex((m) => m.id === "me"); if (mi >= 0) MENUS.splice(mi, 1); const hi = HELP_ORDER.indexOf("me"); if (hi >= 0) HELP_ORDER.splice(hi, 1); }
 	if (S.scope !== "all") {
 		// limited login (HR, staff, sales…): keep only the menus this login may use
