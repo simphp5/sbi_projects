@@ -88,7 +88,11 @@ fixtures = [
 # ---------------------------------------------------------------------------
 # SBI: open the print view in a new browser tab
 # ---------------------------------------------------------------------------
-app_include_js = "/assets/sbi_projects/js/sbi_print_newtab.js"
+app_include_js = [
+    "/assets/sbi_projects/js/sbi_print_newtab.js",
+    # Lite ERP opens first after login / on /desk, and an empty Lite ERP page reloads itself
+    "/assets/sbi_projects/js/sbi_lite_home.js",
+]
 
 
 # --- SBI print format wiring (auto-added) ---
