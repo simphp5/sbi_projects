@@ -1535,7 +1535,7 @@ if act == "bank_list":
         if t.st:
             if t.mname and t.mdt:
                 t["minfo"] = sql("select " + ("customer_name" if t.mdt == "Sales Invoice" else "supplier_name") +
-                    " party, base_grand_total g, project from `tab" + t.mdt + "` where name=%s", t.mname, as_dict=1)
+                    " party, base_grand_total g, project, docstatus ds from `tab" + t.mdt + "` where name=%s", t.mname, as_dict=1)
             continue
         amt = frappe.utils.flt(t.deposit) or frappe.utils.flt(t.withdrawal)
         dt_ = "Sales Invoice" if frappe.utils.flt(t.deposit) > 0 else "Purchase Invoice"
@@ -1764,6 +1764,9 @@ if act in ("bank_make_pi", "bank_make_doc"):
         series_i = "SBIPPL/" if abbr == "SBIPPL" else "SBI/"
     elif abbr == "SBIPPL" and "SBI-Pvt/26-27/.####" in (frappe.get_meta("Purchase Order").get_field("naming_series").options or ""):
         series_o = "SBI-Pvt/26-27/.####"
+    as_draft = frappe.utils.cint(data.get("draft"))
+    subc = frappe.utils.cint(data.get("subcontract")) and not m_in
+    amt_bank = frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)
     made = {}
     docs = []
     if frappe.utils.cint(data.get("make_order")):
@@ -1827,22 +1830,29 @@ if act in ("bank_make_pi", "bank_make_doc"):
                 if tc_ and tc_ != "No GST" and d.meta.has_field("tax_category") and frappe.db.exists("Tax Category", tc_):
                     d.tax_category = tc_
                 d.append_taxes_from_master()
+        if d.meta.has_field("sbi_bank_txn"):
+            d.sbi_bank_txn = txn
+        if subc and d.meta.has_field("sbi_subcontract"):
+            d.sbi_subcontract = 1
         d.flags.ignore_permissions = True
         d.insert()
-        d.submit()
+        if dtx == ODT or not as_draft:
+            d.submit()
+        d.add_comment("Comment", "Made from Daily bank check: bank line " + txn + " of " + str(bt.date) + ", " + ("received " if m_in else "paid ")
+            + frappe.utils.fmt_money(amt_bank, currency="INR") + ((" · Tally " + (data.get("tally") or "")) if data.get("tally") else ""))
         made[dtx] = d.name
         if dtx == ODT:
             order = d
         inv = d
     tl = (data.get("tally") or "").strip()
     frappe.db.set_value("Bank Transaction", txn, {"sbi_check_status": "Matched", "sbi_match_doctype": IDT, "sbi_match_name": inv.name,
-        "sbi_remarks": ("Made from bank check" + ((" · " + ODT + " " + order.name) if order else "") + ((" · Tally " + tl) if tl else ""))[:140],
+        "sbi_remarks": ("Made from bank check" + (" · invoice is a draft" if as_draft else "") + ((" · " + ODT + " " + order.name) if order else "") + ((" · Tally " + tl) if tl else ""))[:140],
         "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now()})
     if frappe.get_meta("Bank Transaction").has_field("sbi_party_type"):
         frappe.db.set_value("Bank Transaction", txn, {"sbi_party_type": "Client" if m_in else ("Vendor with GST" if p_gstin else "Vendor without GST"),
             "sbi_party_doctype": PDT, "sbi_party": party, "sbi_party_name": (frappe.db.get_value(PDT, party, PFLD + "_name") or party)[:140],
             "sbi_cost_center": cc, "sbi_project": prj, "sbi_inv_needed": "Yes"})
-    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges,
+    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges, "draft": as_draft,
         "bank_amount": frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)}
     done = True
 
@@ -1906,6 +1916,10 @@ if act == "bank_det_opts":
         where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' order by a.is_your_company_address desc limit 1""", bco) \
         if frappe.get_meta("Address").has_field("gstin") else []
     out["company_gstin"] = cg[0][0] if cg else ""
+    ca = sql("""select a.address_line1, a.city, a.state, a.pincode from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = 'Company' and dl.link_name = %s order by a.is_your_company_address desc, a.is_primary_address desc limit 1""", bco, as_dict=1)
+    out["company_info"] = {"name": bco, "gstin": out["company_gstin"],
+        "address": ", ".join([x for x in [ca[0].address_line1, ca[0].city, ca[0].state, ca[0].pincode] if x]) if ca else ""}
     out["tax_tpl"] = {}
     for tdt in ["Purchase Taxes and Charges Template", "Sales Taxes and Charges Template"]:
         tl = []
@@ -6801,12 +6815,14 @@ const SIMPLE_FORMS = {
 		"company_gstin", "place_of_supply", "items", "total_qty", "total", "apply_discount_on", "additional_discount_percentage", "discount_amount",
 		"taxes_and_charges", "tax_category", "taxes", "net_total", "total_taxes_and_charges", "rounding_adjustment", "grand_total", "rounded_total", "in_words",
 		"sbi_po_terms_btns", "payment_terms_template", "payment_schedule", "tc_name", "terms", "project", "cost_center", "transaction_date", "company",
-		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received"],
+		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received",
+		"sbi_subcontract", "sbi_bank_txn"],
 		labels: { set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST template", shipping_address: "Site address (deliver to)",
 			project: "Project (needed before submit)",
 			billing_address: "SBI billing address", tc_name: "Terms & conditions", payment_terms_template: "Payment terms" } },
 	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
-		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
+		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount",
+		"sbi_subcontract", "sbi_bank_txn"],
 		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project (needed before submit)", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
 };
 function frameForms() {
@@ -11959,6 +11975,7 @@ async function viewBankCheck(accName, show) {
 		if (t.st === "Matched") {
 			const mi = (t.minfo || [])[0] || {};
 			h += `<span class="pill green">✔ Matched</span> <a data-act="open" data-dt="${esc(t.mdt)}" data-name="${esc(t.mname)}">${esc(t.mname)}</a>
+				${mi.ds === 0 ? `<span class="pill orange" title="Open it, check and submit">draft – check &amp; submit</span>` : mi.ds === 2 ? `<span class="pill red">cancelled</span>` : ""}
 				<span class="muted">${esc(mi.party || "")}${mi.g ? " · " + money(mi.g) : ""}${mi.project ? " · " + esc(pLabel(findProject(mi.project))) : ""}</span>
 				${t.remarks ? `<span class="muted"> · ${esc(t.remarks)}</span>` : ""}
 				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>${bdLine(t, false)}`;
@@ -12089,12 +12106,13 @@ async function bankDetails(txn) {
 			...docTaxFields(inn, o, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`),
 			{ fieldtype: "Section Break" },
 			{ fieldtype: "HTML", fieldname: "doc_calc" },
+			...docOptFields(inn, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`),
 		],
 		primary_action_label: __("Save and continue"),
 		primary_action: (v) => bankDetSave(dlg, t, o, v),
 	});
 	dlg.fields_dict.head.$wrapper.html(BD_CSS + `<div class="bd-head"><b>${dt(t.date)}</b> · ${frappe.utils.escape_html(t.description || "")}${t.ref ? ` · ref ${frappe.utils.escape_html(t.ref)}` : ""}
-		<div class="${inn ? "text-success" : "text-danger"}" style="font-weight:600;margin-top:4px">${inn ? "Money in" : "Money out"} ${money(amt)}</div></div>`);
+		<div class="${inn ? "text-success" : "text-danger"}" style="font-weight:600;margin-top:4px">${inn ? "Money in" : "Money out"} ${money(amt)}</div>${companyLine(o)}</div>`);
 	const inp = dlg.fields_dict.party_name.$input[0];
 	inp.value = name0;
 	let aw = null;
@@ -12151,6 +12169,7 @@ async function bankDetails(txn) {
 		pin.addEventListener("focus", () => pa.evaluate());
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
+	if (dlg.fields_dict.subcontract) dlg.fields_dict.subcontract.df.onchange = () => subcCc(dlg, o);
 	dlg.show();
 	docLinesWatch(dlg, amt, "doc_calc", o, inn);
 	{ const r0 = bdResolve(o, dlg.get_value("who") || "", inp.value); docTaxAuto(dlg, inn, o, r0.doctype === (inn ? "Customer" : "Supplier") ? r0.name : ""); }
@@ -12195,9 +12214,9 @@ async function bankDetSave(dlg, t, o, v) {
 		try {
 			const r = await call("bank_make_doc", { txn: t.name, data: JSON.stringify({ party: party, bill_no: v.bill_no || "", bill_date: v.bill_date || t.date,
 				project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines), make_order: v.make_order ? 1 : 0,
-				tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
+				tax_category: v.tax_category || "", taxes_template: v.taxes_template || "", draft: v.draft ? 1 : 0, subcontract: v.subcontract ? 1 : 0,
 				tally: (t.tally || {}).voucher || "" }) });
-			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
+			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + (r.draft ? __("made as draft and matched – check and submit it") : __("made and matched")), indicator: "green" }, 8);
 			return bankRefresh();
 		} catch (e) { return bankRefresh(); }
 	}
@@ -12334,6 +12353,28 @@ function docLinesTotal(rows) {
 	(rows || []).forEach((r) => { const n = Number(r.qty || 0) * Number(r.rate || 0); net += n; tax += n * Number(r.gst_rate || 0) / 100; });
 	return { net: net, tax: tax, total: net + tax };
 }
+// last part of the popups: invoice as draft (ticked), subcontract (purchase)
+function docOptFields(inn, depends) {
+	const dep = (f) => (depends ? Object.assign(f, { depends_on: depends }) : f);
+	const f = [dep({ fieldtype: "Check", fieldname: "draft", default: 1,
+		label: inn ? __("Save the sales invoice as draft (check and submit it later); the order is submitted") : __("Save the bill as draft (check and submit it later); the PO is submitted") })];
+	if (!inn) f.push(dep({ fieldtype: "Check", fieldname: "subcontract", default: 0, label: __("Subcontract (work given to a subcontractor) – marks the PO and the bill") }));
+	return f;
+}
+function companyLine(o) {
+	const c = o.company_info || {};
+	return c.name ? `<div class="small" style="margin-top:4px">🏢 <b>${frappe.utils.escape_html(c.name)}</b>${c.gstin ? " · GSTIN " + frappe.utils.escape_html(c.gstin) : ""}${c.address ? ` <span class="text-muted">· ${frappe.utils.escape_html(c.address)}</span>` : ""}</div>` : "";
+}
+// subcontract ticked: the project's "Subcontracting" cost center
+function subcCc(dlg, o) {
+	if (!dlg.get_value("subcontract")) return;
+	const p = (o.projects || []).find((y) => y.n === dlg.get_value("project"));
+	if (!p || !p.cc) return;
+	const base = p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "";
+	const kid = Object.keys(o.cc_parent || {}).find((c) => o.cc_parent[c] === base && /subcontract/i.test(c));
+	if (kid) dlg.set_value("cost_center", kid);
+}
+
 // GST part, as on the standard form: tax category (In-State / Out-State / Reverse Charge), the taxes template and its tax table
 const TAX_CATS = ["In-State", "Out-State", "Reverse Charge In-State", "Reverse Charge Out-State", "No GST"];
 function docTaxFields(inn, o, depends) {
@@ -12483,6 +12524,7 @@ async function bankMakeDoc(txn, pre) {
 			{ fieldtype: "HTML", fieldname: "calc" },
 			{ fieldtype: "Check", fieldname: "make_order", default: 1,
 				label: inn ? __("Also make the sales order (SO) first, and bill the invoice from it") : __("Also make the purchase order (PO) first, and bill this from it") },
+			...docOptFields(inn),
 		],
 		primary_action_label: __("Make & match"),
 		primary_action: async (v) => {
@@ -12491,19 +12533,21 @@ async function bankMakeDoc(txn, pre) {
 			try {
 				const r = await call("bank_make_doc", { txn: txn, data: JSON.stringify({ party: v.party, bill_no: v.bill_no || "", bill_date: v.bill_date,
 					project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines),
-					tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
+					tax_category: v.tax_category || "", taxes_template: v.taxes_template || "", draft: v.draft ? 1 : 0, subcontract: v.subcontract ? 1 : 0,
 					make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
 				d.hide();
-				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
+				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + (r.draft ? __("made as draft and matched – check and submit it") : __("made and matched")), indicator: "green" }, 8);
 				bankRefresh();
 			} catch (e) { d.enable_primary_action(); }
 		},
 	});
 	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:4px">${dt(t.date)} · <b>${money(amt)}</b> ${inn ? "received" : "paid"} · ${E(t.description || "")}
 		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? (inn ? " · from <b>" : " · paid to <b>") + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
+		${companyLine(o)}
 		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this straight to <b>${E(x.accounts.join(", "))}</b>. An invoice made here books the same amount again in ERP – make it only if that is what you want.</div>` : ""}`);
 	d.fields_dict.newp.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New ${who}</button>`);
 	d.fields_dict.newp.$wrapper.find("button").on("click", () => partyDialog(inn ? "sales" : "purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("party", made); }));
+	if (d.fields_dict.subcontract) d.fields_dict.subcontract.df.onchange = () => subcCc(d, o);
 	d.show();
 	docLinesWatch(d, amt, "calc", o, inn);
 	docTaxAuto(d, inn, o, d.get_value("party"));
@@ -17929,6 +17973,14 @@ FIELDS = [
     ["Site Cash Issue", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "remarks", 0, 1],
     ["Site Expense Entry", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "entered_by", 0, 1],
     ["Attendance", "sbi_att_reason", "Reason / note", "Data", "", "leave_type", 1, 0],
+    # subcontract work (PO / bill) - can be ticked on any purchase order or bill
+    ["Purchase Order", "sbi_subcontract", "Subcontract", "Check", "", "project", 1, 0],
+    ["Purchase Invoice", "sbi_subcontract", "Subcontract", "Check", "", "project", 1, 0],
+    # orders and invoices made from Daily bank check remember the bank line
+    ["Purchase Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Purchase Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Sales Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Sales Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -17941,6 +17993,10 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+for cf_dt in ["Purchase Order", "Purchase Invoice"]:
+    if frappe.db.exists("Custom Field", cf_dt + "-sbi_subcontract"):
+        frappe.db.set_value("Custom Field", cf_dt + "-sbi_subcontract", {"allow_on_submit": 1,
+            "description": "Work given to a subcontractor (labour / job work), not a material purchase."})
 
 # leave types HR marks by hand (CL / ML / RH / CO / LoP)
 if frappe.db.exists("DocType", "Leave Type"):

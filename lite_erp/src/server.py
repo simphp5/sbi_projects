@@ -1509,7 +1509,7 @@ if act == "bank_list":
         if t.st:
             if t.mname and t.mdt:
                 t["minfo"] = sql("select " + ("customer_name" if t.mdt == "Sales Invoice" else "supplier_name") +
-                    " party, base_grand_total g, project from `tab" + t.mdt + "` where name=%s", t.mname, as_dict=1)
+                    " party, base_grand_total g, project, docstatus ds from `tab" + t.mdt + "` where name=%s", t.mname, as_dict=1)
             continue
         amt = frappe.utils.flt(t.deposit) or frappe.utils.flt(t.withdrawal)
         dt_ = "Sales Invoice" if frappe.utils.flt(t.deposit) > 0 else "Purchase Invoice"
@@ -1738,6 +1738,9 @@ if act in ("bank_make_pi", "bank_make_doc"):
         series_i = "SBIPPL/" if abbr == "SBIPPL" else "SBI/"
     elif abbr == "SBIPPL" and "SBI-Pvt/26-27/.####" in (frappe.get_meta("Purchase Order").get_field("naming_series").options or ""):
         series_o = "SBI-Pvt/26-27/.####"
+    as_draft = frappe.utils.cint(data.get("draft"))
+    subc = frappe.utils.cint(data.get("subcontract")) and not m_in
+    amt_bank = frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)
     made = {}
     docs = []
     if frappe.utils.cint(data.get("make_order")):
@@ -1801,22 +1804,29 @@ if act in ("bank_make_pi", "bank_make_doc"):
                 if tc_ and tc_ != "No GST" and d.meta.has_field("tax_category") and frappe.db.exists("Tax Category", tc_):
                     d.tax_category = tc_
                 d.append_taxes_from_master()
+        if d.meta.has_field("sbi_bank_txn"):
+            d.sbi_bank_txn = txn
+        if subc and d.meta.has_field("sbi_subcontract"):
+            d.sbi_subcontract = 1
         d.flags.ignore_permissions = True
         d.insert()
-        d.submit()
+        if dtx == ODT or not as_draft:
+            d.submit()
+        d.add_comment("Comment", "Made from Daily bank check: bank line " + txn + " of " + str(bt.date) + ", " + ("received " if m_in else "paid ")
+            + frappe.utils.fmt_money(amt_bank, currency="INR") + ((" · Tally " + (data.get("tally") or "")) if data.get("tally") else ""))
         made[dtx] = d.name
         if dtx == ODT:
             order = d
         inv = d
     tl = (data.get("tally") or "").strip()
     frappe.db.set_value("Bank Transaction", txn, {"sbi_check_status": "Matched", "sbi_match_doctype": IDT, "sbi_match_name": inv.name,
-        "sbi_remarks": ("Made from bank check" + ((" · " + ODT + " " + order.name) if order else "") + ((" · Tally " + tl) if tl else ""))[:140],
+        "sbi_remarks": ("Made from bank check" + (" · invoice is a draft" if as_draft else "") + ((" · " + ODT + " " + order.name) if order else "") + ((" · Tally " + tl) if tl else ""))[:140],
         "sbi_checked_by": user, "sbi_checked_on": frappe.utils.now()})
     if frappe.get_meta("Bank Transaction").has_field("sbi_party_type"):
         frappe.db.set_value("Bank Transaction", txn, {"sbi_party_type": "Client" if m_in else ("Vendor with GST" if p_gstin else "Vendor without GST"),
             "sbi_party_doctype": PDT, "sbi_party": party, "sbi_party_name": (frappe.db.get_value(PDT, party, PFLD + "_name") or party)[:140],
             "sbi_cost_center": cc, "sbi_project": prj, "sbi_inv_needed": "Yes"})
-    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges,
+    out = {"name": inv.name, "doctype": IDT, "order": order.name if order else "", "grand_total": inv.grand_total, "taxes": inv.total_taxes_and_charges, "draft": as_draft,
         "bank_amount": frappe.utils.flt(bt.deposit) or frappe.utils.flt(bt.withdrawal)}
     done = True
 
@@ -1880,6 +1890,10 @@ if act == "bank_det_opts":
         where dl.link_doctype = 'Company' and dl.link_name = %s and ifnull(a.gstin, '') != '' order by a.is_your_company_address desc limit 1""", bco) \
         if frappe.get_meta("Address").has_field("gstin") else []
     out["company_gstin"] = cg[0][0] if cg else ""
+    ca = sql("""select a.address_line1, a.city, a.state, a.pincode from `tabAddress` a join `tabDynamic Link` dl on dl.parent = a.name and dl.parenttype = 'Address'
+        where dl.link_doctype = 'Company' and dl.link_name = %s order by a.is_your_company_address desc, a.is_primary_address desc limit 1""", bco, as_dict=1)
+    out["company_info"] = {"name": bco, "gstin": out["company_gstin"],
+        "address": ", ".join([x for x in [ca[0].address_line1, ca[0].city, ca[0].state, ca[0].pincode] if x]) if ca else ""}
     out["tax_tpl"] = {}
     for tdt in ["Purchase Taxes and Charges Template", "Sales Taxes and Charges Template"]:
         tl = []

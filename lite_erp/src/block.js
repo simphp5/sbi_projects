@@ -437,12 +437,14 @@ const SIMPLE_FORMS = {
 		"company_gstin", "place_of_supply", "items", "total_qty", "total", "apply_discount_on", "additional_discount_percentage", "discount_amount",
 		"taxes_and_charges", "tax_category", "taxes", "net_total", "total_taxes_and_charges", "rounding_adjustment", "grand_total", "rounded_total", "in_words",
 		"sbi_po_terms_btns", "payment_terms_template", "payment_schedule", "tc_name", "terms", "project", "cost_center", "transaction_date", "company",
-		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received"],
+		"naming_series", "order_confirmation_no", "order_confirmation_date", "sbi_fab_category", "is_reverse_charge", "per_billed", "per_received",
+		"sbi_subcontract", "sbi_bank_txn"],
 		labels: { set_warehouse: "Deliver to (site store)", schedule_date: "Required by", taxes_and_charges: "GST template", shipping_address: "Site address (deliver to)",
 			project: "Project (needed before submit)",
 			billing_address: "SBI billing address", tc_name: "Terms & conditions", payment_terms_template: "Payment terms" } },
 	"Purchase Invoice": { keep: ["supplier", "supplier_name", "supplier_gstin", "bill_no", "bill_date", "posting_date", "due_date", "company", "project", "sbi_stage",
-		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount"],
+		"sbi_source_purchase_order", "items", "total_qty", "total", "net_total", "taxes_and_charges", "taxes", "total_taxes_and_charges", "grand_total", "rounded_total", "outstanding_amount",
+		"sbi_subcontract", "sbi_bank_txn"],
 		labels: { bill_no: "Supplier invoice no.", bill_date: "Supplier invoice date", project: "Project (needed before submit)", taxes_and_charges: "GST", accounting_dimensions_section: "Site" } },
 };
 function frameForms() {
@@ -5595,6 +5597,7 @@ async function viewBankCheck(accName, show) {
 		if (t.st === "Matched") {
 			const mi = (t.minfo || [])[0] || {};
 			h += `<span class="pill green">✔ Matched</span> <a data-act="open" data-dt="${esc(t.mdt)}" data-name="${esc(t.mname)}">${esc(t.mname)}</a>
+				${mi.ds === 0 ? `<span class="pill orange" title="Open it, check and submit">draft – check &amp; submit</span>` : mi.ds === 2 ? `<span class="pill red">cancelled</span>` : ""}
 				<span class="muted">${esc(mi.party || "")}${mi.g ? " · " + money(mi.g) : ""}${mi.project ? " · " + esc(pLabel(findProject(mi.project))) : ""}</span>
 				${t.remarks ? `<span class="muted"> · ${esc(t.remarks)}</span>` : ""}
 				<button class="btn sm" data-act="bk-undo" data-txn="${esc(t.name)}">Undo</button>${bdLine(t, false)}`;
@@ -5725,12 +5728,13 @@ async function bankDetails(txn) {
 			...docTaxFields(inn, o, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`),
 			{ fieldtype: "Section Break" },
 			{ fieldtype: "HTML", fieldname: "doc_calc" },
+			...docOptFields(inn, `eval:doc.inv=='${INV_YES}' && doc.make_doc && ['Vendor with GST','Vendor without GST','Client'].includes(doc.who)`),
 		],
 		primary_action_label: __("Save and continue"),
 		primary_action: (v) => bankDetSave(dlg, t, o, v),
 	});
 	dlg.fields_dict.head.$wrapper.html(BD_CSS + `<div class="bd-head"><b>${dt(t.date)}</b> · ${frappe.utils.escape_html(t.description || "")}${t.ref ? ` · ref ${frappe.utils.escape_html(t.ref)}` : ""}
-		<div class="${inn ? "text-success" : "text-danger"}" style="font-weight:600;margin-top:4px">${inn ? "Money in" : "Money out"} ${money(amt)}</div></div>`);
+		<div class="${inn ? "text-success" : "text-danger"}" style="font-weight:600;margin-top:4px">${inn ? "Money in" : "Money out"} ${money(amt)}</div>${companyLine(o)}</div>`);
 	const inp = dlg.fields_dict.party_name.$input[0];
 	inp.value = name0;
 	let aw = null;
@@ -5787,6 +5791,7 @@ async function bankDetails(txn) {
 		pin.addEventListener("focus", () => pa.evaluate());
 	} catch (e) { /* ignore */ }
 	if (!t.cc && !t.project) dlg.set_value("cost_center", o.default_cc || "");
+	if (dlg.fields_dict.subcontract) dlg.fields_dict.subcontract.df.onchange = () => subcCc(dlg, o);
 	dlg.show();
 	docLinesWatch(dlg, amt, "doc_calc", o, inn);
 	{ const r0 = bdResolve(o, dlg.get_value("who") || "", inp.value); docTaxAuto(dlg, inn, o, r0.doctype === (inn ? "Customer" : "Supplier") ? r0.name : ""); }
@@ -5831,9 +5836,9 @@ async function bankDetSave(dlg, t, o, v) {
 		try {
 			const r = await call("bank_make_doc", { txn: t.name, data: JSON.stringify({ party: party, bill_no: v.bill_no || "", bill_date: v.bill_date || t.date,
 				project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines), make_order: v.make_order ? 1 : 0,
-				tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
+				tax_category: v.tax_category || "", taxes_template: v.taxes_template || "", draft: v.draft ? 1 : 0, subcontract: v.subcontract ? 1 : 0,
 				tally: (t.tally || {}).voucher || "" }) });
-			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
+			frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + (r.draft ? __("made as draft and matched – check and submit it") : __("made and matched")), indicator: "green" }, 8);
 			return bankRefresh();
 		} catch (e) { return bankRefresh(); }
 	}
@@ -5970,6 +5975,28 @@ function docLinesTotal(rows) {
 	(rows || []).forEach((r) => { const n = Number(r.qty || 0) * Number(r.rate || 0); net += n; tax += n * Number(r.gst_rate || 0) / 100; });
 	return { net: net, tax: tax, total: net + tax };
 }
+// last part of the popups: invoice as draft (ticked), subcontract (purchase)
+function docOptFields(inn, depends) {
+	const dep = (f) => (depends ? Object.assign(f, { depends_on: depends }) : f);
+	const f = [dep({ fieldtype: "Check", fieldname: "draft", default: 1,
+		label: inn ? __("Save the sales invoice as draft (check and submit it later); the order is submitted") : __("Save the bill as draft (check and submit it later); the PO is submitted") })];
+	if (!inn) f.push(dep({ fieldtype: "Check", fieldname: "subcontract", default: 0, label: __("Subcontract (work given to a subcontractor) – marks the PO and the bill") }));
+	return f;
+}
+function companyLine(o) {
+	const c = o.company_info || {};
+	return c.name ? `<div class="small" style="margin-top:4px">🏢 <b>${frappe.utils.escape_html(c.name)}</b>${c.gstin ? " · GSTIN " + frappe.utils.escape_html(c.gstin) : ""}${c.address ? ` <span class="text-muted">· ${frappe.utils.escape_html(c.address)}</span>` : ""}</div>` : "";
+}
+// subcontract ticked: the project's "Subcontracting" cost center
+function subcCc(dlg, o) {
+	if (!dlg.get_value("subcontract")) return;
+	const p = (o.projects || []).find((y) => y.n === dlg.get_value("project"));
+	if (!p || !p.cc) return;
+	const base = p.cc_group ? p.cc : (o.cc_parent || {})[p.cc] || "";
+	const kid = Object.keys(o.cc_parent || {}).find((c) => o.cc_parent[c] === base && /subcontract/i.test(c));
+	if (kid) dlg.set_value("cost_center", kid);
+}
+
 // GST part, as on the standard form: tax category (In-State / Out-State / Reverse Charge), the taxes template and its tax table
 const TAX_CATS = ["In-State", "Out-State", "Reverse Charge In-State", "Reverse Charge Out-State", "No GST"];
 function docTaxFields(inn, o, depends) {
@@ -6119,6 +6146,7 @@ async function bankMakeDoc(txn, pre) {
 			{ fieldtype: "HTML", fieldname: "calc" },
 			{ fieldtype: "Check", fieldname: "make_order", default: 1,
 				label: inn ? __("Also make the sales order (SO) first, and bill the invoice from it") : __("Also make the purchase order (PO) first, and bill this from it") },
+			...docOptFields(inn),
 		],
 		primary_action_label: __("Make & match"),
 		primary_action: async (v) => {
@@ -6127,19 +6155,21 @@ async function bankMakeDoc(txn, pre) {
 			try {
 				const r = await call("bank_make_doc", { txn: txn, data: JSON.stringify({ party: v.party, bill_no: v.bill_no || "", bill_date: v.bill_date,
 					project: v.project, cost_center: v.cost_center || "", lines: docLinesOut(v.lines),
-					tax_category: v.tax_category || "", taxes_template: v.taxes_template || "",
+					tax_category: v.tax_category || "", taxes_template: v.taxes_template || "", draft: v.draft ? 1 : 0, subcontract: v.subcontract ? 1 : 0,
 					make_order: v.make_order ? 1 : 0, tally: x.voucher || "" }) });
 				d.hide();
-				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + __("made and matched"), indicator: "green" }, 7);
+				frappe.show_alert({ message: (r.order ? r.order + " + " : "") + r.name + " (" + money(r.grand_total) + ") " + (r.draft ? __("made as draft and matched – check and submit it") : __("made and matched")), indicator: "green" }, 8);
 				bankRefresh();
 			} catch (e) { d.enable_primary_action(); }
 		},
 	});
 	d.fields_dict.head.$wrapper.html(`<div class="small" style="margin-bottom:4px">${dt(t.date)} · <b>${money(amt)}</b> ${inn ? "received" : "paid"} · ${E(t.description || "")}
 		${x.voucher ? `<br>📒 Tally ${E(x.voucher)}${x.pname ? (inn ? " · from <b>" : " · paid to <b>") + E(x.pname) + "</b>" : ""}${(x.accounts || []).length ? " · " + E(x.accounts.join(", ")) : ""}` : ""}</div>
+		${companyLine(o)}
 		${expenseInTally ? `<div class="alert alert-warning small">Tally booked this straight to <b>${E(x.accounts.join(", "))}</b>. An invoice made here books the same amount again in ERP – make it only if that is what you want.</div>` : ""}`);
 	d.fields_dict.newp.$wrapper.html(`<button class="btn btn-xs btn-default" style="margin:-6px 0 10px">＋ New ${who}</button>`);
 	d.fields_dict.newp.$wrapper.find("button").on("click", () => partyDialog(inn ? "sales" : "purchase", null, { party_name: "" }, (made) => { if (made) d.set_value("party", made); }));
+	if (d.fields_dict.subcontract) d.fields_dict.subcontract.df.onchange = () => subcCc(d, o);
 	d.show();
 	docLinesWatch(d, amt, "calc", o, inn);
 	docTaxAuto(d, inn, o, d.get_value("party"));

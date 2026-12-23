@@ -92,6 +92,14 @@ FIELDS = [
     ["Site Cash Issue", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "remarks", 0, 1],
     ["Site Expense Entry", "sbi_tally_je", "Tally Journal Entry", "Link", "Journal Entry", "entered_by", 0, 1],
     ["Attendance", "sbi_att_reason", "Reason / note", "Data", "", "leave_type", 1, 0],
+    # subcontract work (PO / bill) - can be ticked on any purchase order or bill
+    ["Purchase Order", "sbi_subcontract", "Subcontract", "Check", "", "project", 1, 0],
+    ["Purchase Invoice", "sbi_subcontract", "Subcontract", "Check", "", "project", 1, 0],
+    # orders and invoices made from Daily bank check remember the bank line
+    ["Purchase Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Purchase Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Sales Order", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
+    ["Sales Invoice", "sbi_bank_txn", "Made from bank line", "Link", "Bank Transaction", "project", 0, 1],
 ]
 for f in FIELDS:
     cf_name = f[0] + "-" + f[1]
@@ -104,6 +112,10 @@ for f in FIELDS:
         "read_only": f[7], "no_copy": f[7],
     }).insert(ignore_permissions=True)
     log("field added: " + cf_name)
+for cf_dt in ["Purchase Order", "Purchase Invoice"]:
+    if frappe.db.exists("Custom Field", cf_dt + "-sbi_subcontract"):
+        frappe.db.set_value("Custom Field", cf_dt + "-sbi_subcontract", {"allow_on_submit": 1,
+            "description": "Work given to a subcontractor (labour / job work), not a material purchase."})
 
 # leave types HR marks by hand (CL / ML / RH / CO / LoP)
 if frappe.db.exists("DocType", "Leave Type"):
