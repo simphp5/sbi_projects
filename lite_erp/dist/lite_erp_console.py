@@ -5796,6 +5796,8 @@ if act == "emp_save":
             frappe.throw("User id " + uname + " is already taken.")
         if other and frappe.db.get_value("Employee", {"user_id": other, "name": ["!=", emp.name]}, "name"):
             frappe.throw("User id " + uname + " already belongs to another employee.")
+        if uid in ("Administrator", "Guest") or (uid and "Business Owner" in [x[0] for x in sql("select role from `tabHas Role` where parenttype='User' and parent=%s", uid)] and not ok):
+            frappe.throw("This login (" + uid + ") cannot be changed from HR.")
         if uid:
             u = frappe.get_doc("User", uid)
         else:
