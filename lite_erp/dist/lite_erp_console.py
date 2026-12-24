@@ -20110,16 +20110,23 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 	s.__sbi_cb = 1;
 	const me = frappe.session.user;
 	const MULTI = me === "Administrator" || me === "siva7206@gmail.com" || frappe.user.has_role("Business Owner") || frappe.user.has_role("System Manager");
+	// people's names (one call, shared by all lists)
+	if (!window.__sbi_names_p) {
+		window.__sbi_names = {};
+		window.__sbi_names_p = frappe.call({ method: "sbi_user_names" })
+			.then((r) => { window.__sbi_names = (r && r.message) || {}; return window.__sbi_names; })
+			.catch(() => ({}));
+	}
 	function nm(u) {
 		if (!u) return "";
-		try { return frappe.user.full_name(u) || u; } catch (e) { return u; }
+		return (window.__sbi_names || {})[u] || (u.indexOf("tally.agent") === 0 ? "Tally (auto)" : u);
 	}
 	s.formatters = s.formatters || {};
 	s.formatters.sbi_created_by = (v) => (v ? '<span title="' + frappe.utils.escape_html(v) + '">' + frappe.utils.escape_html(nm(v)) + "</span>" : "");
-	s.add_fields = (s.add_fields || []).concat(["owner"]);
 	let people = null;
 	async function loadPeople() {
 		if (people) return people;
+		await window.__sbi_names_p;
 		let rows = [];
 		try {
 			rows = (await frappe.call({ method: "frappe.client.get_list", args: { doctype: DT, fields: ["owner"], group_by: "owner", limit_page_length: 500 } })).message || [];
@@ -20132,42 +20139,60 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 		people.sort((a, b) => a.label.localeCompare(b.label));
 		return people;
 	}
+	function ownerVals(lv) {
+		const f = (lv.filter_area.get() || []).find((x) => x[1] === "owner");
+		if (!f) return [];
+		return Array.isArray(f[3]) ? f[3] : [f[3]];
+	}
 	function apply(lv, vals) {
 		if (lv.__sbi_cb_sync) return;
 		vals = (vals || []).filter(Boolean);
+		const cur = ownerVals(lv);
+		if (cur.length === vals.length && cur.every((v) => vals.includes(v))) return;
 		Promise.resolve(lv.filter_area.remove("owner")).then(() => {
 			if (!vals.length) return lv.refresh();
 			return lv.filter_area.add([[DT, "owner", vals.length > 1 ? "in" : "=", vals.length > 1 ? vals : vals[0]]]);
 		});
 	}
 	function addFilter(lv) {
-		if (!lv || !lv.page || lv.__sbi_cb_page === lv.page) return;
+		if (!lv || !lv.page || !lv.page.page_form || lv.__sbi_cb_page === lv.page) return;
 		lv.__sbi_cb_page = lv.page;
+		try { if ((lv.filter_area.get() || []).some((x) => x[1] === "sbi_cb_filter")) lv.filter_area.remove("sbi_cb_filter"); } catch (e) { /* ignore */ }
+		const box = $('<div class="form-group frappe-control col-md-2 sbi-cb-filter" style="min-width:190px" title="' + __("Created By") + '"></div>');
+		const wrap = $(lv.page.page_form).find(".standard-filter-section");
+		(wrap.length ? wrap : $(lv.page.page_form)).append(box);
 		let f;
 		if (MULTI) {
-			f = lv.page.add_field({
-				fieldtype: "MultiSelectList", fieldname: "sbi_cb_filter", label: __("Created By"),
-				get_data: (txt) => loadPeople().then((list) => list.filter((p) => !txt || (p.label + " " + p.value).toLowerCase().includes(String(txt).toLowerCase()))),
-				change() { apply(lv, f.get_value()); },
+			f = frappe.ui.form.make_control({
+				parent: box, render_input: true,
+				df: {
+					fieldtype: "MultiSelectList", fieldname: "sbi_cb_filter", placeholder: __("Created By"), label: "",
+					get_data: (txt) => loadPeople().then((list) => list.filter((p) => !txt || (p.label + " " + p.value).toLowerCase().includes(String(txt).toLowerCase()))),
+					onchange() { apply(lv, f.get_value()); },
+				},
 			});
 		} else {
-			f = lv.page.add_field({
-				fieldtype: "Autocomplete", fieldname: "sbi_cb_filter", label: __("Created By"), options: [],
-				change() { apply(lv, [f.get_value()]); },
+			f = frappe.ui.form.make_control({
+				parent: box, render_input: true,
+				df: { fieldtype: "Autocomplete", fieldname: "sbi_cb_filter", placeholder: __("Created By"), label: "", options: [],
+					onchange() { apply(lv, [f.get_value()]); } },
 			});
 			loadPeople().then((list) => { try { f.set_data(list.map((p) => ({ value: p.value, label: p.label }))); } catch (e) { /* ignore */ } });
 		}
+		try { box.find("input").attr("placeholder", __("Created By")); } catch (e) { /* ignore */ }
 		lv.__sbi_cb_field = f;
+		sync(lv);
+		window.__sbi_names_p.then(() => { if (lv.data && lv.data.length && !lv.__sbi_cb_rer) { lv.__sbi_cb_rer = 1; try { lv.render(); } catch (e) { /* ignore */ } } });
 	}
 	function sync(lv) {
 		const f = lv && lv.__sbi_cb_field;
 		if (!f) return;
-		const has = (lv.filter_area.get() || []).some((x) => x[1] === "owner");
+		const want = ownerVals(lv);
 		const v = f.get_value();
-		if (!has && v && (!Array.isArray(v) || v.length)) {
-			lv.__sbi_cb_sync = 1;
-			Promise.resolve(f.set_value(MULTI ? [] : "")).finally(() => setTimeout(() => (lv.__sbi_cb_sync = 0), 50));
-		}
+		const cur = Array.isArray(v) ? v : (v ? [v] : []);
+		if (cur.length === want.length && cur.every((x) => want.includes(x))) return;
+		lv.__sbi_cb_sync = 1;
+		Promise.resolve(f.set_value(MULTI ? want : (want[0] || ""))).finally(() => setTimeout(() => (lv.__sbi_cb_sync = 0), 100));
 	}
 	const oldOnload = s.onload;
 	s.onload = function (lv) {
@@ -20182,6 +20207,25 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 	};
 })();
 """
+cb_api_body = """# names of the people who use the ERP, for "Created By" on lists
+out = {}
+for u in frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"}, fields=["name", "full_name"], limit_page_length=0):
+    out[u.name] = u.full_name or u.name
+out["Administrator"] = "Administrator"
+frappe.response["message"] = out
+"""
+if frappe.db.exists("Server Script", "SBI User Names"):
+    if frappe.db.get_value("Server Script", "SBI User Names", "script") != cb_api_body:
+        frappe.db.set_value("Server Script", "SBI User Names", "script", cb_api_body)
+else:
+    cba = frappe.new_doc("Server Script")
+    cba.name = "SBI User Names"
+    cba.script_type = "API"
+    cba.api_method = "sbi_user_names"
+    cba.allow_guest = 0
+    cba.script = cb_api_body
+    cba.insert(ignore_permissions=True)
+    log("server script added: SBI User Names")
 for cbx in CB_DTS:
     cb_dt = cbx[0]
     if not frappe.db.exists("DocType", cb_dt):
