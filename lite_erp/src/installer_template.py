@@ -1572,7 +1572,27 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 		if (!f) return [];
 		return Array.isArray(f[3]) ? f[3] : [f[3]];
 	}
+	if (!document.getElementById("sbi-cb-css")) {
+		const st = document.createElement("style");
+		st.id = "sbi-cb-css";
+		st.textContent = ".sbi-cb-filter .clearfix,.sbi-cb-filter .help-box,.sbi-cb-filter .tooltip-content{display:none!important}"
+			+ ".sbi-cb-filter .form-group{margin:0!important}.sbi-cb-filter .status-text.sbi-ph{color:var(--text-light)}";
+		document.head.appendChild(st);
+	}
+	function showText(lv) {
+		const f = lv.__sbi_cb_field;
+		if (!f || !MULTI) return;
+		setTimeout(() => {
+			const el = f.$wrapper && f.$wrapper.find(".status-text")[0];
+			if (!el) return;
+			const v = f.get_value() || [];
+			el.textContent = v.length ? v.map(nm).join(", ") : __("Created By");
+			el.classList.toggle("sbi-ph", !v.length);
+			el.title = el.textContent;
+		}, 60);
+	}
 	function apply(lv, vals) {
+		showText(lv);
 		if (lv.__sbi_cb_sync) return;
 		vals = (vals || []).filter(Boolean);
 		const cur = ownerVals(lv);
@@ -1586,7 +1606,7 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 		if (!lv || !lv.page || !lv.page.page_form || lv.__sbi_cb_page === lv.page) return;
 		lv.__sbi_cb_page = lv.page;
 		try { if ((lv.filter_area.get() || []).some((x) => x[1] === "sbi_cb_filter")) lv.filter_area.remove("sbi_cb_filter"); } catch (e) { /* ignore */ }
-		const box = $('<div class="form-group frappe-control col-md-2 sbi-cb-filter" style="min-width:190px" title="' + __("Created By") + '"></div>');
+		const box = $('<div class="form-group frappe-control input-max-width col-md-2 sbi-cb-filter" title="' + __("Created By") + '"></div>');
 		const wrap = $(lv.page.page_form).find(".standard-filter-section");
 		(wrap.length ? wrap : $(lv.page.page_form)).append(box);
 		let f;
@@ -1610,6 +1630,7 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 		try { box.find("input").attr("placeholder", __("Created By")); } catch (e) { /* ignore */ }
 		lv.__sbi_cb_field = f;
 		sync(lv);
+		showText(lv);
 		window.__sbi_names_p.then(() => { if (lv.data && lv.data.length && !lv.__sbi_cb_rer) { lv.__sbi_cb_rer = 1; try { lv.render(); } catch (e) { /* ignore */ } } });
 	}
 	function sync(lv) {
@@ -1620,7 +1641,7 @@ CREATED_BY_JS = """// SBI: Created By column (shows the person's name) and Creat
 		const cur = Array.isArray(v) ? v : (v ? [v] : []);
 		if (cur.length === want.length && cur.every((x) => want.includes(x))) return;
 		lv.__sbi_cb_sync = 1;
-		Promise.resolve(f.set_value(MULTI ? want : (want[0] || ""))).finally(() => setTimeout(() => (lv.__sbi_cb_sync = 0), 100));
+		Promise.resolve(f.set_value(MULTI ? want : (want[0] || ""))).finally(() => { showText(lv); setTimeout(() => (lv.__sbi_cb_sync = 0), 100); });
 	}
 	const oldOnload = s.onload;
 	s.onload = function (lv) {
@@ -1699,8 +1720,20 @@ for cbx in CB_DTS:
         for lvf in lvs_f:
             if lvf.get("fieldname") == "sbi_created_by":
                 has_cb = True
+        if has_cb and lvs_f and lvs_f[-1].get("fieldname") == "sbi_created_by" and len(lvs_f) > 4:
+            lvs_f = lvs_f[:-1]
+            has_cb = False
         if lvs.fields and not has_cb:
-            lvs_f.append({"fieldname": "sbi_created_by", "label": "Created By"})
+            cb_at = 1
+            cb_i = 0
+            for lvf in lvs_f:
+                cb_i += 1
+                if lvf.get("fieldname") == "status_field":
+                    cb_at = cb_i
+                if lvf.get("fieldname") == "project":
+                    cb_at = cb_i
+                    break
+            lvs_f.insert(cb_at, {"fieldname": "sbi_created_by", "label": "Created By"})
             lvs.fields = json.dumps(lvs_f)
             lvs.save(ignore_permissions=True)
             log("list column added: " + cb_dt)
