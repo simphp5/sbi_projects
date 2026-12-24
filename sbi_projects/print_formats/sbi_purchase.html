@@ -107,7 +107,7 @@
     <!-- ===== items ===== -->
     <tr class="b ctr">
       <td class="br bb">Sl<br>No</td>
-      <td class="br bb">Description of Goods / Services</td>
+      <td class="br bb">Item Code &amp; Description of Goods / Services</td>
       <td class="br bb">HSN/SAC</td>
       <td class="br bb">Quantity</td>
       <td class="br bb">Rate</td>
@@ -118,8 +118,8 @@
     <tr>
       <td class="br ctr">{{ loop.index }}</td>
       <td class="br">
-        <div class="b" style="font-size:12px">{{ row.item_name }}</div>
-        {%- if row.description and row.description|striptags|trim != row.item_name %}
+        <div class="b" style="font-size:12px">{{ row.item_code }}{% if row.item_name and row.item_name != row.item_code %} &ndash; {{ row.item_name }}{% endif %}</div>
+        {%- if row.description and row.description|striptags|trim not in (row.item_name, row.item_code) %}
         <div class="it">{{ row.description|striptags|trim }}</div>
         {%- endif %}
         {%- if c.multi_project and row.project %}<div class="it">Project : {{ c.projects.get(row.project, row.project) }}</div>{% endif %}
