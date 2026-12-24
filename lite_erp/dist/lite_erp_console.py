@@ -96,8 +96,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"],
+    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
     "dc": ["dc_list", "dc_get", "dc_save", "dc_company_files", "party_new", "party_gst", "party_update"],
@@ -111,7 +111,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if act in ("party_new", "party_gst", "party_update") and DC_LEVEL >= 2:
             need = ""
@@ -2337,6 +2337,331 @@ if act == "pi_dup_check":
             r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
             r["owner"] = ""
     out = {"rows": rows}
+    done = True
+
+# ================================================================== invoice no. first: is this bill in Tally / already in ERP? Resolve duplicates
+# purchase: supplier's bill no. (bill_no) · sales: our invoice no. (name / Tally voucher no. / customer's PO no.)
+DR_KIND = "sales" if fd.get("kind") == "sales" else "purchase"
+DR_IDT = "Sales Invoice" if DR_KIND == "sales" else "Purchase Invoice"
+DR_ODT = "Sales Order" if DR_KIND == "sales" else "Purchase Order"
+DR_PF = "customer" if DR_KIND == "sales" else "supplier"
+DR_LINK = "sales_order" if DR_KIND == "sales" else "purchase_order"
+DR_DET = "so_detail" if DR_KIND == "sales" else "po_detail"
+
+
+def dr_norm(x):
+    t = "".join([c for c in str(x or "").upper() if c.isalnum()])
+    return t.lstrip("0") or t
+
+
+def dr_is_tally(r):
+    return 1 if ((r.get("tally_guid") or "") or (r.get("tally_voucher") or "") or str(r.get("owner") or "").startswith("tally.")) else 0
+
+
+def dr_find(kind, bill, party, dr_norm, dr_is_tally):
+    """invoices of this kind whose bill / invoice no. is the same (spaces, '-', '/', leading zeros ignored)"""
+    idt = "Sales Invoice" if kind == "sales" else "Purchase Invoice"
+    pf_ = "customer" if kind == "sales" else "supplier"
+    lk_ = "sales_order" if kind == "sales" else "purchase_order"
+    want = dr_norm(bill)
+    if len(want) < 1:
+        return []
+    core = want[-6:] if len(want) > 6 else want
+    im = frappe.get_meta(idt)
+    tg = "ifnull(tally_guid, '')" if im.has_field("tally_guid") else "''"
+    tv = "ifnull(tally_voucher, '')" if im.has_field("tally_voucher") else "''"
+    tb = "ifnull(tally_bill_no, '')" if im.has_field("tally_bill_no") else "''"
+    if kind == "purchase":
+        refs = ["ifnull(bill_no, '')", tb]
+    else:
+        refs = ["name", tv, "ifnull(po_no, '')"]
+    conds = []
+    args = []
+    for rf in refs:
+        if rf == "''":
+            continue
+        conds.append("replace(replace(replace(upper(" + rf + "), ' ', ''), '-', ''), '/', '') like %s")
+        args.append("%" + core + "%")
+    q_ = ("select name, " + pf_ + " party, " + ("ifnull(bill_no, '')" if kind == "purchase" else "ifnull(po_no, '')") + " bill_no, " + tv + " tally_voucher, " + tg + " tally_guid, " + tb + " tally_bill_no, "
+        + ("bill_date" if kind == "purchase" else "posting_date") + " bill_date, posting_date, grand_total, docstatus, ifnull(project, '') project, owner, company from `tab" + idt
+        + "` where docstatus < 2 and (" + " or ".join(conds) + ")")
+    if party:
+        q_ = q_ + " and " + pf_ + "=%s"
+        args.append(party)
+    res = []
+    keys = ["bill_no", "tally_bill_no"] if kind == "purchase" else ["name", "tally_voucher", "bill_no"]
+    for r in frappe.db.sql(q_ + " order by creation desc limit 60", tuple(args), as_dict=1):
+        hit = False
+        for k in keys:
+            v_ = r.get(k) or ""
+            if k == "tally_voucher" and "\\" in v_:
+                v_ = v_.split("\\")[-1]
+            if v_ and dr_norm(v_) == want:
+                hit = True
+        if hit:
+            res.append(r)
+    for r in res:
+        r["from_tally"] = dr_is_tally(r)
+        r["pname"] = frappe.db.get_value("Customer" if kind == "sales" else "Supplier", r.party, "customer_name" if kind == "sales" else "supplier_name") or r.party
+        r["by"] = frappe.db.get_value("User", r.owner, "full_name") or r.owner
+        r["orders"] = []
+        for o in frappe.db.sql("select distinct " + lk_ + " from `tab" + idt + " Item` where parent=%s and ifnull(" + lk_ + ", '')!=''", r.name):
+            r["orders"].append(o[0])
+        if kind == "purchase" and im.has_field("sbi_source_purchase_order"):
+            so_ = frappe.db.get_value(idt, r.name, "sbi_source_purchase_order")
+            if so_ and so_ not in r["orders"]:
+                r["orders"].append(so_)
+    return res
+
+
+if act == "inv_check":
+    ic_bill = (fd.get("bill") or "").strip()
+    if not ic_bill:
+        frappe.throw("Type the " + ("invoice no." if DR_KIND == "sales" else "supplier's invoice no.") + ".")
+    ic_rows = dr_find(DR_KIND, ic_bill, fd.get("party") or "", dr_norm, dr_is_tally)
+    ic_tally = []
+    ic_erp = []
+    for r in ic_rows:
+        if r.from_tally:
+            ic_tally.append(r)
+        else:
+            ic_erp.append(r)
+    # vouchers kept in Tally form (Journal Entry, no item lines) with this bill no.
+    ic_je = []
+    jm = frappe.get_meta("Journal Entry")
+    if jm.has_field("tally_guid"):
+        jw = dr_norm(ic_bill)
+        jcore = jw[-6:] if len(jw) > 6 else jw
+        jf = ["ifnull(cheque_no, '')", "ifnull(user_remark, '')"]
+        if jm.has_field("tally_bill_no"):
+            jf.append("ifnull(tally_bill_no, '')")
+        jc = []
+        ja = []
+        for x in jf:
+            jc.append("replace(replace(replace(upper(" + x + "), ' ', ''), '-', ''), '/', '') like %s")
+            ja.append("%" + jcore + "%")
+        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
+                + " or ".join(jc) + ") order by posting_date desc limit 10", tuple(ja), as_dict=1):
+            r["remark"] = (r.remark or "")[:160]
+            ic_je.append(r)
+    out = {"tally": ic_tally, "erp": ic_erp, "je": ic_je, "bill": ic_bill}
+    done = True
+
+# the Tally invoice in full, and the entries made by hand for the same bill (to be deleted)
+if act == "dup_resolve_get":
+    keep = fd.get("keep") or ""
+    if not frappe.db.exists(DR_IDT, keep):
+        frappe.throw(DR_IDT + " " + keep + " not found.")
+    kd = frappe.get_doc(DR_IDT, keep)
+    kb = (kd.get("bill_no") if DR_KIND == "purchase" else "") or ""
+    if not kb and DR_KIND == "purchase" and kd.get("tally_bill_no"):
+        kb = kd.get("tally_bill_no")
+    if not kb and DR_KIND == "sales":
+        kb = (kd.get("tally_voucher") or kd.name).split("\\")[-1]
+    drops = []
+    if kb:
+        for r in dr_find(DR_KIND, kb, kd.get(DR_PF), dr_norm, dr_is_tally):
+            if r.name != keep:
+                drops.append(r)
+    drop_names = []
+    for r in drops:
+        drop_names.append(r.name)
+    k_orders = []
+    for it in kd.items:
+        if it.get(DR_LINK) and it.get(DR_LINK) not in k_orders:
+            k_orders.append(it.get(DR_LINK))
+    if DR_KIND == "purchase" and kd.get("sbi_source_purchase_order") and kd.sbi_source_purchase_order not in k_orders:
+        k_orders.append(kd.sbi_source_purchase_order)
+    # orders made with the entries to delete: delete them too unless another bill uses them
+    d_orders = []
+    d_seen = []
+    for r in drops:
+        for on in r.orders:
+            if on in k_orders or on in d_seen:
+                continue
+            d_seen.append(on)
+            other_bills = []
+            for o in frappe.db.sql("select distinct parent from `tab" + DR_IDT + " Item` where " + DR_LINK + "=%s and docstatus<2", on):
+                if o[0] != keep and o[0] not in drop_names:
+                    other_bills.append(o[0])
+            od_ = frappe.db.get_value(DR_ODT, on, ["docstatus", "grand_total", "transaction_date", "owner"], as_dict=1) or {}
+            d_orders.append({"name": on, "docstatus": od_.get("docstatus"), "grand_total": od_.get("grand_total"), "date": od_.get("transaction_date"),
+                "by": frappe.db.get_value("User", od_.get("owner"), "full_name") or od_.get("owner"), "other_bills": other_bills, "delete": 0 if other_bills else 1})
+    pj = kd.get("project") or ""
+    for r in drops:
+        if not pj and r.project:
+            pj = r.project
+    items = []
+    for it in kd.items:
+        items.append({"item_code": it.item_code, "item_name": it.item_name, "description": frappe.utils.strip_html(it.description or "")[:140], "qty": it.qty, "uom": it.uom,
+            "rate": it.rate, "amount": it.amount, "tax": it.get("item_tax_template") or "", "project": it.get("project") or "", "cost_center": it.get("cost_center") or ""})
+    taxes = []
+    for t in kd.get("taxes") or []:
+        taxes.append({"description": t.description, "rate": t.rate, "amount": t.tax_amount})
+    ko = []
+    for on in k_orders:
+        ko.append({"name": on, "docstatus": frappe.db.get_value(DR_ODT, on, "docstatus"), "project": frappe.db.get_value(DR_ODT, on, "project") or ""})
+    out = {"doc": {"name": kd.name, "doctype": DR_IDT, "party": kd.get(DR_PF), "pname": kd.get(DR_PF + "_name") or kd.get(DR_PF), "company": kd.company,
+            "bill_no": kb, "bill_date": kd.get("bill_date") or kd.posting_date, "posting_date": kd.posting_date, "net_total": kd.net_total,
+            "taxes_total": kd.total_taxes_and_charges, "grand_total": kd.grand_total, "docstatus": kd.docstatus, "project": kd.get("project") or "",
+            "tally_voucher": kd.get("tally_voucher") or "", "from_tally": dr_is_tally(kd.as_dict()), "items": items, "taxes": taxes,
+            "subcontract": kd.get("sbi_subcontract") or 0, "orders": ko, "taxes_and_charges": kd.get("taxes_and_charges") or "",
+            "by": frappe.db.get_value("User", kd.owner, "full_name") or kd.owner},
+        "drops": drops, "drop_orders": d_orders, "project": pj, "can_remove_submitted": 1 if ok else 0}
+    done = True
+
+
+def dr_delete(dt_, nm_, why, ok, user):
+    """cancel (if submitted) and delete one document; a submitted one only by Siva / Administrator or the person who made it"""
+    if not frappe.db.exists(dt_, nm_):
+        return ""
+    d_ = frappe.get_doc(dt_, nm_)
+    if d_.docstatus == 1 and not ok and d_.owner != user:
+        frappe.throw(dt_ + " " + nm_ + " is submitted by " + (frappe.db.get_value("User", d_.owner, "full_name") or d_.owner) + ". Only Siva / Administrator can remove it – ask them to press Resolve.")
+    if d_.docstatus == 1:
+        d_.flags.ignore_permissions = True
+        d_.cancel()
+    frappe.delete_doc(dt_, nm_, ignore_permissions=True, force=True)
+    return dt_ + " " + nm_ + (" (" + why + ")" if why else "")
+
+
+if act == "dup_resolve":
+    keep = fd.get("keep") or ""
+    if not frappe.db.exists(DR_IDT, keep):
+        frappe.throw(DR_IDT + " " + keep + " not found.")
+    rs_drop = json.loads(fd.get("drop") or "[]")
+    rs_dorders = json.loads(fd.get("drop_orders") or "[]")
+    rs_prj = fd.get("project") or ""
+    if rs_prj and not frappe.db.exists("Project", rs_prj):
+        frappe.throw("Project " + rs_prj + " not found.")
+    rs_cc = fd.get("cost_center") or ""
+    if rs_cc and (not frappe.db.exists("Cost Center", rs_cc) or frappe.db.get_value("Cost Center", rs_cc, "is_group")):
+        rs_cc = ""
+    rs_make = frappe.utils.cint(fd.get("make_order"))
+    rs_submit = frappe.utils.cint(fd.get("submit"))
+    rs_subc = frappe.utils.cint(fd.get("subcontract")) and DR_KIND == "purchase"
+    if rs_submit and not rs_prj and DR_KIND == "purchase":
+        frappe.throw("Pick the project – a purchase bill needs it before Submit.")
+    gone = []
+    kparty = frappe.db.get_value(DR_IDT, keep, DR_PF)
+    # 1. the entries typed by hand for the same bill, and their orders
+    for dn in rs_drop:
+        if dn == keep or not frappe.db.exists(DR_IDT, dn):
+            continue
+        if frappe.db.get_value(DR_IDT, dn, DR_PF) != kparty:
+            frappe.throw(dn + " is of another " + DR_PF + " – not deleted. Correct the " + DR_PF + " first.")
+        gone.append(dr_delete(DR_IDT, dn, "same bill as " + keep, ok, user))
+    for on in rs_dorders:
+        if not frappe.db.exists(DR_ODT, on):
+            continue
+        if frappe.db.sql("select 1 from `tab" + DR_IDT + " Item` where " + DR_LINK + "=%s and docstatus<2 limit 1", on):
+            frappe.throw(DR_ODT + " " + on + " is used by another bill – not deleted.")
+        rcv = frappe.db.sql("select 1 from `tab" + ("Delivery Note" if DR_KIND == "sales" else "Purchase Receipt") + " Item` where " + ("against_sales_order" if DR_KIND == "sales" else "purchase_order") + "=%s and docstatus=1 limit 1", on)
+        if rcv:
+            frappe.throw(DR_ODT + " " + on + " has goods received / delivered against it – not deleted.")
+        if DR_KIND == "purchase" and frappe.get_meta("Purchase Invoice").has_field("sbi_source_purchase_order"):
+            for x in frappe.get_all("Purchase Invoice", filters={"sbi_source_purchase_order": on}, pluck="name"):
+                frappe.db.set_value("Purchase Invoice", x, "sbi_source_purchase_order", None, update_modified=False)
+        gone.append(dr_delete(DR_ODT, on, "order of the deleted bill", ok, user))
+    # 2. the kept (Tally) invoice: project, cost centre, subcontract; its order; submit
+    kd = frappe.get_doc(DR_IDT, keep)
+    made_order = ""
+    if kd.docstatus == 0:
+        if rs_prj:
+            kd.project = rs_prj
+        if not rs_cc and rs_prj:
+            pcc_ = frappe.db.get_value("Project", rs_prj, "cost_center") or ""
+            if pcc_ and not frappe.db.get_value("Cost Center", pcc_, "is_group"):
+                rs_cc = pcc_
+        for it in kd.items:
+            if rs_prj:
+                it.project = rs_prj
+            if rs_cc:
+                it.cost_center = rs_cc
+        if rs_subc and kd.meta.has_field("sbi_subcontract"):
+            kd.sbi_subcontract = 1
+        has_o = ""
+        for it in kd.items:
+            if it.get(DR_LINK):
+                has_o = it.get(DR_LINK)
+        if DR_KIND == "purchase" and not has_o and kd.get("sbi_source_purchase_order") and frappe.db.exists(DR_ODT, kd.sbi_source_purchase_order):
+            has_o = kd.sbi_source_purchase_order
+        if has_o:
+            # an order made earlier (e.g. by the Tally sync without a project): give it the project too
+            if rs_prj and frappe.db.get_value(DR_ODT, has_o, "docstatus") == 1:
+                frappe.db.set_value(DR_ODT, has_o, "project", rs_prj, update_modified=False)
+                for oi in frappe.get_all(DR_ODT + " Item", filters={"parent": has_o}, pluck="name"):
+                    frappe.db.set_value(DR_ODT + " Item", oi, {"project": rs_prj, "cost_center": rs_cc} if rs_cc else {"project": rs_prj}, update_modified=False)
+            if rs_subc and frappe.get_meta(DR_ODT).has_field("sbi_subcontract"):
+                frappe.db.set_value(DR_ODT, has_o, "sbi_subcontract", 1, update_modified=False)
+            made_order = has_o
+        elif rs_make:
+            od = frappe.new_doc(DR_ODT)
+            od.company = kd.company
+            od.set(DR_PF, kd.get(DR_PF))
+            odate = (kd.get("bill_date") if DR_KIND == "purchase" else None) or kd.posting_date
+            od.transaction_date = odate
+            if DR_KIND == "sales":
+                od.delivery_date = odate
+                od.naming_series = "SAL-ORD-.YYYY.-"
+            else:
+                od.schedule_date = odate
+                if frappe.db.get_value("Company", kd.company, "abbr") == "SBIPPL" and "SBI-Pvt/26-27/.####" in (frappe.get_meta("Purchase Order").get_field("naming_series").options or ""):
+                    od.naming_series = "SBI-Pvt/26-27/.####"
+            if rs_prj:
+                od.project = rs_prj
+            for it in kd.items:
+                orow = {"item_code": it.item_code, "item_name": it.item_name, "description": it.description, "qty": it.qty, "uom": it.uom,
+                    "stock_uom": it.stock_uom, "conversion_factor": it.conversion_factor, "rate": it.rate, "project": it.get("project"),
+                    "cost_center": it.get("cost_center"), "gst_hsn_code": it.get("gst_hsn_code"), "item_tax_template": it.get("item_tax_template")}
+                orow["delivery_date" if DR_KIND == "sales" else "schedule_date"] = odate
+                od.append("items", orow)
+            od.set_missing_values()
+            od.set("taxes", [])
+            od.taxes_and_charges = kd.get("taxes_and_charges") or ""
+            if kd.get("tax_category") and od.meta.has_field("tax_category"):
+                od.tax_category = kd.tax_category
+            for t in kd.get("taxes") or []:
+                od.append("taxes", {"charge_type": t.charge_type, "account_head": t.account_head, "description": t.description, "rate": t.rate,
+                    "tax_amount": t.tax_amount, "cost_center": t.cost_center, "category": t.get("category"), "add_deduct_tax": t.get("add_deduct_tax"),
+                    "included_in_print_rate": t.get("included_in_print_rate")})
+            if rs_subc and od.meta.has_field("sbi_subcontract"):
+                od.sbi_subcontract = 1
+            od.flags.ignore_permissions = True
+            od.insert()
+            od.submit()
+            oi_ = 0
+            for it in kd.items:
+                it.set(DR_LINK, od.name)
+                it.set(DR_DET, od.items[oi_].name)
+                oi_ = oi_ + 1
+            if DR_KIND == "purchase" and kd.meta.has_field("sbi_source_purchase_order"):
+                kd.sbi_source_purchase_order = od.name
+            od.add_comment("Comment", "Made from the bill " + kd.name + " by " + user + " (Lite ERP → Resolve)")
+            made_order = od.name
+        kd.flags.ignore_permissions = True
+        kd.save()
+        if rs_submit:
+            kd.submit()
+    note = "Resolved by " + user + " (Lite ERP): this " + ("Tally " if dr_is_tally(kd.as_dict()) else "") + "bill is kept"
+    gone_ok = []
+    for g in gone:
+        if g:
+            gone_ok.append(g)
+    if gone_ok:
+        note = note + "; deleted " + ", ".join(gone_ok)
+    if made_order:
+        note = note + "; order " + made_order
+    kd.add_comment("Comment", note)
+    out = {"name": kd.name, "doctype": DR_IDT, "order": made_order, "deleted": gone_ok, "submitted": 1 if kd.docstatus == 1 else 0}
+    done = True
+
+# two entries typed by hand for one bill: delete the other one (this one is kept)
+if act == "dup_drop":
+    dd_n = fd.get("name") or ""
+    if not frappe.db.exists(DR_IDT, dd_n):
+        frappe.throw(DR_IDT + " " + dd_n + " not found.")
+    out = {"deleted": dr_delete(DR_IDT, dd_n, "duplicate", ok, user)}
     done = True
 
 # purchase order: bills of this supplier that came from Tally and are not yet tied to any purchase order
@@ -5894,7 +6219,7 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
     return root
 
 PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_search", "tally_link", "pi_dup_check", "tc_new"]
-PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
+PUR_BOTH = ["inv_check", "dup_resolve_get", "dup_resolve", "dup_drop", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
 PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
 if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
     out = mask_amounts(out)
@@ -7312,6 +7637,11 @@ function frameForms() {
 			if (b && b.addClass) b.addClass("btn-primary");
 		}
 		// a purchase invoice made from an order: remind about the supplier's bill number
+		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && S.prefBill && S.prefBill.kind === "purchase" && Date.now() - S.prefBill.t < 15 * 60000) {
+			const pb = S.prefBill.bill;
+			S.prefBill = null;
+			frm.set_value("bill_no", pb);
+		}
 		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && frm.__lx_billhint !== frm.docname) {
 			frm.__lx_billhint = frm.docname;
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
@@ -7344,10 +7674,42 @@ function frameForms() {
 			const r = await call("pi_dup_check", { kind: "purchase", bill_no: frm.doc.bill_no, supplier: frm.doc.supplier || "", name: frm.doc.__islocal ? "" : frm.doc.name });
 			const rows = r.rows || [];
 			if (!rows.length) { w.frappe.show_alert({ message: "Supplier invoice " + frm.doc.bill_no + " is not in the system yet – OK to enter.", indicator: "green" }, 4); return; }
-			w.frappe.msgprint({ title: "Already in the system", indicator: "orange", message: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
-				rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
-					`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
-				`<br><br>Open it (click the number) and fill in the project / stage there, instead of entering the same bill again. Saving this one will be stopped.` });
+			const tl = rows.find((x) => x.from_tally);
+			const mine = frm.doc.__islocal ? "" : frm.doc.name;
+			const dd = new w.frappe.ui.Dialog({
+				title: "Already in the system",
+				fields: [{ fieldname: "h", fieldtype: "HTML", options: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
+					rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
+						`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
+					(tl ? `<br><br><b>Resolve</b>: keep the Tally bill ${esc(tl.name)}, delete the copies typed by hand${mine ? " (this one too)" : ""}, and make the purchase order + invoice from the Tally bill – you check everything in the next popup.`
+						: `<br><br><b>Resolve</b>: choose which one to keep. Saving the same bill twice is stopped.`) }],
+				primary_action_label: "Resolve",
+				primary_action: () => {
+					dd.hide();
+					if (tl) {
+						resolveDlg("purchase", tl.name, (x) => frameForm(x.doctype, x.name, [["Purchase", () => go("purchase", "purchase")]]));
+						return;
+					}
+					const old = rows[0];
+					const d2 = new w.frappe.ui.Dialog({
+						title: "Which one to keep?",
+						fields: [{ fieldname: "h", fieldtype: "HTML", options: `<b>${esc(old.name)}</b> (${old.docstatus === 1 ? "submitted" : "draft"}${old.project ? ", " + esc(old.project) : ""}) is the same bill as this ${frm.doc.__islocal ? "new entry" : "one, " + esc(frm.doc.name)}.` }],
+						primary_action_label: "Keep " + old.name + " (open it)",
+						primary_action: () => { d2.hide(); frameForm("Purchase Invoice", old.name, [["Purchase", () => go("purchase", "purchase")]]); },
+						secondary_action_label: "Delete " + old.name + ", keep this one",
+						secondary_action: async () => {
+							d2.hide();
+							try { await call("dup_drop", { kind: "purchase", name: old.name }); } catch (e) { return; }
+							frm.__lx_dup = "";
+							w.frappe.show_alert({ message: old.name + " deleted – now Save this one.", indicator: "green" }, 7);
+						},
+					});
+					d2.show();
+				},
+				secondary_action_label: "Close",
+				secondary_action: () => dd.hide(),
+			});
+			dd.show();
 		} catch (e) { /* ignore */ }
 	};
 	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
@@ -8105,17 +8467,140 @@ function partyFirst(kind, word, back, withProject, noProject) {
 	const who = kind === "purchase" ? "supplier" : "customer";
 	S.pf = { kind: kind, word: word, back: back, withProject: withProject, noProject: noProject, party: null, projects: [] };
 	crumbs(back.concat([["New " + word, null]]));
-	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${who}. Type the GSTIN or the name.</div>
-		<div class="fm"><div class="t"><span class="num">1</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
+	const sal = kind === "sales";
+	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${sal ? "invoice" : "supplier's invoice"} no. – so the same bill is not entered twice (Tally or ERP). Then the ${who}.</div>
+		<div class="fm" id="pf-inv"><div class="t"><span class="num">1</span> ${sal ? "Invoice no. (if already made in Tally)" : "Supplier's invoice no. (on the bill)"}</div>
+			<div class="g g2"><label>${sal ? "Invoice no." : "Supplier invoice no."}<input id="pf-bill" placeholder="${sal ? "e.g. SBI/012/2026-27" : "e.g. ES/BK/JUL-26/111"}" autocomplete="off" autocapitalize="characters"></label>
+				<div style="align-self:end"><button class="btn pri" data-act="pf-bill-check">Check</button> <button class="btn" data-act="pf-bill-skip">${sal ? "New invoice – skip" : "No bill yet – skip"}</button></div></div>
+			<div id="pf-bres"></div></div>
+		<div class="fm hide" id="pf-party"><div class="t"><span class="num">2</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
 			<div class="g g2"><label>GSTIN or ${who} name<input id="pf-q" placeholder="e.g. 33AABCS1234Q1Z5 or ABC Builders" autocomplete="off" autocapitalize="characters"></label>
 				<div style="align-self:end"><button class="btn" data-act="pf-find">Find</button></div></div>
 			<div id="pf-res"></div></div>
 		<div class="fm hide" id="pf-proj"></div>`);
 	const inp = q("#pf-q");
-	inp.focus();
 	let t = 0;
 	inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => pfFind(), 450); });
 	inp.addEventListener("keydown", (e) => { if (e.key === "Enter") pfFind(); });
+	const bi = q("#pf-bill");
+	bi.focus();
+	bi.addEventListener("keydown", (e) => { if (e.key === "Enter") pfBillCheck(); });
+}
+// step 1: invoice no. – in Tally (make the order + invoice from it), already in ERP (open it), or new (go on)
+function pfShowParty(bill) {
+	const P = S.pf;
+	if (!P) return;
+	P.bill = bill || "";
+	S.prefBill = bill ? { kind: P.kind, bill: bill, t: Date.now() } : null;
+	q("#pf-party").classList.remove("hide");
+	q("#pf-q").focus();
+}
+async function pfBillCheck() {
+	const P = S.pf;
+	if (!P) return;
+	const bill = val("#pf-bill");
+	const box = q("#pf-bres");
+	if (!bill) { box.innerHTML = `<div class="warn">Type the ${P.kind === "sales" ? "invoice" : "supplier's invoice"} no., or press “skip”.</div>`; return; }
+	box.innerHTML = `<div class="hint">Checking Tally and ERP…</div>`;
+	let r;
+	try { r = await call("inv_check", { kind: P.kind, bill: bill }); } catch (e) { box.innerHTML = ""; return; }
+	if (S.pf !== P) return;
+	const sal = P.kind === "sales";
+	const idt = sal ? "Sales Invoice" : "Purchase Invoice";
+	const st = (x) => (x.docstatus === 1 ? `<span class="pill">submitted</span>` : `<span class="pill blue">draft</span>`);
+	const line = (x) => `<b>${esc(x.name)}</b> · ${esc(x.pname || x.party)} · ${esc(dt(x.bill_date || x.posting_date))} · ${money(x.grand_total)} ${st(x)}
+		${x.project ? " · " + esc(x.project) : ""}${(x.orders || []).length ? " · order " + esc(x.orders.join(", ")) : ""}<div class="muted small">by ${esc(x.by || "")}${x.bill_no ? " · bill no. " + esc(x.bill_no) : ""}</div>`;
+	let h = "";
+	if ((r.tally || []).length) {
+		h += `<div class="warn"><b>This bill is already in Tally.</b> Don't type it again – make the ${sal ? "sales order" : "purchase order"} and the invoice from it. Check everything in the popup, then press Create.</div>
+			<div class="cards">${r.tally.map((x) => `<div class="card"><div class="n"><span class="pill" style="background:#fde68a;color:#92400e">From Tally</span> ${line(x)}</div>
+				<div class="bar"><button class="btn pri" data-act="pf-resolve" data-n="${esc(x.name)}">Make ${sal ? "SO" : "PO"} + invoice from this Tally bill</button>
+				<button class="btn" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open</button></div></div>`).join("")}</div>`;
+		if ((r.erp || []).length) h += `<div class="hint">Also typed in ERP (will be deleted when you make it from the Tally bill): ${r.erp.map((x) => `<b>${esc(x.name)}</b> by ${esc(x.by)}`).join(", ")}</div>`;
+	} else if ((r.erp || []).length) {
+		h += `<div class="warn"><b>Already entered in ERP.</b> Open it and carry on there – don't enter the same bill again.</div>
+			<div class="cards">${r.erp.map((x) => `<div class="card"><div class="n">${line(x)}</div>
+				<div class="bar"><button class="btn pri" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open ${esc(x.name)}</button></div></div>`).join("")}</div>
+			<div class="bar"><button class="btn" data-act="pf-bill-go">It is a different bill – continue</button></div>`;
+	}
+	if ((r.je || []).length) {
+		h += `<div class="hint"><b>In Tally as a journal entry</b> (accounts only, no item lines): ${r.je.map((x) => `<a data-act="pf-open" data-dt="Journal Entry" data-n="${esc(x.name)}"><b>${esc(x.name)}</b></a> ${esc(dt(x.posting_date))} ${money(x.total_debit)}`).join(", ")}.
+			It is already in the accounts – a new invoice would count it twice. Ask accounts before going on.</div>
+			${!(r.tally || []).length && !(r.erp || []).length ? `<div class="bar"><button class="btn" data-act="pf-bill-go">Continue anyway</button></div>` : ""}`;
+	}
+	if (!h) {
+		h = `<div class="hint ok">✔ <b>${esc(bill)}</b> is not in Tally or ERP – go ahead. Step 2: the ${sal ? "customer" : "supplier"}.</div>`;
+		box.innerHTML = h;
+		pfShowParty(bill);
+		return;
+	}
+	box.innerHTML = h;
+}
+// the Tally bill is kept: check it, pick the project, delete the copies typed by hand, make the order, submit
+async function resolveDlg(kind, keep, after) {
+	let r;
+	try { r = await call("dup_resolve_get", { kind: kind, keep: keep }); } catch (e) { return; }
+	const k = r.doc;
+	const sal = kind === "sales";
+	const OW = sal ? "sales order" : "purchase order";
+	const hasO = (k.orders || []).length > 0;
+	const draft = k.docstatus === 0;
+	const itemsH = `<table class="table table-bordered table-sm" style="font-size:12px"><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th>GST</th></tr></thead><tbody>
+		${k.items.map((i) => `<tr><td><b>${esc(i.item_name || i.item_code)}</b>${i.item_name !== i.item_code ? `<div class="text-muted small">${esc(i.item_code)}</div>` : ""}${i.description && i.description !== i.item_name ? `<div class="text-muted small">${esc(i.description)}</div>` : ""}</td>
+			<td style="text-align:right">${esc(i.qty)} ${esc(i.uom || "")}</td><td style="text-align:right">${money(i.rate)}</td><td style="text-align:right">${money(i.amount)}</td><td class="small">${esc(i.tax || "")}</td></tr>`).join("")}
+		${k.taxes.map((t) => `<tr><td colspan="3" style="text-align:right">${esc(t.description)}${t.rate ? " " + esc(t.rate) + "%" : ""}</td><td style="text-align:right">${money(t.amount)}</td><td></td></tr>`).join("")}
+		<tr><td colspan="3" style="text-align:right"><b>Total</b></td><td style="text-align:right"><b>${money(k.grand_total)}</b></td><td></td></tr></tbody></table>`;
+	const head = `<div style="margin-bottom:8px"><span class="indicator-pill ${k.from_tally ? "orange" : "blue"}">${k.from_tally ? "From Tally" : "Kept"}</span>
+		<b>${esc(k.name)}</b> · ${esc(k.pname)} · ${sal ? "invoice" : "bill"} no. <b>${esc(k.bill_no || "–")}</b> · ${esc(dt(k.bill_date))}${k.tally_voucher ? `<div class="text-muted small">Tally: ${esc(k.tally_voucher)}</div>` : ""}</div>`;
+	const subm = (x) => (x.docstatus === 1 ? ` <span class="indicator-pill red">submitted – will be cancelled</span>` : ` <span class="indicator-pill gray">draft</span>`);
+	const dropsH = (r.drops || []).length || (r.drop_orders || []).length ? `<div style="margin-top:6px"><b>Typed again by hand – delete these</b> (tick off to keep one):
+		${(r.drops || []).map((x) => `<label style="display:block;font-weight:normal;margin:4px 0"><input type="checkbox" data-rs-drop="${esc(x.name)}" checked>
+			<b>${esc(x.name)}</b> · by ${esc(x.by)} · ${esc(dt(x.posting_date))} · ${money(x.grand_total)}${subm(x)}${x.project ? " · " + esc(x.project) : ""}</label>`).join("")}
+		${(r.drop_orders || []).map((o) => `<label style="display:block;font-weight:normal;margin:4px 0"><input type="checkbox" data-rs-order="${esc(o.name)}" ${o.delete ? "checked" : "disabled"}>
+			${esc(OW)} <b>${esc(o.name)}</b> · by ${esc(o.by)} · ${money(o.grand_total)}${subm(o)}${o.other_bills.length ? ` · <span class="text-muted">kept – used by ${esc(o.other_bills.join(", "))}</span>` : ""}</label>`).join("")}</div>` :
+		`<div class="text-muted small">No other entry of this bill in ERP.</div>`;
+	const d = new frappe.ui.Dialog({
+		title: k.from_tally ? __("Make {0} + invoice from the Tally bill", [sal ? "SO" : "PO"]) : __("Resolve duplicate bill"),
+		size: "large",
+		fields: [
+			{ fieldname: "info", fieldtype: "HTML", options: head + itemsH },
+			{ fieldname: "drops", fieldtype: "HTML", options: dropsH },
+			{ fieldname: "s1", fieldtype: "Section Break", label: "Project" },
+			{ fieldname: "project", fieldtype: "Link", options: "Project", label: "Project / site", default: r.project || "", reqd: !sal && draft,
+				get_query: () => ({ filters: { company: k.company } }),
+				onchange: async () => {
+					const pj = d.get_value("project");
+					if (!pj) return;
+					try { const v = await frappe.db.get_value("Project", pj, "cost_center"); if (v && v.message && v.message.cost_center) d.set_value("cost_center", v.message.cost_center); } catch (e) { /* ignore */ }
+				} },
+			{ fieldname: "c1", fieldtype: "Column Break" },
+			{ fieldname: "cost_center", fieldtype: "Link", options: "Cost Center", label: "Cost centre (optional)", get_query: () => ({ filters: { company: k.company, is_group: 0 } }) },
+			{ fieldname: "s2", fieldtype: "Section Break" },
+			{ fieldname: "make_order", fieldtype: "Check", label: hasO ? __("{0} {1} is already made for this bill – it gets the project", [OW, k.orders.map((o) => o.name).join(", ")]) : __("Make the {0} from this bill (submitted)", [OW]),
+				default: hasO ? 0 : 1, read_only: hasO ? 1 : 0, hidden: draft ? 0 : 1 },
+			{ fieldname: "submit", fieldtype: "Check", label: __("Submit the invoice now"), default: 1, hidden: draft ? 0 : 1 },
+			{ fieldname: "subcontract", fieldtype: "Check", label: __("Subcontract work"), default: k.subcontract || 0, hidden: sal || !draft ? 1 : 0 },
+			{ fieldname: "note", fieldtype: "HTML", options: draft ? "" : `<div class="text-muted small">This invoice is already submitted – only the copies above are deleted.</div>` },
+		],
+		primary_action_label: draft ? __("Create & submit") : __("Delete the copies"),
+		primary_action: async (v) => {
+			const drop = [], dor = [];
+			d.$wrapper.find("[data-rs-drop]:checked").each(function () { drop.push(this.dataset.rsDrop); });
+			d.$wrapper.find("[data-rs-order]:checked").each(function () { dor.push(this.dataset.rsOrder); });
+			d.disable_primary_action();
+			let x;
+			try {
+				x = await call("dup_resolve", { kind: kind, keep: keep, drop: JSON.stringify(drop), drop_orders: JSON.stringify(dor), project: v.project || "",
+					cost_center: v.cost_center || "", make_order: v.make_order ? 1 : 0, submit: v.submit ? 1 : 0, subcontract: v.subcontract ? 1 : 0 });
+			} catch (e) { d.enable_primary_action(); return; }
+			d.hide();
+			frappe.msgprint({ title: __("Done"), indicator: "green", message: `<b>${esc(x.name)}</b> ${x.submitted ? "is submitted" : "is kept (draft)"}${x.order ? `, with ${esc(OW)} <b>${esc(x.order)}</b>` : ""}.` +
+				(x.deleted.length ? `<br><br>Deleted:<br>• ${x.deleted.map(esc).join("<br>• ")}` : "") });
+			if (after) after(x);
+		},
+	});
+	d.fields_dict.submit.$input && d.fields_dict.submit.$input.on("change", () => d.set_primary_action(d.get_value("submit") ? __("Create & submit") : __("Create (invoice stays draft)"), d.primary_action));
+	d.show();
 }
 // add / edit a supplier or customer in a popup (used by the Suppliers / Customers pages and new PO / SO / invoice)
 async function partyDialog(kind, party, pre, done) {
@@ -8547,7 +9032,7 @@ function pfProjects() {
 	const box = q("#pf-proj");
 	const list = P.projects || [];
 	box.classList.remove("hide");
-	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
+	box.innerHTML = `<div class="t"><span class="num">3</span> Project</div>
 		<div class="opts"><label class="opt"><input type="radio" name="pf-p" value="__later" checked><b>I will add the project later</b><span>The ${esc(P.word)} opens now; fill the Project field when you know it${P.kind === "purchase" ? " – it is needed before Submit" : ""}</span></label></div>
 		${list.length ? `<div class="muted small">Or choose a project of this ${P.kind === "purchase" ? "supplier" : "customer"}:</div>
 			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}">
@@ -14350,6 +14835,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "emp-new") viewEmpForm("");
 	else if (a === "emp-save") empSave(el);
 	else if (a === "pf-find") pfFind();
+	else if (a === "pf-bill-check") pfBillCheck();
+	else if (a === "pf-bill-skip") { q("#pf-bres").innerHTML = ""; pfShowParty(""); }
+	else if (a === "pf-bill-go") pfShowParty(val("#pf-bill"));
+	else if (a === "pf-open") frameForm(el.dataset.dt, el.dataset.n, S.pf ? S.pf.back : []);
+	else if (a === "pf-resolve") { const P0 = S.pf; resolveDlg(P0.kind, el.dataset.n, (x) => frameForm(x.doctype, x.name, P0.back)); }
 	else if (a === "pf-pick") pfFind(el.dataset.n);
 	else if (a === "pf-new") pfNew();
 	else if (a === "pt-new") partyDialog(el.dataset.k, null, {}, () => viewParties(el.dataset.k));

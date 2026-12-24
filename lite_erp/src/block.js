@@ -590,6 +590,11 @@ function frameForms() {
 			if (b && b.addClass) b.addClass("btn-primary");
 		}
 		// a purchase invoice made from an order: remind about the supplier's bill number
+		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && S.prefBill && S.prefBill.kind === "purchase" && Date.now() - S.prefBill.t < 15 * 60000) {
+			const pb = S.prefBill.bill;
+			S.prefBill = null;
+			frm.set_value("bill_no", pb);
+		}
 		if (frm.doctype === "Purchase Invoice" && frm.doc.__islocal && !frm.doc.bill_no && frm.__lx_billhint !== frm.docname) {
 			frm.__lx_billhint = frm.docname;
 			w.frappe.show_alert({ message: "Type the supplier's invoice number and date, check the items and GST, then Save.", indicator: "blue" }, 7);
@@ -622,10 +627,42 @@ function frameForms() {
 			const r = await call("pi_dup_check", { kind: "purchase", bill_no: frm.doc.bill_no, supplier: frm.doc.supplier || "", name: frm.doc.__islocal ? "" : frm.doc.name });
 			const rows = r.rows || [];
 			if (!rows.length) { w.frappe.show_alert({ message: "Supplier invoice " + frm.doc.bill_no + " is not in the system yet – OK to enter.", indicator: "green" }, 4); return; }
-			w.frappe.msgprint({ title: "Already in the system", indicator: "orange", message: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
-				rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
-					`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
-				`<br><br>Open it (click the number) and fill in the project / stage there, instead of entering the same bill again. Saving this one will be stopped.` });
+			const tl = rows.find((x) => x.from_tally);
+			const mine = frm.doc.__islocal ? "" : frm.doc.name;
+			const dd = new w.frappe.ui.Dialog({
+				title: "Already in the system",
+				fields: [{ fieldname: "h", fieldtype: "HTML", options: `Supplier invoice <b>${esc(frm.doc.bill_no)}</b> is already entered:<br><br>` +
+					rows.map((x) => `• <a href="${BASE}/purchase-invoice/${encodeURIComponent(x.name)}"><b>${esc(x.name)}</b></a> – ${esc(x.supplier)}, ${esc(frappe.datetime.str_to_user(x.posting_date))}` +
+						`${x.grand_total ? ", " + money(x.grand_total) : ""}${x.from_tally ? " · <b>imported from Tally</b>" : ""}${x.docstatus === 1 ? " · submitted" : " · draft"}${x.project ? " · " + esc(x.project) : " · no project yet"}`).join("<br>") +
+					(tl ? `<br><br><b>Resolve</b>: keep the Tally bill ${esc(tl.name)}, delete the copies typed by hand${mine ? " (this one too)" : ""}, and make the purchase order + invoice from the Tally bill – you check everything in the next popup.`
+						: `<br><br><b>Resolve</b>: choose which one to keep. Saving the same bill twice is stopped.`) }],
+				primary_action_label: "Resolve",
+				primary_action: () => {
+					dd.hide();
+					if (tl) {
+						resolveDlg("purchase", tl.name, (x) => frameForm(x.doctype, x.name, [["Purchase", () => go("purchase", "purchase")]]));
+						return;
+					}
+					const old = rows[0];
+					const d2 = new w.frappe.ui.Dialog({
+						title: "Which one to keep?",
+						fields: [{ fieldname: "h", fieldtype: "HTML", options: `<b>${esc(old.name)}</b> (${old.docstatus === 1 ? "submitted" : "draft"}${old.project ? ", " + esc(old.project) : ""}) is the same bill as this ${frm.doc.__islocal ? "new entry" : "one, " + esc(frm.doc.name)}.` }],
+						primary_action_label: "Keep " + old.name + " (open it)",
+						primary_action: () => { d2.hide(); frameForm("Purchase Invoice", old.name, [["Purchase", () => go("purchase", "purchase")]]); },
+						secondary_action_label: "Delete " + old.name + ", keep this one",
+						secondary_action: async () => {
+							d2.hide();
+							try { await call("dup_drop", { kind: "purchase", name: old.name }); } catch (e) { return; }
+							frm.__lx_dup = "";
+							w.frappe.show_alert({ message: old.name + " deleted – now Save this one.", indicator: "green" }, 7);
+						},
+					});
+					d2.show();
+				},
+				secondary_action_label: "Close",
+				secondary_action: () => dd.hide(),
+			});
+			dd.show();
 		} catch (e) { /* ignore */ }
 	};
 	w.frappe.ui.form.on("Purchase Invoice", { bill_no: (frm) => dupCheck(frm), supplier: (frm) => { frm.__lx_dup = ""; dupCheck(frm); } });
@@ -1383,17 +1420,140 @@ function partyFirst(kind, word, back, withProject, noProject) {
 	const who = kind === "purchase" ? "supplier" : "customer";
 	S.pf = { kind: kind, word: word, back: back, withProject: withProject, noProject: noProject, party: null, projects: [] };
 	crumbs(back.concat([["New " + word, null]]));
-	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${who}. Type the GSTIN or the name.</div>
-		<div class="fm"><div class="t"><span class="num">1</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
+	const sal = kind === "sales";
+	showView(`<h2 class="t">New ${esc(word)}</h2><div class="sub">Step 1: the ${sal ? "invoice" : "supplier's invoice"} no. – so the same bill is not entered twice (Tally or ERP). Then the ${who}.</div>
+		<div class="fm" id="pf-inv"><div class="t"><span class="num">1</span> ${sal ? "Invoice no. (if already made in Tally)" : "Supplier's invoice no. (on the bill)"}</div>
+			<div class="g g2"><label>${sal ? "Invoice no." : "Supplier invoice no."}<input id="pf-bill" placeholder="${sal ? "e.g. SBI/012/2026-27" : "e.g. ES/BK/JUL-26/111"}" autocomplete="off" autocapitalize="characters"></label>
+				<div style="align-self:end"><button class="btn pri" data-act="pf-bill-check">Check</button> <button class="btn" data-act="pf-bill-skip">${sal ? "New invoice – skip" : "No bill yet – skip"}</button></div></div>
+			<div id="pf-bres"></div></div>
+		<div class="fm hide" id="pf-party"><div class="t"><span class="num">2</span> ${who === "customer" ? "Customer" : "Supplier"}</div>
 			<div class="g g2"><label>GSTIN or ${who} name<input id="pf-q" placeholder="e.g. 33AABCS1234Q1Z5 or ABC Builders" autocomplete="off" autocapitalize="characters"></label>
 				<div style="align-self:end"><button class="btn" data-act="pf-find">Find</button></div></div>
 			<div id="pf-res"></div></div>
 		<div class="fm hide" id="pf-proj"></div>`);
 	const inp = q("#pf-q");
-	inp.focus();
 	let t = 0;
 	inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => pfFind(), 450); });
 	inp.addEventListener("keydown", (e) => { if (e.key === "Enter") pfFind(); });
+	const bi = q("#pf-bill");
+	bi.focus();
+	bi.addEventListener("keydown", (e) => { if (e.key === "Enter") pfBillCheck(); });
+}
+// step 1: invoice no. – in Tally (make the order + invoice from it), already in ERP (open it), or new (go on)
+function pfShowParty(bill) {
+	const P = S.pf;
+	if (!P) return;
+	P.bill = bill || "";
+	S.prefBill = bill ? { kind: P.kind, bill: bill, t: Date.now() } : null;
+	q("#pf-party").classList.remove("hide");
+	q("#pf-q").focus();
+}
+async function pfBillCheck() {
+	const P = S.pf;
+	if (!P) return;
+	const bill = val("#pf-bill");
+	const box = q("#pf-bres");
+	if (!bill) { box.innerHTML = `<div class="warn">Type the ${P.kind === "sales" ? "invoice" : "supplier's invoice"} no., or press “skip”.</div>`; return; }
+	box.innerHTML = `<div class="hint">Checking Tally and ERP…</div>`;
+	let r;
+	try { r = await call("inv_check", { kind: P.kind, bill: bill }); } catch (e) { box.innerHTML = ""; return; }
+	if (S.pf !== P) return;
+	const sal = P.kind === "sales";
+	const idt = sal ? "Sales Invoice" : "Purchase Invoice";
+	const st = (x) => (x.docstatus === 1 ? `<span class="pill">submitted</span>` : `<span class="pill blue">draft</span>`);
+	const line = (x) => `<b>${esc(x.name)}</b> · ${esc(x.pname || x.party)} · ${esc(dt(x.bill_date || x.posting_date))} · ${money(x.grand_total)} ${st(x)}
+		${x.project ? " · " + esc(x.project) : ""}${(x.orders || []).length ? " · order " + esc(x.orders.join(", ")) : ""}<div class="muted small">by ${esc(x.by || "")}${x.bill_no ? " · bill no. " + esc(x.bill_no) : ""}</div>`;
+	let h = "";
+	if ((r.tally || []).length) {
+		h += `<div class="warn"><b>This bill is already in Tally.</b> Don't type it again – make the ${sal ? "sales order" : "purchase order"} and the invoice from it. Check everything in the popup, then press Create.</div>
+			<div class="cards">${r.tally.map((x) => `<div class="card"><div class="n"><span class="pill" style="background:#fde68a;color:#92400e">From Tally</span> ${line(x)}</div>
+				<div class="bar"><button class="btn pri" data-act="pf-resolve" data-n="${esc(x.name)}">Make ${sal ? "SO" : "PO"} + invoice from this Tally bill</button>
+				<button class="btn" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open</button></div></div>`).join("")}</div>`;
+		if ((r.erp || []).length) h += `<div class="hint">Also typed in ERP (will be deleted when you make it from the Tally bill): ${r.erp.map((x) => `<b>${esc(x.name)}</b> by ${esc(x.by)}`).join(", ")}</div>`;
+	} else if ((r.erp || []).length) {
+		h += `<div class="warn"><b>Already entered in ERP.</b> Open it and carry on there – don't enter the same bill again.</div>
+			<div class="cards">${r.erp.map((x) => `<div class="card"><div class="n">${line(x)}</div>
+				<div class="bar"><button class="btn pri" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open ${esc(x.name)}</button></div></div>`).join("")}</div>
+			<div class="bar"><button class="btn" data-act="pf-bill-go">It is a different bill – continue</button></div>`;
+	}
+	if ((r.je || []).length) {
+		h += `<div class="hint"><b>In Tally as a journal entry</b> (accounts only, no item lines): ${r.je.map((x) => `<a data-act="pf-open" data-dt="Journal Entry" data-n="${esc(x.name)}"><b>${esc(x.name)}</b></a> ${esc(dt(x.posting_date))} ${money(x.total_debit)}`).join(", ")}.
+			It is already in the accounts – a new invoice would count it twice. Ask accounts before going on.</div>
+			${!(r.tally || []).length && !(r.erp || []).length ? `<div class="bar"><button class="btn" data-act="pf-bill-go">Continue anyway</button></div>` : ""}`;
+	}
+	if (!h) {
+		h = `<div class="hint ok">✔ <b>${esc(bill)}</b> is not in Tally or ERP – go ahead. Step 2: the ${sal ? "customer" : "supplier"}.</div>`;
+		box.innerHTML = h;
+		pfShowParty(bill);
+		return;
+	}
+	box.innerHTML = h;
+}
+// the Tally bill is kept: check it, pick the project, delete the copies typed by hand, make the order, submit
+async function resolveDlg(kind, keep, after) {
+	let r;
+	try { r = await call("dup_resolve_get", { kind: kind, keep: keep }); } catch (e) { return; }
+	const k = r.doc;
+	const sal = kind === "sales";
+	const OW = sal ? "sales order" : "purchase order";
+	const hasO = (k.orders || []).length > 0;
+	const draft = k.docstatus === 0;
+	const itemsH = `<table class="table table-bordered table-sm" style="font-size:12px"><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th><th>GST</th></tr></thead><tbody>
+		${k.items.map((i) => `<tr><td><b>${esc(i.item_name || i.item_code)}</b>${i.item_name !== i.item_code ? `<div class="text-muted small">${esc(i.item_code)}</div>` : ""}${i.description && i.description !== i.item_name ? `<div class="text-muted small">${esc(i.description)}</div>` : ""}</td>
+			<td style="text-align:right">${esc(i.qty)} ${esc(i.uom || "")}</td><td style="text-align:right">${money(i.rate)}</td><td style="text-align:right">${money(i.amount)}</td><td class="small">${esc(i.tax || "")}</td></tr>`).join("")}
+		${k.taxes.map((t) => `<tr><td colspan="3" style="text-align:right">${esc(t.description)}${t.rate ? " " + esc(t.rate) + "%" : ""}</td><td style="text-align:right">${money(t.amount)}</td><td></td></tr>`).join("")}
+		<tr><td colspan="3" style="text-align:right"><b>Total</b></td><td style="text-align:right"><b>${money(k.grand_total)}</b></td><td></td></tr></tbody></table>`;
+	const head = `<div style="margin-bottom:8px"><span class="indicator-pill ${k.from_tally ? "orange" : "blue"}">${k.from_tally ? "From Tally" : "Kept"}</span>
+		<b>${esc(k.name)}</b> · ${esc(k.pname)} · ${sal ? "invoice" : "bill"} no. <b>${esc(k.bill_no || "–")}</b> · ${esc(dt(k.bill_date))}${k.tally_voucher ? `<div class="text-muted small">Tally: ${esc(k.tally_voucher)}</div>` : ""}</div>`;
+	const subm = (x) => (x.docstatus === 1 ? ` <span class="indicator-pill red">submitted – will be cancelled</span>` : ` <span class="indicator-pill gray">draft</span>`);
+	const dropsH = (r.drops || []).length || (r.drop_orders || []).length ? `<div style="margin-top:6px"><b>Typed again by hand – delete these</b> (tick off to keep one):
+		${(r.drops || []).map((x) => `<label style="display:block;font-weight:normal;margin:4px 0"><input type="checkbox" data-rs-drop="${esc(x.name)}" checked>
+			<b>${esc(x.name)}</b> · by ${esc(x.by)} · ${esc(dt(x.posting_date))} · ${money(x.grand_total)}${subm(x)}${x.project ? " · " + esc(x.project) : ""}</label>`).join("")}
+		${(r.drop_orders || []).map((o) => `<label style="display:block;font-weight:normal;margin:4px 0"><input type="checkbox" data-rs-order="${esc(o.name)}" ${o.delete ? "checked" : "disabled"}>
+			${esc(OW)} <b>${esc(o.name)}</b> · by ${esc(o.by)} · ${money(o.grand_total)}${subm(o)}${o.other_bills.length ? ` · <span class="text-muted">kept – used by ${esc(o.other_bills.join(", "))}</span>` : ""}</label>`).join("")}</div>` :
+		`<div class="text-muted small">No other entry of this bill in ERP.</div>`;
+	const d = new frappe.ui.Dialog({
+		title: k.from_tally ? __("Make {0} + invoice from the Tally bill", [sal ? "SO" : "PO"]) : __("Resolve duplicate bill"),
+		size: "large",
+		fields: [
+			{ fieldname: "info", fieldtype: "HTML", options: head + itemsH },
+			{ fieldname: "drops", fieldtype: "HTML", options: dropsH },
+			{ fieldname: "s1", fieldtype: "Section Break", label: "Project" },
+			{ fieldname: "project", fieldtype: "Link", options: "Project", label: "Project / site", default: r.project || "", reqd: !sal && draft,
+				get_query: () => ({ filters: { company: k.company } }),
+				onchange: async () => {
+					const pj = d.get_value("project");
+					if (!pj) return;
+					try { const v = await frappe.db.get_value("Project", pj, "cost_center"); if (v && v.message && v.message.cost_center) d.set_value("cost_center", v.message.cost_center); } catch (e) { /* ignore */ }
+				} },
+			{ fieldname: "c1", fieldtype: "Column Break" },
+			{ fieldname: "cost_center", fieldtype: "Link", options: "Cost Center", label: "Cost centre (optional)", get_query: () => ({ filters: { company: k.company, is_group: 0 } }) },
+			{ fieldname: "s2", fieldtype: "Section Break" },
+			{ fieldname: "make_order", fieldtype: "Check", label: hasO ? __("{0} {1} is already made for this bill – it gets the project", [OW, k.orders.map((o) => o.name).join(", ")]) : __("Make the {0} from this bill (submitted)", [OW]),
+				default: hasO ? 0 : 1, read_only: hasO ? 1 : 0, hidden: draft ? 0 : 1 },
+			{ fieldname: "submit", fieldtype: "Check", label: __("Submit the invoice now"), default: 1, hidden: draft ? 0 : 1 },
+			{ fieldname: "subcontract", fieldtype: "Check", label: __("Subcontract work"), default: k.subcontract || 0, hidden: sal || !draft ? 1 : 0 },
+			{ fieldname: "note", fieldtype: "HTML", options: draft ? "" : `<div class="text-muted small">This invoice is already submitted – only the copies above are deleted.</div>` },
+		],
+		primary_action_label: draft ? __("Create & submit") : __("Delete the copies"),
+		primary_action: async (v) => {
+			const drop = [], dor = [];
+			d.$wrapper.find("[data-rs-drop]:checked").each(function () { drop.push(this.dataset.rsDrop); });
+			d.$wrapper.find("[data-rs-order]:checked").each(function () { dor.push(this.dataset.rsOrder); });
+			d.disable_primary_action();
+			let x;
+			try {
+				x = await call("dup_resolve", { kind: kind, keep: keep, drop: JSON.stringify(drop), drop_orders: JSON.stringify(dor), project: v.project || "",
+					cost_center: v.cost_center || "", make_order: v.make_order ? 1 : 0, submit: v.submit ? 1 : 0, subcontract: v.subcontract ? 1 : 0 });
+			} catch (e) { d.enable_primary_action(); return; }
+			d.hide();
+			frappe.msgprint({ title: __("Done"), indicator: "green", message: `<b>${esc(x.name)}</b> ${x.submitted ? "is submitted" : "is kept (draft)"}${x.order ? `, with ${esc(OW)} <b>${esc(x.order)}</b>` : ""}.` +
+				(x.deleted.length ? `<br><br>Deleted:<br>• ${x.deleted.map(esc).join("<br>• ")}` : "") });
+			if (after) after(x);
+		},
+	});
+	d.fields_dict.submit.$input && d.fields_dict.submit.$input.on("change", () => d.set_primary_action(d.get_value("submit") ? __("Create & submit") : __("Create (invoice stays draft)"), d.primary_action));
+	d.show();
 }
 // add / edit a supplier or customer in a popup (used by the Suppliers / Customers pages and new PO / SO / invoice)
 async function partyDialog(kind, party, pre, done) {
@@ -1825,7 +1985,7 @@ function pfProjects() {
 	const box = q("#pf-proj");
 	const list = P.projects || [];
 	box.classList.remove("hide");
-	box.innerHTML = `<div class="t"><span class="num">2</span> Project</div>
+	box.innerHTML = `<div class="t"><span class="num">3</span> Project</div>
 		<div class="opts"><label class="opt"><input type="radio" name="pf-p" value="__later" checked><b>I will add the project later</b><span>The ${esc(P.word)} opens now; fill the Project field when you know it${P.kind === "purchase" ? " – it is needed before Submit" : ""}</span></label></div>
 		${list.length ? `<div class="muted small">Or choose a project of this ${P.kind === "purchase" ? "supplier" : "customer"}:</div>
 			<div class="opts">${list.map((p, i) => `<label class="opt"><input type="radio" name="pf-p" value="${esc(p.name)}">
@@ -7628,6 +7788,11 @@ R.addEventListener("click", async (e) => {
 	else if (a === "emp-new") viewEmpForm("");
 	else if (a === "emp-save") empSave(el);
 	else if (a === "pf-find") pfFind();
+	else if (a === "pf-bill-check") pfBillCheck();
+	else if (a === "pf-bill-skip") { q("#pf-bres").innerHTML = ""; pfShowParty(""); }
+	else if (a === "pf-bill-go") pfShowParty(val("#pf-bill"));
+	else if (a === "pf-open") frameForm(el.dataset.dt, el.dataset.n, S.pf ? S.pf.back : []);
+	else if (a === "pf-resolve") { const P0 = S.pf; resolveDlg(P0.kind, el.dataset.n, (x) => frameForm(x.doctype, x.name, P0.back)); }
 	else if (a === "pf-pick") pfFind(el.dataset.n);
 	else if (a === "pf-new") pfNew();
 	else if (a === "pt-new") partyDialog(el.dataset.k, null, {}, () => viewParties(el.dataset.k));

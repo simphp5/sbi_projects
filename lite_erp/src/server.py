@@ -70,8 +70,8 @@ AREA_ACTS = {
     "hr": ["hr_login_suggest", "hr_bulk_login", "emp_reset_pw", "hr", "hr_office", "hr_site", "hr_settings_save", "hr_mark_att", "hr_att_manual", "emp_list", "emp_get", "emp_save", "emp_month", "req_list", "req_action"],
     "requests": ["req_list", "req_action"],
     "crm": ["crm_board", "lead_get", "lead_save"],
-    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
-    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete"],
+    "sales": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "project_so", "ms_link", "ms_get", "ms_save", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "project_sales", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"],
+    "purchase": ["party_list", "party_delete", "item_new_opts", "item_new", "item_fix", "party_find", "tc_new", "pi_dup_check", "tally_bills", "tally_link", "site_requests", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "po_board", "po_invoice", "purchase_stages", "boq_pending", "party_gst", "party_new", "party_gstin", "party_update", "ms_set_save", "ms_set_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"],
     "projects": ["project_new_opts", "project_party", "project_from", "project_create", "project_so", "projects_summary", "boq_stages", "boq_add_stage", "boq_get", "boq_save", "project_cash", "project_sales"],
     "site": ["cash_position", "project_cash", "hr_site"],
     "dc": ["dc_list", "dc_get", "dc_save", "dc_company_files", "party_new", "party_gst", "party_update"],
@@ -85,7 +85,7 @@ if not ok and act != "init":
             can = True
     if not can:
         frappe.throw("Your login cannot use this part of Lite ERP.")
-    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete"):
+    if act in ("orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find", "party_list", "party_delete", "inv_check", "dup_resolve_get", "dup_resolve", "dup_drop"):
         need = "purchase" if fd.get("kind") == "purchase" else "sales"
         if act in ("party_new", "party_gst", "party_update") and DC_LEVEL >= 2:
             need = ""
@@ -2311,6 +2311,331 @@ if act == "pi_dup_check":
             r["from_tally"] = 1 if (r.tally_voucher or (r.owner or "").startswith("tally.")) else 0
             r["owner"] = ""
     out = {"rows": rows}
+    done = True
+
+# ================================================================== invoice no. first: is this bill in Tally / already in ERP? Resolve duplicates
+# purchase: supplier's bill no. (bill_no) · sales: our invoice no. (name / Tally voucher no. / customer's PO no.)
+DR_KIND = "sales" if fd.get("kind") == "sales" else "purchase"
+DR_IDT = "Sales Invoice" if DR_KIND == "sales" else "Purchase Invoice"
+DR_ODT = "Sales Order" if DR_KIND == "sales" else "Purchase Order"
+DR_PF = "customer" if DR_KIND == "sales" else "supplier"
+DR_LINK = "sales_order" if DR_KIND == "sales" else "purchase_order"
+DR_DET = "so_detail" if DR_KIND == "sales" else "po_detail"
+
+
+def dr_norm(x):
+    t = "".join([c for c in str(x or "").upper() if c.isalnum()])
+    return t.lstrip("0") or t
+
+
+def dr_is_tally(r):
+    return 1 if ((r.get("tally_guid") or "") or (r.get("tally_voucher") or "") or str(r.get("owner") or "").startswith("tally.")) else 0
+
+
+def dr_find(kind, bill, party, dr_norm, dr_is_tally):
+    """invoices of this kind whose bill / invoice no. is the same (spaces, '-', '/', leading zeros ignored)"""
+    idt = "Sales Invoice" if kind == "sales" else "Purchase Invoice"
+    pf_ = "customer" if kind == "sales" else "supplier"
+    lk_ = "sales_order" if kind == "sales" else "purchase_order"
+    want = dr_norm(bill)
+    if len(want) < 1:
+        return []
+    core = want[-6:] if len(want) > 6 else want
+    im = frappe.get_meta(idt)
+    tg = "ifnull(tally_guid, '')" if im.has_field("tally_guid") else "''"
+    tv = "ifnull(tally_voucher, '')" if im.has_field("tally_voucher") else "''"
+    tb = "ifnull(tally_bill_no, '')" if im.has_field("tally_bill_no") else "''"
+    if kind == "purchase":
+        refs = ["ifnull(bill_no, '')", tb]
+    else:
+        refs = ["name", tv, "ifnull(po_no, '')"]
+    conds = []
+    args = []
+    for rf in refs:
+        if rf == "''":
+            continue
+        conds.append("replace(replace(replace(upper(" + rf + "), ' ', ''), '-', ''), '/', '') like %s")
+        args.append("%" + core + "%")
+    q_ = ("select name, " + pf_ + " party, " + ("ifnull(bill_no, '')" if kind == "purchase" else "ifnull(po_no, '')") + " bill_no, " + tv + " tally_voucher, " + tg + " tally_guid, " + tb + " tally_bill_no, "
+        + ("bill_date" if kind == "purchase" else "posting_date") + " bill_date, posting_date, grand_total, docstatus, ifnull(project, '') project, owner, company from `tab" + idt
+        + "` where docstatus < 2 and (" + " or ".join(conds) + ")")
+    if party:
+        q_ = q_ + " and " + pf_ + "=%s"
+        args.append(party)
+    res = []
+    keys = ["bill_no", "tally_bill_no"] if kind == "purchase" else ["name", "tally_voucher", "bill_no"]
+    for r in frappe.db.sql(q_ + " order by creation desc limit 60", tuple(args), as_dict=1):
+        hit = False
+        for k in keys:
+            v_ = r.get(k) or ""
+            if k == "tally_voucher" and "\\" in v_:
+                v_ = v_.split("\\")[-1]
+            if v_ and dr_norm(v_) == want:
+                hit = True
+        if hit:
+            res.append(r)
+    for r in res:
+        r["from_tally"] = dr_is_tally(r)
+        r["pname"] = frappe.db.get_value("Customer" if kind == "sales" else "Supplier", r.party, "customer_name" if kind == "sales" else "supplier_name") or r.party
+        r["by"] = frappe.db.get_value("User", r.owner, "full_name") or r.owner
+        r["orders"] = []
+        for o in frappe.db.sql("select distinct " + lk_ + " from `tab" + idt + " Item` where parent=%s and ifnull(" + lk_ + ", '')!=''", r.name):
+            r["orders"].append(o[0])
+        if kind == "purchase" and im.has_field("sbi_source_purchase_order"):
+            so_ = frappe.db.get_value(idt, r.name, "sbi_source_purchase_order")
+            if so_ and so_ not in r["orders"]:
+                r["orders"].append(so_)
+    return res
+
+
+if act == "inv_check":
+    ic_bill = (fd.get("bill") or "").strip()
+    if not ic_bill:
+        frappe.throw("Type the " + ("invoice no." if DR_KIND == "sales" else "supplier's invoice no.") + ".")
+    ic_rows = dr_find(DR_KIND, ic_bill, fd.get("party") or "", dr_norm, dr_is_tally)
+    ic_tally = []
+    ic_erp = []
+    for r in ic_rows:
+        if r.from_tally:
+            ic_tally.append(r)
+        else:
+            ic_erp.append(r)
+    # vouchers kept in Tally form (Journal Entry, no item lines) with this bill no.
+    ic_je = []
+    jm = frappe.get_meta("Journal Entry")
+    if jm.has_field("tally_guid"):
+        jw = dr_norm(ic_bill)
+        jcore = jw[-6:] if len(jw) > 6 else jw
+        jf = ["ifnull(cheque_no, '')", "ifnull(user_remark, '')"]
+        if jm.has_field("tally_bill_no"):
+            jf.append("ifnull(tally_bill_no, '')")
+        jc = []
+        ja = []
+        for x in jf:
+            jc.append("replace(replace(replace(upper(" + x + "), ' ', ''), '-', ''), '/', '') like %s")
+            ja.append("%" + jcore + "%")
+        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
+                + " or ".join(jc) + ") order by posting_date desc limit 10", tuple(ja), as_dict=1):
+            r["remark"] = (r.remark or "")[:160]
+            ic_je.append(r)
+    out = {"tally": ic_tally, "erp": ic_erp, "je": ic_je, "bill": ic_bill}
+    done = True
+
+# the Tally invoice in full, and the entries made by hand for the same bill (to be deleted)
+if act == "dup_resolve_get":
+    keep = fd.get("keep") or ""
+    if not frappe.db.exists(DR_IDT, keep):
+        frappe.throw(DR_IDT + " " + keep + " not found.")
+    kd = frappe.get_doc(DR_IDT, keep)
+    kb = (kd.get("bill_no") if DR_KIND == "purchase" else "") or ""
+    if not kb and DR_KIND == "purchase" and kd.get("tally_bill_no"):
+        kb = kd.get("tally_bill_no")
+    if not kb and DR_KIND == "sales":
+        kb = (kd.get("tally_voucher") or kd.name).split("\\")[-1]
+    drops = []
+    if kb:
+        for r in dr_find(DR_KIND, kb, kd.get(DR_PF), dr_norm, dr_is_tally):
+            if r.name != keep:
+                drops.append(r)
+    drop_names = []
+    for r in drops:
+        drop_names.append(r.name)
+    k_orders = []
+    for it in kd.items:
+        if it.get(DR_LINK) and it.get(DR_LINK) not in k_orders:
+            k_orders.append(it.get(DR_LINK))
+    if DR_KIND == "purchase" and kd.get("sbi_source_purchase_order") and kd.sbi_source_purchase_order not in k_orders:
+        k_orders.append(kd.sbi_source_purchase_order)
+    # orders made with the entries to delete: delete them too unless another bill uses them
+    d_orders = []
+    d_seen = []
+    for r in drops:
+        for on in r.orders:
+            if on in k_orders or on in d_seen:
+                continue
+            d_seen.append(on)
+            other_bills = []
+            for o in frappe.db.sql("select distinct parent from `tab" + DR_IDT + " Item` where " + DR_LINK + "=%s and docstatus<2", on):
+                if o[0] != keep and o[0] not in drop_names:
+                    other_bills.append(o[0])
+            od_ = frappe.db.get_value(DR_ODT, on, ["docstatus", "grand_total", "transaction_date", "owner"], as_dict=1) or {}
+            d_orders.append({"name": on, "docstatus": od_.get("docstatus"), "grand_total": od_.get("grand_total"), "date": od_.get("transaction_date"),
+                "by": frappe.db.get_value("User", od_.get("owner"), "full_name") or od_.get("owner"), "other_bills": other_bills, "delete": 0 if other_bills else 1})
+    pj = kd.get("project") or ""
+    for r in drops:
+        if not pj and r.project:
+            pj = r.project
+    items = []
+    for it in kd.items:
+        items.append({"item_code": it.item_code, "item_name": it.item_name, "description": frappe.utils.strip_html(it.description or "")[:140], "qty": it.qty, "uom": it.uom,
+            "rate": it.rate, "amount": it.amount, "tax": it.get("item_tax_template") or "", "project": it.get("project") or "", "cost_center": it.get("cost_center") or ""})
+    taxes = []
+    for t in kd.get("taxes") or []:
+        taxes.append({"description": t.description, "rate": t.rate, "amount": t.tax_amount})
+    ko = []
+    for on in k_orders:
+        ko.append({"name": on, "docstatus": frappe.db.get_value(DR_ODT, on, "docstatus"), "project": frappe.db.get_value(DR_ODT, on, "project") or ""})
+    out = {"doc": {"name": kd.name, "doctype": DR_IDT, "party": kd.get(DR_PF), "pname": kd.get(DR_PF + "_name") or kd.get(DR_PF), "company": kd.company,
+            "bill_no": kb, "bill_date": kd.get("bill_date") or kd.posting_date, "posting_date": kd.posting_date, "net_total": kd.net_total,
+            "taxes_total": kd.total_taxes_and_charges, "grand_total": kd.grand_total, "docstatus": kd.docstatus, "project": kd.get("project") or "",
+            "tally_voucher": kd.get("tally_voucher") or "", "from_tally": dr_is_tally(kd.as_dict()), "items": items, "taxes": taxes,
+            "subcontract": kd.get("sbi_subcontract") or 0, "orders": ko, "taxes_and_charges": kd.get("taxes_and_charges") or "",
+            "by": frappe.db.get_value("User", kd.owner, "full_name") or kd.owner},
+        "drops": drops, "drop_orders": d_orders, "project": pj, "can_remove_submitted": 1 if ok else 0}
+    done = True
+
+
+def dr_delete(dt_, nm_, why, ok, user):
+    """cancel (if submitted) and delete one document; a submitted one only by Siva / Administrator or the person who made it"""
+    if not frappe.db.exists(dt_, nm_):
+        return ""
+    d_ = frappe.get_doc(dt_, nm_)
+    if d_.docstatus == 1 and not ok and d_.owner != user:
+        frappe.throw(dt_ + " " + nm_ + " is submitted by " + (frappe.db.get_value("User", d_.owner, "full_name") or d_.owner) + ". Only Siva / Administrator can remove it – ask them to press Resolve.")
+    if d_.docstatus == 1:
+        d_.flags.ignore_permissions = True
+        d_.cancel()
+    frappe.delete_doc(dt_, nm_, ignore_permissions=True, force=True)
+    return dt_ + " " + nm_ + (" (" + why + ")" if why else "")
+
+
+if act == "dup_resolve":
+    keep = fd.get("keep") or ""
+    if not frappe.db.exists(DR_IDT, keep):
+        frappe.throw(DR_IDT + " " + keep + " not found.")
+    rs_drop = json.loads(fd.get("drop") or "[]")
+    rs_dorders = json.loads(fd.get("drop_orders") or "[]")
+    rs_prj = fd.get("project") or ""
+    if rs_prj and not frappe.db.exists("Project", rs_prj):
+        frappe.throw("Project " + rs_prj + " not found.")
+    rs_cc = fd.get("cost_center") or ""
+    if rs_cc and (not frappe.db.exists("Cost Center", rs_cc) or frappe.db.get_value("Cost Center", rs_cc, "is_group")):
+        rs_cc = ""
+    rs_make = frappe.utils.cint(fd.get("make_order"))
+    rs_submit = frappe.utils.cint(fd.get("submit"))
+    rs_subc = frappe.utils.cint(fd.get("subcontract")) and DR_KIND == "purchase"
+    if rs_submit and not rs_prj and DR_KIND == "purchase":
+        frappe.throw("Pick the project – a purchase bill needs it before Submit.")
+    gone = []
+    kparty = frappe.db.get_value(DR_IDT, keep, DR_PF)
+    # 1. the entries typed by hand for the same bill, and their orders
+    for dn in rs_drop:
+        if dn == keep or not frappe.db.exists(DR_IDT, dn):
+            continue
+        if frappe.db.get_value(DR_IDT, dn, DR_PF) != kparty:
+            frappe.throw(dn + " is of another " + DR_PF + " – not deleted. Correct the " + DR_PF + " first.")
+        gone.append(dr_delete(DR_IDT, dn, "same bill as " + keep, ok, user))
+    for on in rs_dorders:
+        if not frappe.db.exists(DR_ODT, on):
+            continue
+        if frappe.db.sql("select 1 from `tab" + DR_IDT + " Item` where " + DR_LINK + "=%s and docstatus<2 limit 1", on):
+            frappe.throw(DR_ODT + " " + on + " is used by another bill – not deleted.")
+        rcv = frappe.db.sql("select 1 from `tab" + ("Delivery Note" if DR_KIND == "sales" else "Purchase Receipt") + " Item` where " + ("against_sales_order" if DR_KIND == "sales" else "purchase_order") + "=%s and docstatus=1 limit 1", on)
+        if rcv:
+            frappe.throw(DR_ODT + " " + on + " has goods received / delivered against it – not deleted.")
+        if DR_KIND == "purchase" and frappe.get_meta("Purchase Invoice").has_field("sbi_source_purchase_order"):
+            for x in frappe.get_all("Purchase Invoice", filters={"sbi_source_purchase_order": on}, pluck="name"):
+                frappe.db.set_value("Purchase Invoice", x, "sbi_source_purchase_order", None, update_modified=False)
+        gone.append(dr_delete(DR_ODT, on, "order of the deleted bill", ok, user))
+    # 2. the kept (Tally) invoice: project, cost centre, subcontract; its order; submit
+    kd = frappe.get_doc(DR_IDT, keep)
+    made_order = ""
+    if kd.docstatus == 0:
+        if rs_prj:
+            kd.project = rs_prj
+        if not rs_cc and rs_prj:
+            pcc_ = frappe.db.get_value("Project", rs_prj, "cost_center") or ""
+            if pcc_ and not frappe.db.get_value("Cost Center", pcc_, "is_group"):
+                rs_cc = pcc_
+        for it in kd.items:
+            if rs_prj:
+                it.project = rs_prj
+            if rs_cc:
+                it.cost_center = rs_cc
+        if rs_subc and kd.meta.has_field("sbi_subcontract"):
+            kd.sbi_subcontract = 1
+        has_o = ""
+        for it in kd.items:
+            if it.get(DR_LINK):
+                has_o = it.get(DR_LINK)
+        if DR_KIND == "purchase" and not has_o and kd.get("sbi_source_purchase_order") and frappe.db.exists(DR_ODT, kd.sbi_source_purchase_order):
+            has_o = kd.sbi_source_purchase_order
+        if has_o:
+            # an order made earlier (e.g. by the Tally sync without a project): give it the project too
+            if rs_prj and frappe.db.get_value(DR_ODT, has_o, "docstatus") == 1:
+                frappe.db.set_value(DR_ODT, has_o, "project", rs_prj, update_modified=False)
+                for oi in frappe.get_all(DR_ODT + " Item", filters={"parent": has_o}, pluck="name"):
+                    frappe.db.set_value(DR_ODT + " Item", oi, {"project": rs_prj, "cost_center": rs_cc} if rs_cc else {"project": rs_prj}, update_modified=False)
+            if rs_subc and frappe.get_meta(DR_ODT).has_field("sbi_subcontract"):
+                frappe.db.set_value(DR_ODT, has_o, "sbi_subcontract", 1, update_modified=False)
+            made_order = has_o
+        elif rs_make:
+            od = frappe.new_doc(DR_ODT)
+            od.company = kd.company
+            od.set(DR_PF, kd.get(DR_PF))
+            odate = (kd.get("bill_date") if DR_KIND == "purchase" else None) or kd.posting_date
+            od.transaction_date = odate
+            if DR_KIND == "sales":
+                od.delivery_date = odate
+                od.naming_series = "SAL-ORD-.YYYY.-"
+            else:
+                od.schedule_date = odate
+                if frappe.db.get_value("Company", kd.company, "abbr") == "SBIPPL" and "SBI-Pvt/26-27/.####" in (frappe.get_meta("Purchase Order").get_field("naming_series").options or ""):
+                    od.naming_series = "SBI-Pvt/26-27/.####"
+            if rs_prj:
+                od.project = rs_prj
+            for it in kd.items:
+                orow = {"item_code": it.item_code, "item_name": it.item_name, "description": it.description, "qty": it.qty, "uom": it.uom,
+                    "stock_uom": it.stock_uom, "conversion_factor": it.conversion_factor, "rate": it.rate, "project": it.get("project"),
+                    "cost_center": it.get("cost_center"), "gst_hsn_code": it.get("gst_hsn_code"), "item_tax_template": it.get("item_tax_template")}
+                orow["delivery_date" if DR_KIND == "sales" else "schedule_date"] = odate
+                od.append("items", orow)
+            od.set_missing_values()
+            od.set("taxes", [])
+            od.taxes_and_charges = kd.get("taxes_and_charges") or ""
+            if kd.get("tax_category") and od.meta.has_field("tax_category"):
+                od.tax_category = kd.tax_category
+            for t in kd.get("taxes") or []:
+                od.append("taxes", {"charge_type": t.charge_type, "account_head": t.account_head, "description": t.description, "rate": t.rate,
+                    "tax_amount": t.tax_amount, "cost_center": t.cost_center, "category": t.get("category"), "add_deduct_tax": t.get("add_deduct_tax"),
+                    "included_in_print_rate": t.get("included_in_print_rate")})
+            if rs_subc and od.meta.has_field("sbi_subcontract"):
+                od.sbi_subcontract = 1
+            od.flags.ignore_permissions = True
+            od.insert()
+            od.submit()
+            oi_ = 0
+            for it in kd.items:
+                it.set(DR_LINK, od.name)
+                it.set(DR_DET, od.items[oi_].name)
+                oi_ = oi_ + 1
+            if DR_KIND == "purchase" and kd.meta.has_field("sbi_source_purchase_order"):
+                kd.sbi_source_purchase_order = od.name
+            od.add_comment("Comment", "Made from the bill " + kd.name + " by " + user + " (Lite ERP → Resolve)")
+            made_order = od.name
+        kd.flags.ignore_permissions = True
+        kd.save()
+        if rs_submit:
+            kd.submit()
+    note = "Resolved by " + user + " (Lite ERP): this " + ("Tally " if dr_is_tally(kd.as_dict()) else "") + "bill is kept"
+    gone_ok = []
+    for g in gone:
+        if g:
+            gone_ok.append(g)
+    if gone_ok:
+        note = note + "; deleted " + ", ".join(gone_ok)
+    if made_order:
+        note = note + "; order " + made_order
+    kd.add_comment("Comment", note)
+    out = {"name": kd.name, "doctype": DR_IDT, "order": made_order, "deleted": gone_ok, "submitted": 1 if kd.docstatus == 1 else 0}
+    done = True
+
+# two entries typed by hand for one bill: delete the other one (this one is kept)
+if act == "dup_drop":
+    dd_n = fd.get("name") or ""
+    if not frappe.db.exists(DR_IDT, dd_n):
+        frappe.throw(DR_IDT + " " + dd_n + " not found.")
+    out = {"deleted": dr_delete(DR_IDT, dd_n, "duplicate", ok, user)}
     done = True
 
 # purchase order: bills of this supplier that came from Tally and are not yet tied to any purchase order
@@ -5868,7 +6193,7 @@ def mask_amounts(root, words=MASK_WORDS, skip=MASK_SKIP, me=user):
     return root
 
 PUR_ONLY = ["site_requests", "po_board", "po_invoice", "purchase_stages", "boq_pending", "tally_bills", "tally_search", "tally_link", "pi_dup_check", "tc_new"]
-PUR_BOTH = ["ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
+PUR_BOTH = ["inv_check", "dup_resolve_get", "dup_resolve", "dup_drop", "ms_link", "orders", "order_setup", "order_create", "ms_bill", "nonms_bill", "party_gst", "party_new", "party_gstin", "party_update", "party_find"]
 PUR_SHOW = PUR_AMT and (act in PUR_ONLY or (act in PUR_BOTH and fd.get("kind") == "purchase"))
 if HIDE_AMT and act not in MASK_KEEP_ACTS and not PUR_SHOW:
     out = mask_amounts(out)
