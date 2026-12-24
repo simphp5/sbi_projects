@@ -1474,7 +1474,7 @@ async function gstinFill(d, party, cur) {
 	// a new party, or the GSTIN changed: take the portal's name and main address; otherwise keep what is there unless empty
 	const changed = !party || String(cur.gstin || "").toUpperCase() !== g;
 	if (changed || !(d.get_value("address_line1") || "").trim()) put(info.permanent_address || addrs[0]);
-	if (!party && !(d.get_value("party_name") || "").trim()) d.set_value("party_name", info.business_name);
+	if (!party && !(d.get_value("party_name") || "").trim()) await d.set_value("party_name", info.business_name);
 	const active = String(info.status || "").toLowerCase() === "active";
 	w.html(`<div class="small" style="margin:-6px 0 10px;padding:8px 10px;border-radius:8px;background:${active ? "#effaf3" : "#fef2f2"}">
 		${active ? "✔" : "⚠"} <b>${E(info.business_name)}</b> · ${E(info.gst_category || "")} · <b class="${active ? "text-success" : "text-danger"}">${E(info.status || "")}</b>
