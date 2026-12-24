@@ -8129,7 +8129,9 @@ async function partyDialog(kind, party, pre, done) {
 			{ fieldname: "party_name", fieldtype: "Data", label: "Name (as on the GST certificate / bill)", reqd: 1,
 				default: party ? (cur.party_name || party) : (pre || {}).party_name || "" },
 			{ fieldname: "gstin", fieldtype: "Data", label: "GSTIN (leave empty if not registered)", default: party ? cur.gstin || "" : (pre || {}).gstin || "",
-				description: "15 letters / numbers, e.g. 33AACCD9016E1Z2. The state is taken from its first 2 digits." },
+				description: "15 letters / numbers, e.g. 33AACCD9016E1Z2. Name and address are filled from the GST portal.",
+				onchange: () => gstinFill(d, party, cur) },
+			{ fieldname: "ginfo", fieldtype: "HTML" },
 			{ fieldname: "s1", fieldtype: "Section Break", label: "Billing address" },
 			{ fieldname: "address_line1", fieldtype: "Data", label: "Street (door no., street, area)", default: a.address_line1 || "" },
 			{ fieldname: "address_line2", fieldtype: "Data", label: "Street line 2", default: a.address_line2 || "" },
@@ -8167,6 +8169,43 @@ async function partyDialog(kind, party, pre, done) {
 		},
 	});
 	d.show();
+	if (!party && (d.get_value("gstin") || "").length === 15) gstinFill(d, party, cur);
+}
+// GSTIN typed: fetch the registered name and addresses from the GST portal (India Compliance) and fill the form
+async function gstinFill(d, party, cur) {
+	const g = String(d.get_value("gstin") || "").toUpperCase().replace(/\s/g, "");
+	const w = d.fields_dict.ginfo.$wrapper;
+	if (g !== (d.get_value("gstin") || "")) { d.set_value("gstin", g); return; }
+	if (!/^\d{2}[A-Z0-9]{13}$/.test(g)) { w.html(g ? `<div class="small text-muted" style="margin:-6px 0 8px">Type all 15 letters / numbers.</div>` : ""); d.__gLast = ""; return; }
+	if (d.__gLast === g) return;
+	d.__gLast = g;
+	w.html(`<div class="small text-muted" style="margin:-6px 0 8px">Looking up ${frappe.utils.escape_html(g)} on the GST portal…</div>`);
+	let info = null;
+	try { info = (await frappe.call({ method: "india_compliance.gst_india.utils.gstin_info.get_gstin_info", args: { gstin: g }, freeze: false })).message; } catch (e) { info = null; }
+	if (d.__gLast !== g) return;
+	if (!info || !info.business_name) { w.html(`<div class="small text-warning" style="margin:-6px 0 8px">Could not get details for this GSTIN from the GST portal. Check the number, or type the address yourself.</div>`); return; }
+	const E = frappe.utils.escape_html;
+	const addrs = (info.all_addresses || []).length ? info.all_addresses : (info.permanent_address ? [info.permanent_address] : []);
+	const put = (a) => {
+		if (!a) return;
+		d.set_value("address_line1", a.address_line1 || "");
+		d.set_value("address_line2", a.address_line2 || "");
+		d.set_value("city", a.city || "");
+		d.set_value("pincode", a.pincode || "");
+	};
+	// a new party, or the GSTIN changed: take the portal's name and main address; otherwise keep what is there unless empty
+	const changed = !party || String(cur.gstin || "").toUpperCase() !== g;
+	if (changed || !(d.get_value("address_line1") || "").trim()) put(info.permanent_address || addrs[0]);
+	if (!party && !(d.get_value("party_name") || "").trim()) d.set_value("party_name", info.business_name);
+	const active = String(info.status || "").toLowerCase() === "active";
+	w.html(`<div class="small" style="margin:-6px 0 10px;padding:8px 10px;border-radius:8px;background:${active ? "#effaf3" : "#fef2f2"}">
+		${active ? "✔" : "⚠"} <b>${E(info.business_name)}</b> · ${E(info.gst_category || "")} · <b class="${active ? "text-success" : "text-danger"}">${E(info.status || "")}</b>
+		${!active ? `<div class="text-danger">This GSTIN is not active – check with the ${party ? "party" : "supplier / customer"} before billing.</div>` : ""}
+		${(d.get_value("party_name") || "").trim().toLowerCase() !== String(info.business_name).toLowerCase() ? `<div>Name on the GST portal is different. <a data-gx="name">Use “${E(info.business_name)}”</a></div>` : ""}
+		${addrs.length > 1 ? `<div style="margin-top:4px">${addrs.length} addresses on the portal – pick one: ${addrs.map((a, i) => `<a data-gx="addr" data-i="${i}" style="display:block">${E([a.address_line1, a.address_line2, a.city, a.pincode].filter(Boolean).join(", "))}</a>`).join("")}</div>` : ""}
+		</div>`);
+	w.find("[data-gx=name]").on("click", () => { d.set_value("party_name", info.business_name); w.find("[data-gx=name]").parent().remove(); });
+	w.find("[data-gx=addr]").on("click", (e) => put(addrs[Number(e.currentTarget.dataset.i)]));
 }
 // Suppliers / Customers page
 // ------------------------------------------------------------------ DATA CENTRE
