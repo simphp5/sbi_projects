@@ -4572,8 +4572,11 @@ if act == "dc_list":
         if names.get("Customer"):
             for x in sql("select customer, count(*) from `tabSales Order` where customer in %s and docstatus=1 group by customer", (names["Customer"],)):
                 so1[x[0]] = x[1]
-            for x in sql("select customer, count(*) from `tabSales Invoice` where customer in %s and docstatus=1 group by customer", (names["Customer"],)):
+            # billed: an ERP invoice (or a Tally invoice still in draft) or Tally entries in the ledger
+            for x in sql("select customer, count(*) from `tabSales Invoice` where customer in %s and docstatus<2 group by customer", (names["Customer"],)):
                 si1[x[0]] = x[1]
+            for x in sql("select party, count(*) from `tabGL Entry` where party_type='Customer' and party in %s and is_cancelled=0 and debit>0 group by party", (names["Customer"],)):
+                si1[x[0]] = si1.get(x[0], 0) + x[1]
         for dtn in names:
             for x in sql("select party_name, count(*) from `tabOpportunity` where opportunity_from=%s and party_name in %s group by party_name", (dtn, names[dtn])):
                 opp[dtn + "|" + x[0]] = x[1]
@@ -4639,7 +4642,8 @@ if act == "dc_get":
         rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
         rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
     if dtn == "Customer":
-        rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": 1})) else "client"
+        rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": ["<", 2]})
+            or frappe.db.exists("GL Entry", {"party_type": "Customer", "party": nm, "is_cancelled": 0})) else "client"
     elif dtn == "Lead":
         rec["stage"] = "client"
     else:
