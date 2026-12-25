@@ -8588,7 +8588,7 @@ async function resolveDlg(kind, keep, after) {
 			{ fieldname: "cost_center", fieldtype: "Link", options: "Cost Center", label: "Cost centre (optional)", get_query: () => ({ filters: { company: k.company, is_group: 0 } }) },
 			{ fieldname: "s2", fieldtype: "Section Break" },
 			{ fieldname: "make_order", fieldtype: "Check", label: hasO ? __("{0} {1} is already made for this bill – it gets the project", [OW, k.orders.map((o) => o.name).join(", ")]) : __("Make the {0} from this bill (submitted)", [OW]),
-				default: hasO ? 0 : 1, read_only: hasO ? 1 : 0, hidden: draft ? 0 : 1 },
+				default: 1, read_only: hasO ? 1 : 0, hidden: draft ? 0 : 1 },
 			{ fieldname: "submit", fieldtype: "Check", label: __("Submit the invoice now"), default: 1, hidden: draft ? 0 : 1 },
 			{ fieldname: "subcontract", fieldtype: "Check", label: __("Subcontract work"), default: k.subcontract || 0, hidden: sal || !draft ? 1 : 0 },
 			{ fieldname: "note", fieldtype: "HTML", options: draft ? "" : `<div class="text-muted small">This invoice is already submitted – only the copies above are deleted.</div>` },
