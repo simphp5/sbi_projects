@@ -2440,10 +2440,18 @@ if act == "inv_check":
         for x in jf:
             jc.append("replace(replace(replace(upper(" + x + "), ' ', ''), '-', ''), '/', '') like %s")
             ja.append("%" + jcore + "%")
-        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
-                + " or ".join(jc) + ") order by posting_date desc limit 10", tuple(ja), as_dict=1):
-            r["remark"] = (r.remark or "")[:160]
-            ic_je.append(r)
+        jtb = ", ifnull(tally_bill_no, '') tbn" if jm.has_field("tally_bill_no") else ", '' tbn"
+        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark" + jtb + " from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
+                + " or ".join(jc) + ") order by posting_date desc limit 200", tuple(ja), as_dict=1):
+            # same number exactly (bill ref / cheque no.), or a long number written in the narration
+            jhit = dr_norm(r.cheque_no) == jw or dr_norm(r.tbn) == jw
+            if not jhit and len(jw) >= 6:
+                for wd in (r.remark or "").replace(",", " ").replace(":", " ").replace(";", " ").split():
+                    if dr_norm(wd) == jw:
+                        jhit = True
+            if jhit and len(ic_je) < 10:
+                r["remark"] = (r.remark or "")[:160]
+                ic_je.append(r)
     out = {"tally": ic_tally, "erp": ic_erp, "je": ic_je, "bill": ic_bill}
     done = True
 
@@ -8519,6 +8527,7 @@ async function pfBillCheck() {
 				<div class="bar"><button class="btn pri" data-act="pf-resolve" data-n="${esc(x.name)}">Make ${sal ? "SO" : "PO"} + invoice from this Tally bill</button>
 				<button class="btn" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open</button></div></div>`).join("")}</div>`;
 		if ((r.erp || []).length) h += `<div class="hint">Also typed in ERP (will be deleted when you make it from the Tally bill): ${r.erp.map((x) => `<b>${esc(x.name)}</b> by ${esc(x.by)}`).join(", ")}</div>`;
+		h += `<div class="bar"><button class="btn" data-act="pf-bill-go">${sal ? "Another customer's" : "Another supplier's"} bill with the same no. – continue</button></div>`;
 	} else if ((r.erp || []).length) {
 		h += `<div class="warn"><b>Already entered in ERP.</b> Open it and carry on there – don't enter the same bill again.</div>
 			<div class="cards">${r.erp.map((x) => `<div class="card"><div class="n">${line(x)}</div>

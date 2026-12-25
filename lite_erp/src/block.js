@@ -1470,6 +1470,7 @@ async function pfBillCheck() {
 				<div class="bar"><button class="btn pri" data-act="pf-resolve" data-n="${esc(x.name)}">Make ${sal ? "SO" : "PO"} + invoice from this Tally bill</button>
 				<button class="btn" data-act="pf-open" data-dt="${esc(idt)}" data-n="${esc(x.name)}">Open</button></div></div>`).join("")}</div>`;
 		if ((r.erp || []).length) h += `<div class="hint">Also typed in ERP (will be deleted when you make it from the Tally bill): ${r.erp.map((x) => `<b>${esc(x.name)}</b> by ${esc(x.by)}`).join(", ")}</div>`;
+		h += `<div class="bar"><button class="btn" data-act="pf-bill-go">${sal ? "Another customer's" : "Another supplier's"} bill with the same no. – continue</button></div>`;
 	} else if ((r.erp || []).length) {
 		h += `<div class="warn"><b>Already entered in ERP.</b> Open it and carry on there – don't enter the same bill again.</div>
 			<div class="cards">${r.erp.map((x) => `<div class="card"><div class="n">${line(x)}</div>

@@ -2414,10 +2414,18 @@ if act == "inv_check":
         for x in jf:
             jc.append("replace(replace(replace(upper(" + x + "), ' ', ''), '-', ''), '/', '') like %s")
             ja.append("%" + jcore + "%")
-        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
-                + " or ".join(jc) + ") order by posting_date desc limit 10", tuple(ja), as_dict=1):
-            r["remark"] = (r.remark or "")[:160]
-            ic_je.append(r)
+        jtb = ", ifnull(tally_bill_no, '') tbn" if jm.has_field("tally_bill_no") else ", '' tbn"
+        for r in frappe.db.sql("select name, posting_date, total_debit, ifnull(cheque_no, '') cheque_no, ifnull(user_remark, '') remark" + jtb + " from `tabJournal Entry` where docstatus=1 and ifnull(tally_guid, '')!='' and ("
+                + " or ".join(jc) + ") order by posting_date desc limit 200", tuple(ja), as_dict=1):
+            # same number exactly (bill ref / cheque no.), or a long number written in the narration
+            jhit = dr_norm(r.cheque_no) == jw or dr_norm(r.tbn) == jw
+            if not jhit and len(jw) >= 6:
+                for wd in (r.remark or "").replace(",", " ").replace(":", " ").replace(";", " ").split():
+                    if dr_norm(wd) == jw:
+                        jhit = True
+            if jhit and len(ic_je) < 10:
+                r["remark"] = (r.remark or "")[:160]
+                ic_je.append(r)
     out = {"tally": ic_tally, "erp": ic_erp, "je": ic_je, "bill": ic_bill}
     done = True
 
