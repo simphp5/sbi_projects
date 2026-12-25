@@ -4623,8 +4623,14 @@ if act == "dc_get":
     rec["tally_ledger"] = d.get("tally_ledger_name") or ""
     rec["src"] = "tally" if str(d.owner or "").startswith("tally.") else "linked" if rec["tally_ledger"] else "erp"
     if dtn == "Customer":
-        rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": ["<", 2]})
-            or frappe.db.exists("GL Entry", {"party_type": "Customer", "party": nm, "is_cancelled": 0})) else "client"
+        if frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}):
+            rec["stage"] = "customer"
+            rec["stage_note"] = "has a sales order"
+        elif frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": ["<", 2]}) or frappe.db.exists("GL Entry", {"party_type": "Customer", "party": nm, "is_cancelled": 0}):
+            rec["stage"] = "customer"
+            rec["stage_note"] = "billed (in Tally / ERP), no sales order"
+        else:
+            rec["stage"] = "client"
     elif dtn == "Lead":
         rec["stage"] = "client"
     else:

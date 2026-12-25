@@ -298,6 +298,7 @@ function showView(html) {
 	q("#framewrap").classList.add("hide");
 	q("#view").classList.remove("hide");
 	if (html !== undefined) q("#view").innerHTML = html;
+	if (html !== undefined && html.indexOf('class="skel"') < 0) screenStep();
 	const h2 = q("#view h2.t");
 	if (h2 && !h2.querySelector("svg") && !h2.closest(".emp-head")) h2.insertAdjacentHTML("afterbegin", `<span class="ti">${ICON(MENU_ICON[S.menu] || "info")}</span>`);
 	q("#view").scrollTop = 0;
@@ -1763,7 +1764,7 @@ async function dcDetail(pdt, name, kind) {
 	S.current = S.here;
 	setMenu("dc");
 	kind = kind || (pdt === "Supplier" ? (S.dcKind === "subs" ? "subs" : "vendors") : "clients");
-	saveNav({ v: "go", key: "dc:" + kind, menu: "dc" });
+	saveNav({ v: "dc", dt: pdt, name: name, kind: kind, menu: "dc" });
 	loading();
 	let r;
 	try { r = await call("dc_get", { doctype: pdt, name: name }); } catch (e) { return; }
@@ -1781,7 +1782,7 @@ async function dcDetail(pdt, name, kind) {
 	if (pdt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
 	let h = `<div class="dc-head"><div><h2 class="t">${esc(x.pname)}</h2>
 			<div class="dc-tags">${pdt === "Lead" ? `<span class="pill blue">Client · lead ${esc(x.lead_status || "")}</span>`
-				: x.stage === "customer" ? `<span class="pill green">Customer – has a sales order</span>` : x.stage === "client" ? `<span class="pill blue">Client – no sales order yet</span>`
+				: x.stage === "customer" ? `<span class="pill green">Customer – ${esc(x.stage_note || "has a sales order")}</span>` : x.stage === "client" ? `<span class="pill blue">Client – no sales order yet</span>`
 				: x.stage === "vendor" ? `<span class="pill green">Vendor – has a purchase order</span>` : `<span class="pill">Supplier – no purchase order yet</span>`}
 				${x.src === "tally" ? `<span class="pill" style="background:#fde68a;color:#92400e">From Tally${x.tally_ledger ? " · ledger " + esc(x.tally_ledger) : ""}</span>`
 					: x.src === "linked" ? `<span class="pill" style="background:#fef3c7;color:#92400e">Made in ERP · Tally ledger ${esc(x.tally_ledger)}</span>` : pdt !== "Lead" ? `<span class="pill">Made in ERP</span>` : ""}
@@ -2070,7 +2071,23 @@ function trackView(key) {
 	} catch (e) { /* tracking never blocks the page */ }
 }
 // remember the screen, so a browser refresh comes back to it (per browser tab)
-function saveNav(n) { try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ } histPush(n); }
+function saveNav(n) { try { sessionStorage.setItem("sbi_lite_nav", JSON.stringify(n)); } catch (x) { /* ignore */ } S.navSavedAt = Date.now(); histPush(n); }
+// every screen gets its own Back step: screens that do not save a place of their own are remembered by what they show
+// (menu + breadcrumb); Back re-opens them, after a reload Back goes to the last saved place
+function screenStep() {
+	const sig = (S.menu || "") + "|" + (S.crumbs || []).map((c) => c[0]).join(" › ");
+	const t = Date.now();
+	const saved = (S.navSavedAt || 0) > (S.lastShowAt || 0);
+	S.lastShowAt = t;
+	if (sig === S.lastSig) return;
+	S.lastSig = sig;
+	if (saved || S.popping || typeof S.here !== "function") return;
+	S.histFns = S.histFns || {};
+	S.histSeq = (S.histSeq || 0) + 1;
+	const id = "s" + t + "-" + S.histSeq;
+	S.histFns[id] = S.here;
+	histPush({ v: "fn", id: id, sig: sig, menu: S.menu || "", parent: readNav() });
+}
 // ---- browser Back / Forward stay inside Lite ERP
 // every Lite ERP screen is one entry in the browser history; pages inside the form area do not add their own
 // entries (their pushState is turned into replaceState), they report to Lite ERP instead.
@@ -2158,6 +2175,12 @@ async function restoreNav(n) {
 		if (n.v === "empform") return await viewEmpForm(n.name || "");
 		if (n.v === "form") { if (n.menu) setMenu(n.menu); return await frameForm(n.dt, n.name); }
 		if (n.v === "go" && n.key) return go(n.key, n.menu);
+		if (n.v === "dc" && n.dt) return await dcDetail(n.dt, n.name, n.kind);
+		if (n.v === "fn") {
+			const f = (S.histFns || {})[n.id];
+			if (f) { if (n.menu) setMenu(n.menu); return await f(); }
+			if (n.parent) return await restoreNav(n.parent);
+		}
 		if (n.v === "furl" && n.url) return await frameUrl(n);
 	} catch (x) { /* fall back to home */ }
 	go("home", "home");
