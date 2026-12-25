@@ -4482,12 +4482,13 @@ if act == "dc_list":
     inact = frappe.utils.cint(fd.get("show_inactive"))
     rows = []
     if kind == "clients":
-        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled,
+        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled, c.owner,
+                """ + ("ifnull(c.tally_ledger_name, '')" if frappe.get_meta("Customer").has_field("tally_ledger_name") else "''") + """ tally_ledger,
                 """ + ("ifnull(c.sbi_referred_by, '')" if HAS_REFC else "''") + """ referred, ifnull(c.mobile_no, '') mobile, ifnull(c.email_id, '') email
                 from `tabCustomer` c where (c.customer_name like %(q)s or c.name like %(q)s or ifnull(c.gstin, '') like %(q)s or ifnull(c.mobile_no, '') like %(q)s)
                 """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 1500", {"q": q}, as_dict=1):
             rows.append(r)
-        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin,
+        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin, l.owner, '' tally_ledger,
                 ifnull(l.disabled, 0) disabled, ifnull(l.sbi_ref_name, '') referred, ifnull(l.mobile_no, '') mobile, ifnull(l.email_id, '') email,
                 l.status lead_status, l.lead_name contact_name
                 from `tabLead` l where ifnull(l.status, '') != 'Converted'
@@ -4504,7 +4505,8 @@ if act == "dc_list":
         if not subq:
             subq = "1=0"
         cond = (" and (" + subq + ")") if kind == "subs" else (" and not (" + subq + ")")
-        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled,
+        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled, s.owner,
+                """ + ("ifnull(s.tally_ledger_name, '')" if frappe.get_meta("Supplier").has_field("tally_ledger_name") else "''") + """ tally_ledger,
                 """ + ("ifnull(s.sbi_referred_by, '')" if frappe.get_meta("Supplier").has_field("sbi_referred_by") else "''") + """ referred,
                 ifnull(s.mobile_no, '') mobile, ifnull(s.email_id, '') email
                 from `tabSupplier` s where (s.supplier_name like %(q)s or s.name like %(q)s or ifnull(s.gstin, '') like %(q)s or ifnull(s.mobile_no, '') like %(q)s)
@@ -4591,6 +4593,9 @@ if act == "dc_list":
     out["py"] = [str(py_f), str(py_t)]
     for r in rows:
         k0 = r.dt + "|" + r.name
+        # where the name came from: made by the Tally sync, made in ERP and tied to a Tally ledger, or ERP only
+        r["src"] = "tally" if str(r.get("owner") or "").startswith("tally.") else "linked" if r.get("tally_ledger") else "erp"
+        r.pop("owner", None)
         if kind == "clients":
             if r.dt == "Customer" and so1.get(r.name):
                 r["stage"] = "customer"
@@ -4641,6 +4646,8 @@ if act == "dc_get":
         rec["lead_contact"] = {"name": d.lead_name or "", "mobile": d.mobile_no or "", "email": d.email_id or "", "designation": d.get("job_title") or ""}
         rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
         rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
+    rec["tally_ledger"] = d.get("tally_ledger_name") or ""
+    rec["src"] = "tally" if str(d.owner or "").startswith("tally.") else "linked" if rec["tally_ledger"] else "erp"
     if dtn == "Customer":
         rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": ["<", 2]})
             or frappe.db.exists("GL Entry", {"party_type": "Customer", "party": nm, "is_cancelled": 0})) else "client"
@@ -8794,6 +8801,9 @@ async function viewDc(kind) {
 				${(kind === "clients" ? [["all", "All " + rows.length], ["customer", "Customers " + nCust], ["client", "Clients " + nLead]]
 					: [["all", "All " + rows.length], ["vendor", "Vendors (with PO) " + nPo], ["bills", "Bills only " + nBill], ["none", "No business yet " + nNone]])
 					.map((t) => `<button class="chip ${S.dcView[kind].type === t[0] ? "on" : ""}" data-act="dc-type" data-k="${kind}" data-t="${t[0]}">${esc(t[1])}</button>`).join("")}
+			<span class="muted" style="margin-left:14px">Made in</span>
+				${[["all", "All"], ["tally", "Tally " + rows.filter((x) => x.src === "tally").length], ["erp", "ERP " + rows.filter((x) => x.src !== "tally").length]]
+					.map((t) => `<button class="chip ${(S.dcView[kind].src || "all") === t[0] ? "on" : ""}" data-act="dc-src" data-k="${kind}" data-t="${t[0]}">${esc(t[1])}</button>`).join("")}
 			<span class="muted" style="margin-left:14px">Sort by</span>
 			<select id="dc-sort" data-k="${kind}">${[["type", kind === "clients" ? "Customers first, then clients" : "Vendors with PO first"], ["name", "Name A–Z"], ...(r.hide_amounts ? [] : [["fy", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + fyL], ["py", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + pyL]]),
 				["orders", kind === "clients" ? "Most POs / quotations" : "Most orders"], ["files", "Most files"], ["contact", "Has a contact person"]].filter((o, i, arr) => arr.findIndex((y) => y[0] === o[0]) === i)
@@ -8815,7 +8825,7 @@ function dcRender(kind) {
 	const r = S.dcCan || {}, V = (S.dcView || {})[kind] || { type: "all", sort: "type" };
 	if (V.type === "Customer") V.type = "customer";
 	if (V.type === "Lead") V.type = "client";
-	let rows = (S.dcRows || []).filter((x) => V.type === "all" || x.stage === V.type);
+	let rows = (S.dcRows || []).filter((x) => (V.type === "all" || x.stage === V.type) && (!V.src || V.src === "all" || (V.src === "tally" ? x.src === "tally" : x.src !== "tally")));
 	const SR = { customer: 0, client: 1, vendor: 0, bills: 1, none: 2 };
 	const nm = (x) => String(x.pname || x.name).toLowerCase();
 	const by = {
@@ -8837,6 +8847,8 @@ function dcRender(kind) {
 				: x.stage === "client" ? `<span class="pill blue" title="No sales order yet">client · ${esc(x.stage_note || "")}</span>`
 				: x.stage === "vendor" ? `<span class="pill green" title="${esc(x.stage_note || "")}">vendor</span>`
 				: x.stage === "bills" ? `<span class="pill">bills only</span>` : ""}
+				${x.src === "tally" ? `<span class="pill" style="background:#fde68a;color:#92400e" title="Made by the Tally sync from a Tally ledger">from Tally</span>`
+					: x.src === "linked" ? `<span class="pill" style="background:#fef3c7;color:#92400e" title="Made in ERP, tied to the Tally ledger ${esc(x.tally_ledger || "")}">ERP + Tally</span>` : ""}
 				${x.stage === "customer" && x.stage_note ? `<span class="muted small">${esc(x.stage_note)}</span>` : ""}
 				${x.disabled ? `<span class="pill">inactive</span>` : ""}
 				<div class="muted">${x.gstin ? "GSTIN " + esc(x.gstin) : x.dt === "Lead" ? esc(x.name) : `<span class="neg">no GSTIN</span>`}</div></td>
@@ -8854,6 +8866,7 @@ function dcRender(kind) {
 	const c = q(".dc-count");
 	if (c) c.textContent = rows.length + " shown";
 	R.querySelectorAll('[data-act="dc-type"]').forEach((b) => b.classList.toggle("on", b.dataset.t === V.type));
+	R.querySelectorAll('[data-act="dc-src"]').forEach((b) => b.classList.toggle("on", b.dataset.t === (V.src || "all")));
 }
 
 async function dcDetail(pdt, name, kind) {
@@ -8881,6 +8894,8 @@ async function dcDetail(pdt, name, kind) {
 			<div class="dc-tags">${pdt === "Lead" ? `<span class="pill blue">Client · lead ${esc(x.lead_status || "")}</span>`
 				: x.stage === "customer" ? `<span class="pill green">Customer – has a sales order</span>` : x.stage === "client" ? `<span class="pill blue">Client – no sales order yet</span>`
 				: x.stage === "vendor" ? `<span class="pill green">Vendor – has a purchase order</span>` : `<span class="pill">Supplier – no purchase order yet</span>`}
+				${x.src === "tally" ? `<span class="pill" style="background:#fde68a;color:#92400e">From Tally${x.tally_ledger ? " · ledger " + esc(x.tally_ledger) : ""}</span>`
+					: x.src === "linked" ? `<span class="pill" style="background:#fef3c7;color:#92400e">Made in ERP · Tally ledger ${esc(x.tally_ledger)}</span>` : pdt !== "Lead" ? `<span class="pill">Made in ERP</span>` : ""}
 				${x.subcontractor ? `<span class="pill orange">Subcontractor</span>` : ""}
 				${x.disabled ? `<span class="pill red">Inactive</span>` : `<span class="pill green">Active</span>`}
 				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : pdt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
@@ -14959,6 +14974,7 @@ R.addEventListener("click", async (e) => {
 	else if (a === "dc-search") { S.dcQ = S.dcQ || {}; S.dcQ[el.dataset.k] = (val("#dc-q") || "").trim(); viewDc(el.dataset.k); }
 	else if (a === "dc-off") { S.dcOff = S.dcOff || {}; S.dcOff[el.dataset.k] = el.checked; viewDc(el.dataset.k); }
 	else if (a === "dc-type") { S.dcView[el.dataset.k].type = el.dataset.t; dcRender(el.dataset.k); }
+	else if (a === "dc-src") { S.dcView[el.dataset.k].src = el.dataset.t; dcRender(el.dataset.k); }
 	else if (a === "dc-new") {
 		const k = el.dataset.k;
 		partyDialog(k === "clients" ? "sales" : "purchase", null, {}, async (made) => {

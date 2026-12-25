@@ -4456,12 +4456,13 @@ if act == "dc_list":
     inact = frappe.utils.cint(fd.get("show_inactive"))
     rows = []
     if kind == "clients":
-        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled,
+        for r in sql("""select 'Customer' dt, c.name, c.customer_name pname, ifnull(c.gstin, '') gstin, c.disabled, c.owner,
+                """ + ("ifnull(c.tally_ledger_name, '')" if frappe.get_meta("Customer").has_field("tally_ledger_name") else "''") + """ tally_ledger,
                 """ + ("ifnull(c.sbi_referred_by, '')" if HAS_REFC else "''") + """ referred, ifnull(c.mobile_no, '') mobile, ifnull(c.email_id, '') email
                 from `tabCustomer` c where (c.customer_name like %(q)s or c.name like %(q)s or ifnull(c.gstin, '') like %(q)s or ifnull(c.mobile_no, '') like %(q)s)
                 """ + ("" if inact else " and ifnull(c.disabled, 0)=0") + " order by c.customer_name limit 1500", {"q": q}, as_dict=1):
             rows.append(r)
-        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin,
+        for r in sql("""select 'Lead' dt, l.name, coalesce(nullif(l.company_name, ''), l.lead_name, l.name) pname, '' gstin, l.owner, '' tally_ledger,
                 ifnull(l.disabled, 0) disabled, ifnull(l.sbi_ref_name, '') referred, ifnull(l.mobile_no, '') mobile, ifnull(l.email_id, '') email,
                 l.status lead_status, l.lead_name contact_name
                 from `tabLead` l where ifnull(l.status, '') != 'Converted'
@@ -4478,7 +4479,8 @@ if act == "dc_list":
         if not subq:
             subq = "1=0"
         cond = (" and (" + subq + ")") if kind == "subs" else (" and not (" + subq + ")")
-        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled,
+        for r in sql("""select 'Supplier' dt, s.name, s.supplier_name pname, ifnull(s.gstin, '') gstin, s.disabled, s.owner,
+                """ + ("ifnull(s.tally_ledger_name, '')" if frappe.get_meta("Supplier").has_field("tally_ledger_name") else "''") + """ tally_ledger,
                 """ + ("ifnull(s.sbi_referred_by, '')" if frappe.get_meta("Supplier").has_field("sbi_referred_by") else "''") + """ referred,
                 ifnull(s.mobile_no, '') mobile, ifnull(s.email_id, '') email
                 from `tabSupplier` s where (s.supplier_name like %(q)s or s.name like %(q)s or ifnull(s.gstin, '') like %(q)s or ifnull(s.mobile_no, '') like %(q)s)
@@ -4565,6 +4567,9 @@ if act == "dc_list":
     out["py"] = [str(py_f), str(py_t)]
     for r in rows:
         k0 = r.dt + "|" + r.name
+        # where the name came from: made by the Tally sync, made in ERP and tied to a Tally ledger, or ERP only
+        r["src"] = "tally" if str(r.get("owner") or "").startswith("tally.") else "linked" if r.get("tally_ledger") else "erp"
+        r.pop("owner", None)
         if kind == "clients":
             if r.dt == "Customer" and so1.get(r.name):
                 r["stage"] = "customer"
@@ -4615,6 +4620,8 @@ if act == "dc_get":
         rec["lead_contact"] = {"name": d.lead_name or "", "mobile": d.mobile_no or "", "email": d.email_id or "", "designation": d.get("job_title") or ""}
         rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
         rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
+    rec["tally_ledger"] = d.get("tally_ledger_name") or ""
+    rec["src"] = "tally" if str(d.owner or "").startswith("tally.") else "linked" if rec["tally_ledger"] else "erp"
     if dtn == "Customer":
         rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": ["<", 2]})
             or frappe.db.exists("GL Entry", {"party_type": "Customer", "party": nm, "is_cancelled": 0})) else "client"
