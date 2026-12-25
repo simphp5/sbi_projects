@@ -208,8 +208,8 @@ const MENUS = [
 		["cash-position", "Cash with each site", ""],
 	] },
 	{ id: "dc", label: "Data Centre", items: [
-		["dc:clients", "Clients & leads", "Contact persons, quotations given, customer POs, files"],
-		["dc:vendors", "Vendors", "Suppliers: contact persons, POs, bills, files"],
+		["dc:clients", "Clients & customers", "Clients (enquiry, quotation) and customers (sales order): contacts, quotations, POs, files"],
+		["dc:vendors", "Vendors & suppliers", "Suppliers: contact persons, POs, bills, files"],
 		["dc:subs", "Subcontractors", "Contact persons, work orders, bills, files"],
 		["dc:sbi", "SBI documents", "GSTIN, MSME / Udyam, PAN … can be locked with a password"],
 		["dc:access", "Who can see this", "Owner only: choose staff and their level"],
@@ -1650,7 +1650,7 @@ async function gstinFill(d, party, cur) {
 // ------------------------------------------------------------------ DATA CENTRE
 // one place for client, vendor and subcontractor details (contact persons, quotations given, customer POs, POs, bills, files)
 // and SBI's own documents. Owner + Administrator always; others at the level the owner gives (view / edit / full).
-const DC_KINDS = { clients: ["Clients & leads", "client"], vendors: ["Vendors", "vendor"], subs: ["Subcontractors", "subcontractor"] };
+const DC_KINDS = { clients: ["Clients & customers", "client"], vendors: ["Vendors", "vendor"], subs: ["Subcontractors", "subcontractor"] };
 async function viewDc(kind) {
 	const K = DC_KINDS[kind] || DC_KINDS.clients;
 	S.dcKind = kind;
@@ -1667,17 +1667,18 @@ async function viewDc(kind) {
 	S.dcCan = r;
 	S.dcRows = r.rows || [];
 	S.dcView = S.dcView || {};
-	S.dcView[kind] = S.dcView[kind] || { type: "all", sort: kind === "clients" ? "type" : "fy" };
+	S.dcView[kind] = S.dcView[kind] || { type: "all", sort: "type" };
 	const fyL = (r.fy || [])[0] ? "FY " + String(r.fy[0]).slice(0, 4) + "-" + String(r.fy[1]).slice(2, 4) : "This FY";
 	const pyL = (r.py || [])[0] ? "FY " + String(r.py[0]).slice(0, 4) + "-" + String(r.py[1]).slice(2, 4) : "Last FY";
 	S.dcFyL = [fyL, pyL];
 	const rows = S.dcRows;
-	const nCust = rows.filter((x) => x.dt === "Customer").length, nLead = rows.filter((x) => x.dt === "Lead").length;
+	const nCust = rows.filter((x) => x.stage === "customer").length, nLead = rows.filter((x) => x.stage === "client").length;
+	const nPo = rows.filter((x) => x.stage === "vendor").length, nBill = rows.filter((x) => x.stage === "bills").length, nNone = rows.filter((x) => x.stage === "none").length;
 	const word = kind === "clients" ? "billed" : "purchases";
-	let h = `<h2 class="t">${esc(K[0])} <span class="muted">${rows.length}${kind === "clients" ? ` · ${nCust} customers, ${nLead} leads` : ""}</span></h2>
-		<div class="sub">${kind === "clients" ? "Customers (they gave SBI a PO / work) and leads (enquiries not yet converted). Click a name to see contact persons, quotations SBI gave, customer POs and files."
-			: kind === "subs" ? "Suppliers marked Subcontractor, or given a purchase order marked Subcontract. Click a name for contact persons, work orders, bills and files."
-			: "Suppliers SBI buys from. Click a name for contact persons, purchase orders, bills and files."}
+	let h = `<h2 class="t">${esc(K[0])} <span class="muted">${rows.length}${kind === "clients" ? ` · ${nCust} customers, ${nLead} clients` : ` · ${nPo} with a PO`}</span></h2>
+		<div class="sub">${kind === "clients" ? "<b>Client</b> = enquiry, opportunity or quotation – no sales order yet. <b>Customer</b> = has a sales order with SBI (or was billed). Click a name to see contact persons, quotations SBI gave, customer POs and files."
+			: kind === "subs" ? "Suppliers marked Subcontractor, or given a purchase order marked Subcontract. <b>Vendor</b> = has a purchase order from SBI. Click a name for contact persons, work orders, bills and files."
+			: "<b>Vendor</b> = has a purchase order from SBI. “Bills only” = bills / Tally entries but no PO. Click a name for contact persons, purchase orders, bills and files."}
 			${r.hide_amounts ? "" : ` Amounts: ${kind === "clients" ? "billed to the client" : "purchases booked"} in ${esc(fyL)} and ${esc(pyL)} (ERP bills and Tally entries, both companies).`}</div>
 		<div class="bar"><input id="dc-q" value="${esc(qv)}" placeholder="Search name, GSTIN, mobile or e-mail" style="min-width:280px">
 			<button class="btn" data-act="dc-search" data-k="${kind}">Search</button>
@@ -1685,11 +1686,13 @@ async function viewDc(kind) {
 			<span style="flex:1"></span>
 			${r.can_edit ? (kind === "clients" ? `<button class="btn" data-act="dc-new-lead">+ New lead</button> <button class="btn pri" data-act="dc-new" data-k="${kind}">+ New customer</button>`
 				: `<button class="btn pri" data-act="dc-new" data-k="${kind}">+ New ${esc(K[1])}</button>`) : ""}</div>
-		<div class="dc-filt">${kind === "clients" ? `<span class="muted">Show</span>
-				${[["all", "All " + rows.length], ["Customer", "Customers " + nCust], ["Lead", "Leads " + nLead]].map((t) => `<button class="chip ${S.dcView[kind].type === t[0] ? "on" : ""}" data-act="dc-type" data-k="${kind}" data-t="${t[0]}">${esc(t[1])}</button>`).join("")}` : ""}
-			<span class="muted" style="margin-left:${kind === "clients" ? "14px" : "0"}">Sort by</span>
-			<select id="dc-sort" data-k="${kind}">${[["type", kind === "clients" ? "Customers first, then leads" : "Name A–Z"], ["name", "Name A–Z"], ...(r.hide_amounts ? [] : [["fy", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + fyL], ["py", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + pyL]]),
-				["orders", kind === "clients" ? "Most POs / quotations" : "Most orders"], ["files", "Most files"], ["contact", "Has a contact person"]].filter((o, i, arr) => arr.findIndex((y) => y[0] === o[0]) === i && !(kind !== "clients" && o[0] === "name"))
+		<div class="dc-filt"><span class="muted">Show</span>
+				${(kind === "clients" ? [["all", "All " + rows.length], ["customer", "Customers " + nCust], ["client", "Clients " + nLead]]
+					: [["all", "All " + rows.length], ["vendor", "Vendors (with PO) " + nPo], ["bills", "Bills only " + nBill], ["none", "No business yet " + nNone]])
+					.map((t) => `<button class="chip ${S.dcView[kind].type === t[0] ? "on" : ""}" data-act="dc-type" data-k="${kind}" data-t="${t[0]}">${esc(t[1])}</button>`).join("")}
+			<span class="muted" style="margin-left:14px">Sort by</span>
+			<select id="dc-sort" data-k="${kind}">${[["type", kind === "clients" ? "Customers first, then clients" : "Vendors with PO first"], ["name", "Name A–Z"], ...(r.hide_amounts ? [] : [["fy", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + fyL], ["py", "Highest " + (kind === "clients" ? "billing" : "purchase") + " – " + pyL]]),
+				["orders", kind === "clients" ? "Most POs / quotations" : "Most orders"], ["files", "Most files"], ["contact", "Has a contact person"]].filter((o, i, arr) => arr.findIndex((y) => y[0] === o[0]) === i)
 				.map((o) => `<option value="${o[0]}" ${S.dcView[kind].sort === o[0] ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>
 			<span class="muted dc-count"></span></div>
 		<div class="box dcl"><table><thead><tr><th>Name</th><th>Contact person</th><th>Mobile / e-mail</th><th>Referred by</th>
@@ -1706,10 +1709,13 @@ async function viewDc(kind) {
 // list rows: filter by type, sort, draw (no reload)
 function dcRender(kind) {
 	const r = S.dcCan || {}, V = (S.dcView || {})[kind] || { type: "all", sort: "type" };
-	let rows = (S.dcRows || []).filter((x) => V.type === "all" || x.dt === V.type);
+	if (V.type === "Customer") V.type = "customer";
+	if (V.type === "Lead") V.type = "client";
+	let rows = (S.dcRows || []).filter((x) => V.type === "all" || x.stage === V.type);
+	const SR = { customer: 0, client: 1, vendor: 0, bills: 1, none: 2 };
 	const nm = (x) => String(x.pname || x.name).toLowerCase();
 	const by = {
-		type: (a, b) => (a.dt === b.dt ? nm(a).localeCompare(nm(b)) : a.dt === "Customer" ? -1 : 1),
+		type: (a, b) => ((SR[a.stage] || 0) - (SR[b.stage] || 0)) || nm(a).localeCompare(nm(b)),
 		name: (a, b) => nm(a).localeCompare(nm(b)),
 		fy: (a, b) => (Number(b.v_fy) - Number(a.v_fy)) || (Number(b.v_py) - Number(a.v_py)) || nm(a).localeCompare(nm(b)),
 		py: (a, b) => (Number(b.v_py) - Number(a.v_py)) || (Number(b.v_fy) - Number(a.v_fy)) || nm(a).localeCompare(nm(b)),
@@ -1723,7 +1729,11 @@ function dcRender(kind) {
 	rows.forEach((x) => {
 		tf += Number(x.v_fy || 0); tp += Number(x.v_py || 0);
 		h += `<tr class="dc-row" data-act="dc-open" data-dt="${esc(x.dt)}" data-n="${esc(x.name)}"${x.disabled ? ` style="opacity:.55"` : ""}>
-			<td><b>${esc(x.pname || x.name)}</b> ${x.dt === "Lead" ? `<span class="pill blue" title="Enquiry, not yet a customer">lead${x.lead_status ? " · " + esc(x.lead_status) : ""}</span>` : x.dt === "Customer" ? `<span class="pill green">customer</span>` : ""}
+			<td><b>${esc(x.pname || x.name)}</b> ${x.stage === "customer" ? `<span class="pill green" title="${esc(x.stage_note || "")}">customer</span>`
+				: x.stage === "client" ? `<span class="pill blue" title="No sales order yet">client · ${esc(x.stage_note || "")}</span>`
+				: x.stage === "vendor" ? `<span class="pill green" title="${esc(x.stage_note || "")}">vendor</span>`
+				: x.stage === "bills" ? `<span class="pill">bills only</span>` : ""}
+				${x.stage === "customer" && x.stage_note ? `<span class="muted small">${esc(x.stage_note)}</span>` : ""}
 				${x.disabled ? `<span class="pill">inactive</span>` : ""}
 				<div class="muted">${x.gstin ? "GSTIN " + esc(x.gstin) : x.dt === "Lead" ? esc(x.name) : `<span class="neg">no GSTIN</span>`}</div></td>
 			<td>${esc(x.contact || "")}${x.designation ? `<div class="muted">${esc(x.designation)}</div>` : ""}${x.contacts > 1 ? `<div class="muted">+${x.contacts - 1} more</div>` : ""}</td>
@@ -1764,7 +1774,9 @@ async function dcDetail(pdt, name, kind) {
 	const contacts = (x.contacts || []).slice();
 	if (pdt === "Lead" && x.lead_contact && x.lead_contact.name && !contacts.length) contacts.push({ first_name: x.lead_contact.name, mobile: x.lead_contact.mobile, email: x.lead_contact.email, designation: x.lead_contact.designation, is_primary: 1, lead: 1 });
 	let h = `<div class="dc-head"><div><h2 class="t">${esc(x.pname)}</h2>
-			<div class="dc-tags">${pdt === "Lead" ? `<span class="pill blue">Lead · ${esc(x.lead_status || "")}</span>` : `<span class="pill">${pdt === "Customer" ? "Customer" : "Supplier"}</span>`}
+			<div class="dc-tags">${pdt === "Lead" ? `<span class="pill blue">Client · lead ${esc(x.lead_status || "")}</span>`
+				: x.stage === "customer" ? `<span class="pill green">Customer – has a sales order</span>` : x.stage === "client" ? `<span class="pill blue">Client – no sales order yet</span>`
+				: x.stage === "vendor" ? `<span class="pill green">Vendor – has a purchase order</span>` : `<span class="pill">Supplier – no purchase order yet</span>`}
 				${x.subcontractor ? `<span class="pill orange">Subcontractor</span>` : ""}
 				${x.disabled ? `<span class="pill red">Inactive</span>` : `<span class="pill green">Active</span>`}
 				${x.gstin ? `<span class="muted">GSTIN <b>${esc(x.gstin)}</b></span>` : pdt !== "Lead" ? `<span class="neg">no GSTIN</span>` : ""}
@@ -7325,16 +7337,16 @@ async function boqSave(el) {
 const HELP = {
 	dc: { title: "Data Centre (clients, vendors, subcontractors, SBI documents)", where: "Data Centre menu", color: "#0f766e",
 		intro: "The Data Centre is SBI's address book and file cupboard in one place. For every client, vendor and subcontractor you see who to call, what SBI quoted, what work they gave, and their papers.",
-		steps: [["Pick a list", "Data Centre → Clients & leads, Vendors or Subcontractors. Type a few letters in the search box to find someone."],
+		steps: [["Pick a list", "Data Centre → Clients & customers, Vendors or Subcontractors. Type a few letters in the search box to find someone."],
 			["Open a name", "Click the name. You see the contact persons with phone and e-mail, who referred them, the quotations SBI gave, the customer POs (work given to SBI), bills and files."],
 			["Add or change details", "Click “Edit details & contacts”. Add each contact person in a row: name, designation, contact number, e-mail. Tick “Active” only while you work with them."],
 			["Keep their papers", "Click “Files” to upload GST certificate, PAN, agreement, quotation, PO … Tick “Lock these files with a password” for anything private."],
 			["SBI's own papers", "Data Centre → SBI documents keeps SBI's GST certificate, MSME / Udyam, PAN and others."],
 			["Who can see it", "Only Siva and Administrator see this at first. Data Centre → Who can see this: pick staff and give View, Edit or Full."]],
-		example: "A client calls and you don't remember who their site engineer is. Open Data Centre → Clients & leads, type the client's name, click it: the engineer's name, phone and e-mail are right there, with the PO they gave SBI.",
+		example: "A client calls and you don't remember who their site engineer is. Open Data Centre → Clients & customers, type the client's name, click it: the engineer's name, phone and e-mail are right there, with the PO they gave SBI.",
 		words: [["Lead", "An enquiry – a client who has not given SBI work yet."], ["Customer PO", "The order the client gives SBI for the work."],
 			["Subcontractor", "A contractor SBI gives part of the work to (labour / job work)."], ["Locked file", "A file that opens only with its password."]],
-		links: [["dc:clients", "Open Clients & leads"], ["dc:vendors", "Open Vendors"], ["dc:sbi", "Open SBI documents"]] },
+		links: [["dc:clients", "Open Clients & customers"], ["dc:vendors", "Open Vendors"], ["dc:sbi", "Open SBI documents"]] },
 	home: { title: "Home", where: "Click “Lite ERP” at the top left", color: "#c8102e",
 		intro: "Home is like the front page of a newspaper. It tells you, in one look, how the company is doing today.",
 		steps: [["Look at the boxes", "Each box shows one number. For example “To receive from customers” is the money customers still have to pay you."],

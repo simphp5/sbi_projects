@@ -4535,9 +4535,46 @@ if act == "dc_list":
                     from `tabGL Entry` where party_type=%(ptp)s and party in %(p)s and is_cancelled=0 and posting_date between %(pf)s and %(t)s
                     group by party""", {"f": fy_f, "t": fy_t, "pf": py_f, "pt": py_t, "ptp": ptp, "p": names[ptp]}):
                 vmap[ptp + "|" + gr[0]] = [frappe.utils.flt(gr[1]), frappe.utils.flt(gr[2])]
+    # stage (the usual ERPNext meaning): client = enquiry / opportunity / quotation, no sales order yet;
+    # customer = has a sales order (or was billed); vendor = has a purchase order
+    so1 = {}
+    si1 = {}
+    opp = {}
+    po1 = {}
+    billed = {}
+    if kind == "clients":
+        if names.get("Customer"):
+            for x in sql("select customer, count(*) from `tabSales Order` where customer in %s and docstatus=1 group by customer", (names["Customer"],)):
+                so1[x[0]] = x[1]
+            for x in sql("select customer, count(*) from `tabSales Invoice` where customer in %s and docstatus=1 group by customer", (names["Customer"],)):
+                si1[x[0]] = x[1]
+        for dtn in names:
+            for x in sql("select party_name, count(*) from `tabOpportunity` where opportunity_from=%s and party_name in %s group by party_name", (dtn, names[dtn])):
+                opp[dtn + "|" + x[0]] = x[1]
+    elif names.get("Supplier"):
+        for x in sql("select supplier, count(*) from `tabPurchase Order` where supplier in %s and docstatus=1 group by supplier", (names["Supplier"],)):
+            po1[x[0]] = x[1]
+        for x in sql("select supplier from `tabPurchase Invoice` where supplier in %s and docstatus<2 group by supplier", (names["Supplier"],)):
+            billed[x[0]] = 1
+        for x in sql("select party from `tabGL Entry` where party_type='Supplier' and party in %s and is_cancelled=0 group by party", (names["Supplier"],)):
+            billed[x[0]] = 1
     out["fy"] = [fy_f, fy_t]
     out["py"] = [str(py_f), str(py_t)]
     for r in rows:
+        k0 = r.dt + "|" + r.name
+        if kind == "clients":
+            if r.dt == "Customer" and so1.get(r.name):
+                r["stage"] = "customer"
+                r["stage_note"] = str(so1[r.name]) + " sales order" + ("s" if so1[r.name] > 1 else "")
+            elif r.dt == "Customer" and si1.get(r.name):
+                r["stage"] = "customer"
+                r["stage_note"] = "billed – no sales order"
+            else:
+                r["stage"] = "client"
+                r["stage_note"] = "quotation given" if qmap.get(k0) else "opportunity" if opp.get(k0) else (("lead · " + (r.get("lead_status") or "")) if r.dt == "Lead" else "no sales order yet")
+        else:
+            r["stage"] = "vendor" if po1.get(r.name) else "bills" if billed.get(r.name) else "none"
+            r["stage_note"] = (str(po1[r.name]) + " purchase order" + ("s" if po1[r.name] > 1 else "")) if po1.get(r.name) else "bills only, no PO" if billed.get(r.name) else "no business yet"
         k = r.dt + "|" + r.name
         vv = vmap.get(k) or [0, 0]
         r["v_fy"] = vv[0]
@@ -4575,6 +4612,12 @@ if act == "dc_get":
         rec["lead_contact"] = {"name": d.lead_name or "", "mobile": d.mobile_no or "", "email": d.email_id or "", "designation": d.get("job_title") or ""}
         rec["contact2"] = {"name": d.get("sbi_contact2_name") or "", "mobile": d.get("sbi_contact2_mobile") or ""}
         rec["architect"] = {"name": d.get("sbi_architect_name") or "", "mobile": d.get("sbi_architect_mobile") or "", "email": d.get("sbi_architect_email") or ""}
+    if dtn == "Customer":
+        rec["stage"] = "customer" if (frappe.db.exists("Sales Order", {"customer": nm, "docstatus": 1}) or frappe.db.exists("Sales Invoice", {"customer": nm, "docstatus": 1})) else "client"
+    elif dtn == "Lead":
+        rec["stage"] = "client"
+    else:
+        rec["stage"] = "vendor" if frappe.db.exists("Purchase Order", {"supplier": nm, "docstatus": 1}) else "supplier"
     rec["contacts"] = sql("""select c.name, ifnull(c.first_name, '') first_name, ifnull(c.last_name, '') last_name, ifnull(c.designation, '') designation,
         coalesce(nullif(c.mobile_no, ''), nullif(c.phone, ''), '') mobile, ifnull(c.email_id, '') email, ifnull(c.is_primary_contact, 0) is_primary
         from `tabContact` c join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
